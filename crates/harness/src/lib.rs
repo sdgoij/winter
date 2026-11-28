@@ -20,10 +20,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use extensions::{CursorInfo, Engine, Event, Host, ModesInfo, PaneInfo, RowInfo, ScrollInfo, SegmentInfo, TabInfo, ui};
+use extensions::{CursorInfo, Engine, Event, Host, ModesInfo, PaneInfo, RowInfo, ScrollInfo, TabInfo, ui};
 use settings::Action;
-use types::UnderlineStyle;
-use winter::grid::Screen;
 use winter::layout::{self, Axis, Direction, Layout, PaneId};
 use winter::tabs::Tabs;
 use winter::term_connection::Queue;
@@ -522,31 +520,17 @@ impl Host for Harness {
 
     fn cursor(&mut self) -> Option<CursorInfo> {
         let pane = self.focused_pane_mut()?;
-        let (column, row, visible) = pane.control.cursor_at(pane.view.scroll());
-        Some(CursorInfo { column, row, visible })
+        Some(readout::cursor(&mut pane.control, &pane.view))
     }
 
     fn scroll(&mut self) -> Option<ScrollInfo> {
         let pane = self.focused_pane_mut()?;
-        let (document, _) = pane.control.scroll_facts();
-        Some(ScrollInfo {
-            scroll: pane.view.scroll(),
-            max: pane.control.max_scroll(),
-            document,
-            visible: pane.control.size().1.max(0),
-        })
+        Some(readout::scroll(&mut pane.control, &pane.view))
     }
 
     fn modes(&mut self) -> Option<ModesInfo> {
         let pane = self.focused_pane_mut()?;
-        let modes = pane.control.input_modes();
-        Some(ModesInfo {
-            mouse_tracking: modes.is_tracking_mouse(),
-            bracketed_paste: pane.control.bracketed_paste(),
-            application_cursor: modes.cursor_key,
-            focus_events: modes.focus_event,
-            alternate_buffer: modes.in_alternate_buffer,
-        })
+        Some(readout::modes(&mut pane.control))
     }
 
     fn rows(&mut self, from: i32, count: i32) -> Vec<RowInfo> {
@@ -554,7 +538,7 @@ impl Host for Harness {
             return Vec::new();
         };
         let screen = pane.control.snapshot(&pane.view);
-        rows_in(&screen, from, count)
+        readout::rows(&screen, from, count)
     }
 
     fn actions(&self) -> Vec<String> {
@@ -667,41 +651,4 @@ impl Host for Harness {
         self.panel_assets.remove(id);
         self.panels.remove(id).is_some()
     }
-}
-
-/// The rows a screen shows that fall in `[from, from + count)`, as the extension
-/// surface spells them. The shells carry the same mapping; the contract is
-/// [`extensions::RowInfo`] and [`extensions::SegmentInfo`].
-fn rows_in(screen: &Screen, from: i32, count: i32) -> Vec<RowInfo> {
-    let end = from.saturating_add(count);
-    screen
-        .rows
-        .iter()
-        .enumerate()
-        .filter_map(|(offset, row)| {
-            let index = screen.top + offset as i32;
-            (index >= from && index < end).then(|| RowInfo {
-                index,
-                text: row.runs.iter().map(|run| run.text.as_str()).collect(),
-                wrapped: row.wrapped,
-                segments: row
-                    .runs
-                    .iter()
-                    .map(|run| {
-                        let attribute = run.attribute;
-                        SegmentInfo {
-                            column: run.column,
-                            cells: run.cells,
-                            text: run.text.clone(),
-                            hyperlink: run.hyperlink.clone(),
-                            bold: attribute.is_intense(),
-                            italic: attribute.is_italic(),
-                            underline: attribute.get_underline_style() != UnderlineStyle::NoUnderline,
-                            inverse: attribute.is_reverse_video(),
-                        }
-                    })
-                    .collect(),
-            })
-        })
-        .collect()
 }

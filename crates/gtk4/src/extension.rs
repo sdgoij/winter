@@ -415,31 +415,17 @@ impl extensions::Host for Shell {
 
     fn cursor(&mut self) -> Option<extensions::CursorInfo> {
         let pane = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut())?;
-        let (column, row, visible) = pane.control.cursor_at(pane.view.scroll());
-        Some(extensions::CursorInfo { column, row, visible })
+        Some(readout::cursor(&mut pane.control, &pane.view))
     }
 
     fn scroll(&mut self) -> Option<extensions::ScrollInfo> {
         let pane = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut())?;
-        let (document, _) = pane.control.scroll_facts();
-        Some(extensions::ScrollInfo {
-            scroll: pane.view.scroll(),
-            max: pane.control.max_scroll(),
-            document,
-            visible: pane.control.size().1.max(0),
-        })
+        Some(readout::scroll(&mut pane.control, &pane.view))
     }
 
     fn modes(&mut self) -> Option<extensions::ModesInfo> {
         let pane = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut())?;
-        let modes = pane.control.input_modes();
-        Some(extensions::ModesInfo {
-            mouse_tracking: modes.is_tracking_mouse(),
-            bracketed_paste: pane.control.bracketed_paste(),
-            application_cursor: modes.cursor_key,
-            focus_events: modes.focus_event,
-            alternate_buffer: modes.in_alternate_buffer,
-        })
+        Some(readout::modes(&mut pane.control))
     }
 
     fn rows(&mut self, from: i32, count: i32) -> Vec<extensions::RowInfo> {
@@ -447,7 +433,7 @@ impl extensions::Host for Shell {
             return Vec::new();
         };
         let screen = pane.control.snapshot(&pane.view);
-        rows_in(&screen, from, count)
+        readout::rows(&screen, from, count)
     }
 
     fn actions(&self) -> Vec<String> {
@@ -570,42 +556,6 @@ impl extensions::Host for Shell {
         self.palette_view.overlay.remove_overlay(&card);
         true
     }
-}
-
-/// The rows a screen shows that fall in `[from, from + count)`, as the
-/// extension surface spells them.
-fn rows_in(screen: &winter::grid::Screen, from: i32, count: i32) -> Vec<extensions::RowInfo> {
-    let end = from.saturating_add(count);
-    screen
-        .rows
-        .iter()
-        .enumerate()
-        .filter_map(|(offset, row)| {
-            let index = screen.top + offset as i32;
-            (index >= from && index < end).then(|| extensions::RowInfo {
-                index,
-                text: row.runs.iter().map(|run| run.text.as_str()).collect(),
-                wrapped: row.wrapped,
-                segments: row
-                    .runs
-                    .iter()
-                    .map(|run| {
-                        let attribute = run.attribute;
-                        extensions::SegmentInfo {
-                            column: run.column,
-                            cells: run.cells,
-                            text: run.text.clone(),
-                            hyperlink: run.hyperlink.clone(),
-                            bold: attribute.is_intense(),
-                            italic: attribute.is_italic(),
-                            underline: attribute.get_underline_style() != types::UnderlineStyle::NoUnderline,
-                            inverse: attribute.is_reverse_video(),
-                        }
-                    })
-                    .collect(),
-            })
-        })
-        .collect()
 }
 
 /// Whether the engine runs: the environment overrides the file either way, so

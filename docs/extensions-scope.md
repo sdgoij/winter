@@ -516,7 +516,9 @@ copyable enum.
     extension's engine is rebuilt; a WinUI card reports focus so its fields keep
     the keys from the terminal behind it. macOS is the remaining renderer. An
     `image` node is validated against the manifest's declared assets, and the
-    engine hands their bytes over with the tree, so both shells draw it.
+    engine hands their bytes over with the tree, so both shells draw it. The
+    four read mappings every shell shared — rows, cursor, scroll and modes —
+    live in `readout`, the one crate above both `winter` and `extensions`.
 
 What is not here: a continuation form for a compiled module's history — it reads
 the bounded walk through its typed accessor instead. `cargo test -p extensions

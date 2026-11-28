@@ -118,6 +118,9 @@ Two further constraints already exist:
   missing. An `image` node is validated against the manifest's declared assets,
   and the engine hands their bytes over with the tree, so both shells draw it:
   WinUI through an encoded `Image` source and GTK through a `gdk::Texture`.
+- The read side every shell shares — rows, cursor, scroll and modes — is in
+  `readout`, the one crate above both `winter` and `extensions`, so a shell keeps
+  only finding its focused pane and taking the snapshot.
 - Tests: the contract is exercised twice without a window. The loader's suite
   substitutes the shell with a recording `Host` and runs the real `Engine` and
   bootstrap, with a direct eval seam for the cases a scripted event cannot

@@ -16,6 +16,7 @@ members = [
     "crates/extensions",
     "crates/registry",
     "crates/winter",
+    "crates/readout",
     "crates/harness",
     "crates/gtk4",
     "crates/cocoa",
@@ -48,7 +49,9 @@ publish = false
 # owns the static registry schema and the rows a shell searches; it names no
 # engine, no window and no network transport (ADR 088). `winter` is the
 # shell-independent core: it sees everything and is the only crate allowed to
-# (ADR 018). `harness` sits on `winter` and `extensions` and is the headless
+# (ADR 018). `readout` sits on `winter` and `extensions` and holds the read
+# mappings every shell shares — rows, cursor, scroll and modes — because neither
+# of those two may see the other (ADR 090). `harness` sits on `winter` and `extensions` and is the headless
 # shell the contract is tested through: a real terminal, no window, the same
 # engine (ADR 090). `gtk4`, `cocoa` and `winui` are the shells on top of it, one per
 # platform, `demo` is the embedding demo's host, and `app` is the binary that
@@ -70,6 +73,7 @@ audio = { path = "crates/audio" }
 extensions = { path = "crates/extensions" }
 registry = { path = "crates/registry" }
 winter = { path = "crates/winter" }
+readout = { path = "crates/readout" }
 
 arboard = "3"
 bitflags = "2"

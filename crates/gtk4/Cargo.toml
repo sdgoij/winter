@@ -16,6 +16,7 @@ term.workspace = true
 types.workspace = true
 utils.workspace = true
 extensions = { workspace = true, features = ["host"] }
+readout.workspace = true
 registry.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
