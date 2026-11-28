@@ -362,6 +362,7 @@ fn the_shipped_fixtures_load() {
         [
             "winter.failed-command:where-am-i".to_string(),
             "winter.panel-demo:panel-demo".to_string(),
+            "winter.panel-demo:side-demo".to_string(),
             "winter.wasm-fixture:hello-wasm".to_string()
         ]
     );

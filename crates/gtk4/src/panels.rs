@@ -23,6 +23,58 @@ use super::Shell;
 /// Builds a panel's card, anchored where the panel asked and hidden nowhere:
 /// the caller adds it to the overlay.
 pub(crate) fn card(panel_id: &str, panel: &ui::Panel, assets: &ui::Assets, owner: &Weak<RefCell<Shell>>) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    card.add_css_class("card");
+    card.add_css_class("winter-palette");
+    card.set_width_request(panel.width.unwrap_or(360) as i32);
+    card.append(&content(panel, panel_id, assets, owner));
+
+    let (halign, valign, top, bottom, start, end) = match panel.anchor {
+        ui::Anchor::TopLeft => (gtk::Align::Start, gtk::Align::Start, 48, 0, 16, 0),
+        ui::Anchor::TopRight => (gtk::Align::End, gtk::Align::Start, 48, 0, 0, 16),
+        ui::Anchor::BottomLeft => (gtk::Align::Start, gtk::Align::End, 0, 16, 16, 0),
+        ui::Anchor::BottomRight => (gtk::Align::End, gtk::Align::End, 0, 16, 0, 16),
+        ui::Anchor::Center => (gtk::Align::Center, gtk::Align::Center, 0, 0, 0, 0),
+    };
+    card.set_halign(halign);
+    card.set_valign(valign);
+    card.set_margin_top(top);
+    card.set_margin_bottom(bottom);
+    card.set_margin_start(start);
+    card.set_margin_end(end);
+    card
+}
+
+/// Builds a side panel, docked in a column beside the panes rather than over
+/// them. The caller adds it to the left or right column. The scroller caps the
+/// content width so a long label wraps at the width the panel asked for.
+pub(crate) fn side(
+    panel_id: &str,
+    panel: &ui::Panel,
+    assets: &ui::Assets,
+    owner: &Weak<RefCell<Shell>>,
+) -> gtk::Widget {
+    let width = panel.width.unwrap_or(ui::SIDE_WIDTH) as i32;
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    card.add_css_class("card");
+    card.add_css_class("winter-palette");
+    card.set_hexpand(true);
+    card.append(&content(panel, panel_id, assets, owner));
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .propagate_natural_width(true)
+        .max_content_width(width)
+        .child(&card)
+        .build();
+    scroller.set_width_request(width);
+    scroller.set_hexpand(false);
+    scroller.set_vexpand(true);
+    scroller.upcast()
+}
+
+/// The title and the tree, shared by both slots.
+fn content(panel: &ui::Panel, panel_id: &str, assets: &ui::Assets, owner: &Weak<RefCell<Shell>>) -> gtk::Box {
     let extension = panel_id
         .split_once(":panel")
         .map_or(panel_id, |(extension, _)| extension);
@@ -39,27 +91,7 @@ pub(crate) fn card(panel_id: &str, panel: &ui::Panel, assets: &ui::Assets, owner
         content.append(&heading);
     }
     content.append(&widget(&panel.root, panel_id, extension, assets, owner));
-
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    card.add_css_class("card");
-    card.add_css_class("winter-palette");
-    card.set_width_request(panel.width.unwrap_or(360) as i32);
-    card.append(&content);
-
-    let (halign, valign, top, bottom, start, end) = match panel.anchor {
-        ui::Anchor::TopLeft => (gtk::Align::Start, gtk::Align::Start, 48, 0, 16, 0),
-        ui::Anchor::TopRight => (gtk::Align::End, gtk::Align::Start, 48, 0, 0, 16),
-        ui::Anchor::BottomLeft => (gtk::Align::Start, gtk::Align::End, 0, 16, 16, 0),
-        ui::Anchor::BottomRight => (gtk::Align::End, gtk::Align::End, 0, 16, 0, 16),
-        ui::Anchor::Center => (gtk::Align::Center, gtk::Align::Center, 0, 0, 0, 0),
-    };
-    card.set_halign(halign);
-    card.set_valign(valign);
-    card.set_margin_top(top);
-    card.set_margin_bottom(bottom);
-    card.set_margin_start(start);
-    card.set_margin_end(end);
-    card
+    content
 }
 
 /// One node, as a widget.
@@ -105,6 +137,10 @@ fn widget(
             let widget = gtk::Label::new(Some(&label.text));
             widget.set_xalign(0.0);
             widget.set_wrap(true);
+            // A side dock is a fixed width, so a long unbroken word (a path, a
+            // URL) must be allowed to break rather than widen the dock. The
+            // natural width inherits this wrap mode, so the dock can shrink.
+            widget.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             widget.set_selectable(label.selectable);
             tone(&widget, label.tone);
             if label.weight == ui::Weight::Strong {

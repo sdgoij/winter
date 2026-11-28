@@ -241,6 +241,24 @@ fn an_invalid_panel_is_refused_by_the_headless_shell() {
 }
 
 #[test]
+fn a_side_panel_carries_its_edge() {
+    let (_temp, dir) = fixture(
+        r#"
+        winter.commands.add("side", "Side", () => {
+          winter.ui.panel({ slot: "side", edge: "left", width: 200 })
+            .render({ type: "label", text: "Side" });
+        });
+        "#,
+    );
+    let mut harness = Harness::start(&dir, 20, 4);
+    assert!(harness.command("test.fixture:side"));
+    let panel = harness.panels().get("test.fixture:panel1").expect("the side panel");
+    assert_eq!(panel.slot, extensions::ui::Slot::Side);
+    assert_eq!(panel.edge, extensions::ui::Edge::Left);
+    assert_eq!(panel.width, Some(200));
+}
+
+#[test]
 fn the_packaged_panel_demo_opens_and_answers() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
     let mut harness = Harness::start(&root, 40, 10);
@@ -300,4 +318,15 @@ fn the_panel_demo_remembers_its_note() {
         .get("winter.panel-demo:panel1")
         .expect("the demo's card");
     assert_eq!(input_value(&panel.root, "note").as_deref(), Some("remember me"));
+}
+
+#[test]
+fn the_panel_demo_opens_a_side_dock() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let mut harness = Harness::start(&root, 40, 10);
+    assert!(harness.command("winter.panel-demo:side-demo"));
+    let panel = harness.panels().get("winter.panel-demo:panel1").expect("the side dock");
+    assert_eq!(panel.slot, extensions::ui::Slot::Side);
+    assert_eq!(panel.edge, extensions::ui::Edge::Right);
+    assert_eq!(panel.width, Some(240));
 }

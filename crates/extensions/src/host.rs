@@ -1628,6 +1628,7 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
         const id = identity.id + ":panel" + (++panelCount);
         const slot = options.slot === undefined ? "overlay" : options.slot;
         const anchor = options.anchor === undefined ? "topRight" : options.anchor;
+        const edge = options.edge === undefined ? "right" : options.edge;
         const title = options.title;
         const width = options.width;
         if (handler !== undefined) panelHandlers.set(id, handler);
@@ -1638,7 +1639,7 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
             if (!root || typeof root !== "object") {
               fail("ui.panel.render", "the root must be a node object");
             }
-            const panel = { slot: slot, anchor: anchor, root: root };
+            const panel = { slot: slot, anchor: anchor, edge: edge, root: root };
             if (title !== undefined) panel.title = title;
             if (width !== undefined) panel.width = width;
             setPanel(id, JSON.stringify(panel));

@@ -390,7 +390,19 @@ fn activate(app: &Application) {
     overlay.add_overlay(&chrome_area);
     let commands_view = palette_view(&overlay);
     let command_entry = commands_view.entry.clone();
-    column.append(&overlay);
+    // The side docks sit outside the overlay, so a side panel is a widget in the
+    // window rather than a card over the terminal; the pane shrinks and the next
+    // frame re-fits the grid.
+    let side_left = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    side_left.set_visible(false);
+    let side_right = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    side_right.set_visible(false);
+    let pane_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    pane_row.set_vexpand(true);
+    pane_row.append(&side_left);
+    pane_row.append(&overlay);
+    pane_row.append(&side_right);
+    column.append(&pane_row);
     window.set_child(Some(&column));
 
     let menu = gtk::PopoverMenu::from_model(Some(&profile_menu(&document)));
@@ -422,6 +434,8 @@ fn activate(app: &Application) {
         icons: Icons::new(),
         commands: Palette::default(),
         palette_view: commands_view,
+        side_left,
+        side_right,
         panels: HashMap::new(),
         chrome,
         cell,
@@ -1093,6 +1107,14 @@ struct FindSeed {
     focus: bool,
 }
 
+/// An extension panel's widget and where it was added, so a close and a rebuild
+/// remove it from the right container.
+struct PanelWidget {
+    widget: gtk::Widget,
+    slot: extensions::ui::Slot,
+    edge: extensions::ui::Edge,
+}
+
 /// The command palette's widgets: a card over the pane.
 struct PaletteView {
     /// The card that holds the field, the rows and the empty notice.
@@ -1399,8 +1421,12 @@ struct Shell {
     commands: Palette,
     /// The palette's widget, a card over the pane.
     palette_view: PaletteView,
-    /// The extension panels, by id, as cards in the overlay.
-    panels: HashMap<String, gtk::Box>,
+    /// The docks between the panes and the window's edges, hidden until a side
+    /// panel asks for one.
+    side_left: gtk::Box,
+    side_right: gtk::Box,
+    /// The extension panels, by id, wherever each one was added.
+    panels: HashMap<String, PanelWidget>,
     /// The face the strip's titles are drawn with.
     chrome: FontDueRasterizer,
     /// The cell size in physical pixels.
@@ -2513,7 +2539,7 @@ impl Shell {
         if self
             .panels
             .values()
-            .any(|card| contains(card, &self.palette_view.overlay, point))
+            .any(|panel| contains(&panel.widget, &self.palette_view.overlay, point))
         {
             return false;
         }

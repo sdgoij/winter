@@ -23,18 +23,6 @@ pub(super) fn card(panel_id: &str, panel: &ui::Panel, assets: &ui::Assets, sende
         .split_once(":panel")
         .map_or(panel_id, |(extension, _)| extension);
 
-    let mut children: Vec<View> = Vec::new();
-    if let Some(title) = &panel.title {
-        children.push(
-            TextBlock::new()
-                .text(title.as_str())
-                .font_size(15.0)
-                .font_weight(FontWeight::BOLD)
-                .into(),
-        );
-    }
-    children.push(widget(&panel.root, panel_id, extension, assets, sender));
-
     let (horizontal, vertical, margin) = match panel.anchor {
         ui::Anchor::TopLeft => (
             HorizontalAlignment::Left,
@@ -75,7 +63,7 @@ pub(super) fn card(panel_id: &str, panel: &ui::Panel, assets: &ui::Assets, sende
         .horizontal_alignment(horizontal)
         .vertical_alignment(vertical)
         .margin(margin)
-        .content(StackPanel::new().spacing(8.0).children(children))
+        .content(body(panel, panel_id, extension, assets, sender))
         // `GotFocus`/`LostFocus` bubble, so one pair on the card tracks a
         // descendant control: the pane's preview handler needs to know when a
         // field owns the keyboard instead of the terminal.
@@ -86,6 +74,43 @@ pub(super) fn card(panel_id: &str, panel: &ui::Panel, assets: &ui::Assets, sende
             let _ = focus_out.send(Message::PanelFocus(false));
         })
         .into()
+}
+
+/// Builds a side panel, a column beside the panes rather than a card over them.
+///
+/// The caller gives it a grid column; the shell's pane shrinks by this width, so
+/// the grid re-fits through the swap chain's own metrics.
+pub(super) fn side(panel_id: &str, panel: &ui::Panel, assets: &ui::Assets, sender: &LocalSender<Message>) -> Border {
+    let extension = panel_id
+        .split_once(":panel")
+        .map_or(panel_id, |(extension, _)| extension);
+    Border::new()
+        .background(Color::rgb(30, 30, 33))
+        .width(f64::from(panel.width.unwrap_or(ui::SIDE_WIDTH)))
+        .padding(Thickness::uniform(12.0))
+        .content(body(panel, panel_id, extension, assets, sender))
+}
+
+/// The title and the tree, shared by both slots.
+fn body(
+    panel: &ui::Panel,
+    panel_id: &str,
+    extension: &str,
+    assets: &ui::Assets,
+    sender: &LocalSender<Message>,
+) -> View {
+    let mut children: Vec<View> = Vec::new();
+    if let Some(title) = &panel.title {
+        children.push(
+            TextBlock::new()
+                .text(title.as_str())
+                .font_size(15.0)
+                .font_weight(FontWeight::BOLD)
+                .into(),
+        );
+    }
+    children.push(widget(&panel.root, panel_id, extension, assets, sender));
+    StackPanel::new().spacing(8.0).children(children).into()
 }
 
 fn widget(

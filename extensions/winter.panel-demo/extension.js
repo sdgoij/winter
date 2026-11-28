@@ -127,3 +127,42 @@ winter.commands.add("panel-demo", "Panel demo: toggle the card", () => {
   draw();
   winter.app.log("panel demo: opened; click Count, toggle the buttons, or pick a tab");
 });
+
+// A second card, docked beside the panes instead of floating over them. The
+// pane shrinks by its width, so the shell re-fits the grid. It docks on the
+// right, the edge the tab strip and the first cell still share.
+let side = null;
+
+winter.commands.add("side-demo", "Panel demo: toggle the side dock", () => {
+  if (side !== null) {
+    side.close();
+    side = null;
+    winter.app.log("panel demo: side dock closed");
+    return;
+  }
+  const pane = winter.panes.focused();
+  side = winter.ui.panel({
+    slot: "side",
+    edge: "right",
+    width: 240,
+    title: "Side dock",
+    onEvent: (event) => {
+      if (event.kind === "invoke" && event.id === "close") {
+        side.close();
+        side = null;
+      }
+    },
+  });
+  side.render({
+    type: "stack",
+    direction: "column",
+    gap: 8,
+    children: [
+      { type: "label", text: pane === null ? "No focused pane." : pane.title, tone: "muted" },
+      { type: "label", text: pane === null ? "" : `${pane.columns} x ${pane.rows} cells` },
+      { type: "divider" },
+      { type: "button", id: "close", label: "Close the dock" },
+    ],
+  });
+  winter.app.log("panel demo: side dock opened");
+});

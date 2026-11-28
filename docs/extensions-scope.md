@@ -90,6 +90,9 @@ panel.render({ type: "stack", direction: "column",
              { type: "button", id: "refresh", label: "Refresh" }] });
 panel.close();
 
+// A docked column instead of a card over the panes.
+const side = winter.ui.panel({ slot: "side", edge: "left", width: 240 });
+
 winter.app.notify("Winter", "done");   // a desktop notification
 winter.app.clipboard.write(text);
 winter.app.openUrl("https://...");
@@ -112,7 +115,7 @@ winter.storage.remove("note")
 | `winter.actions` | `run(name)`, `supports(name)` — the window's own command vocabulary |
 | `winter.terminal` | the cursor, scroll facts, input modes and the visible rows |
 | `winter.workspace` | every pane, focus by id, and splitting the focused one |
-| `winter.ui` | `panel(options)` → a `render(tree)` / `close()` handle; theme tokens, DIPs, capped and validated |
+| `winter.ui` | `panel(options)` → a `render(tree)` / `close()` handle; an `overlay` card or a `side` dock, theme tokens, DIPs, capped and validated |
 | `winter.app` | notifications, clipboard, URLs and logging |
 | `winter.assets` | a manifest-declared asset's opaque name |
 | `winter.storage` | `get`, `set`, `remove` — the persisted state the manifest opts into, capped |
@@ -530,7 +533,13 @@ copyable enum.
     `image` node is validated against the manifest's declared assets, and the
     engine hands their bytes over with the tree, so both shells draw it. The
     four read mappings every shell shared — rows, cursor, scroll and modes —
-    live in `readout`, the one crate above both `winter` and `extensions`.
+    live in `readout`, the one crate above both `winter` and `extensions`. A
+    panel is an `overlay` card or a `side` dock: WinUI and GTK draw the dock as
+    a column beside the panes, which shrink and re-fit the grid, and cap the
+    column at the panel's width so a long path wraps instead of widening it.
+    The tab strip spans the window, so a dock defaults to the right edge, where
+    the first tab stays aligned with the first cell; a left dock sits outside
+    the strip's origin. macOS is the remaining renderer for both slots.
 13. Persistent state, `winter.storage` — a manifest opts in with
     `[capabilities] storage = true`. The engine keeps a capped map (64-byte keys,
     16 KiB values, 256 entries, 256 KiB total) in

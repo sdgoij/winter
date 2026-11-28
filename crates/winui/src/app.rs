@@ -301,6 +301,26 @@ fn pane_grid(rect: PaneRect, cell: (u16, u16), scale_x: f32, scale_y: f32) -> (i
     (cells(columns), cells(rows))
 }
 
+/// A docked side column: the panels stacked under a scroller, at the width the
+/// widest of them asked for. An empty edge is a zero-width placeholder rather
+/// than a missing child, so the grid keeps the same three columns whether or
+/// not a dock is open.
+fn side_column(width: u32, panels: Vec<View>) -> Border {
+    if panels.is_empty() {
+        return Border::new().width(0.0);
+    }
+    Border::new()
+        .background(Color::rgb(24, 24, 27))
+        .width(f64::from(width))
+        .content(
+            ScrollViewer::new().content(
+                Border::new()
+                    .padding(Thickness::uniform(8.0))
+                    .content(StackPanel::new().spacing(8.0).children(panels)),
+            ),
+        )
+}
+
 /// The application's state and its messages.
 pub(super) struct Shell {
     pub(super) tabs: Tabs<Tab>,
@@ -1056,8 +1076,30 @@ impl Component for Shell {
                 &dialog,
             ));
         }
+        let mut left_side: Vec<View> = Vec::new();
+        let mut right_side: Vec<View> = Vec::new();
+        let mut left_width: u32 = 0;
+        let mut right_width: u32 = 0;
         for entry in &self.panels {
-            pane_children.push(panels::card(&entry.id, &entry.panel, &entry.assets, &dialog));
+            match entry.panel.slot {
+                extensions::ui::Slot::Overlay => {
+                    pane_children.push(panels::card(&entry.id, &entry.panel, &entry.assets, &dialog));
+                }
+                extensions::ui::Slot::Side => {
+                    let width = entry.panel.width.unwrap_or(extensions::ui::SIDE_WIDTH);
+                    let card = panels::side(&entry.id, &entry.panel, &entry.assets, &dialog);
+                    match entry.panel.edge {
+                        extensions::ui::Edge::Left => {
+                            left_width = left_width.max(width);
+                            left_side.push(card.into());
+                        }
+                        extensions::ui::Edge::Right => {
+                            right_width = right_width.max(width);
+                            right_side.push(card.into());
+                        }
+                    }
+                }
+            }
         }
         let pane_content = Grid::new().children(pane_children);
 
@@ -1184,8 +1226,23 @@ impl Component for Shell {
             })
             .on_lost_focus(move |_| {
                 let _ = lost.send(Message::Focused(false));
-            })
-            .grid_row(1);
+            });
+
+        // A side panel is a column beside the pane, not a card over it, so the
+        // pane shrinks and the swap chain re-fits through its own metrics. The
+        // wrapper is always the same three-column grid, with an empty edge
+        // collapsed to zero width: the pane's slot never changes kind, so the
+        // swap-chain panel inside it is never retired and rebuilt when the
+        // last dock closes.
+        let pane_region: View = Grid::new()
+            .grid_row(1)
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+            .children(vec![
+                side_column(left_width, left_side).grid_column(0).into(),
+                pane.grid_column(1).into(),
+                side_column(right_width, right_side).grid_column(2).into(),
+            ])
+            .into();
 
         context.window_title(self.title());
         context.window_visuals(
@@ -1285,7 +1342,7 @@ impl Component for Shell {
         // window coordinates, so it sits above the swap chain whatever the pane
         // layout is, and WinUI's own tooltip (which does not surface there) is
         // not involved.
-        let mut root_rows: Vec<View> = vec![title_bar.into(), pane.into()];
+        let mut root_rows: Vec<View> = vec![title_bar.into(), pane_region];
         if self.link_hover
             && let Some((x, y)) = self.link_at
         {

@@ -58,9 +58,10 @@ Two further constraints already exist:
    `spacer`, `image` and `link` nodes; each shell maps it to its own widgets. The
    tree is validated and capped in `extensions::ui` (depth, node count, string
    size, panel count), layout is in DIPs, styling is theme tokens rather than
-   colours, and `render` is coalesced to one tree per frame. The first slot is
-   `overlay`, because each shell already draws a palette card; `side`, `status`,
-   `settings` and a raw `canvas` follow only when an extension needs them.
+   colours, and `render` is coalesced to one tree per frame. The slots are
+   `overlay`, a card over the panes, and `side`, a docked column beside them that
+   takes its width from the panes; `status`, `settings` and a raw `canvas` follow
+   only when an extension needs them.
 7. **Risky capabilities are declared.** `api` stays one integer; additive
    modules need no bump. `input` (observation, then interception) and settings
    writes are opt-in in the manifest when they land. `storage` has landed:
@@ -129,6 +130,13 @@ Two further constraints already exist:
   writes then reads sees the value from before its own write, and the file is
   replaced in one rename after the handler returns. A corrupt or oversized file
   starts empty with a log line rather than refusing the extension.
+- A `side` panel is a widget beside the pane, not a card over it: the pane
+  area shrinks by the column's width and the grid re-fits. A shell caps the
+  column at the panel's width and wraps its text, so a long unbroken path
+  cannot widen the dock. The tab strip stays as wide as the window, so `right`
+  is the default edge: it is the edge where the first tab still sits above the
+  first cell. A `left` dock offsets the pane from the strip's origin, which a
+  shell may match up later rather than today.
 - Tests: the contract is exercised twice without a window. The loader's suite
   substitutes the shell with a recording `Host` and runs the real `Engine` and
   bootstrap, with a direct eval seam for the cases a scripted event cannot

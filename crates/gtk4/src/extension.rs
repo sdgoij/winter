@@ -339,8 +339,60 @@ impl Shell {
 
     /// Removes every panel's card, for a reload that invalidates them.
     pub(crate) fn close_all_panels(&mut self) {
-        for (_, card) in std::mem::take(&mut self.panels) {
-            self.palette_view.overlay.remove_overlay(&card);
+        for (_, panel) in std::mem::take(&mut self.panels) {
+            match panel.slot {
+                extensions::ui::Slot::Overlay => self.palette_view.overlay.remove_overlay(&panel.widget),
+                extensions::ui::Slot::Side => self.side_box(panel.edge).remove(&panel.widget),
+            }
+        }
+        self.side_left.set_visible(false);
+        self.side_right.set_visible(false);
+    }
+
+    /// Removes the panel `id` from wherever it was added, if it is open.
+    fn remove_panel(&mut self, id: &str) -> Option<super::PanelWidget> {
+        let panel = self.panels.remove(id)?;
+        match panel.slot {
+            extensions::ui::Slot::Overlay => self.palette_view.overlay.remove_overlay(&panel.widget),
+            extensions::ui::Slot::Side => self.side_box(panel.edge).remove(&panel.widget),
+        }
+        self.hide_empty_sides();
+        Some(panel)
+    }
+
+    /// Adds a panel's widget to the container its slot names.
+    fn add_panel_widget(
+        &mut self,
+        id: &str,
+        widget: gtk::Widget,
+        slot: extensions::ui::Slot,
+        edge: extensions::ui::Edge,
+    ) {
+        match slot {
+            extensions::ui::Slot::Overlay => self.palette_view.overlay.add_overlay(&widget),
+            extensions::ui::Slot::Side => {
+                self.side_box(edge).append(&widget);
+                self.side_box(edge).set_visible(true);
+            }
+        }
+        self.panels
+            .insert(id.to_string(), super::PanelWidget { widget, slot, edge });
+    }
+
+    /// The dock a side panel asks for.
+    fn side_box(&self, edge: extensions::ui::Edge) -> &gtk::Box {
+        match edge {
+            extensions::ui::Edge::Left => &self.side_left,
+            extensions::ui::Edge::Right => &self.side_right,
+        }
+    }
+
+    /// Hides a dock that no longer holds a panel.
+    fn hide_empty_sides(&self) {
+        for side in [&self.side_left, &self.side_right] {
+            if side.first_child().is_none() {
+                side.set_visible(false);
+            }
         }
     }
 
@@ -540,21 +592,17 @@ impl extensions::Host for Shell {
     }
 
     fn set_panel(&mut self, id: &str, panel: &extensions::ui::Panel, assets: &extensions::ui::Assets) -> bool {
-        let card = super::panels::card(id, panel, assets, &self.palette_view.owner);
-        if let Some(old) = self.panels.remove(id) {
-            self.palette_view.overlay.remove_overlay(&old);
-        }
-        self.palette_view.overlay.add_overlay(&card);
-        self.panels.insert(id.to_string(), card);
+        let widget: gtk::Widget = match panel.slot {
+            extensions::ui::Slot::Overlay => super::panels::card(id, panel, assets, &self.palette_view.owner).upcast(),
+            extensions::ui::Slot::Side => super::panels::side(id, panel, assets, &self.palette_view.owner),
+        };
+        self.remove_panel(id);
+        self.add_panel_widget(id, widget, panel.slot, panel.edge);
         true
     }
 
     fn close_panel(&mut self, id: &str) -> bool {
-        let Some(card) = self.panels.remove(id) else {
-            return false;
-        };
-        self.palette_view.overlay.remove_overlay(&card);
-        true
+        self.remove_panel(id).is_some()
     }
 }
 

@@ -67,6 +67,12 @@ impl Assets {
 pub const WIDTH_MIN: u32 = 80;
 /// The widest panel, in DIPs.
 pub const WIDTH_MAX: u32 = 1200;
+/// The narrowest and widest a side panel may be, in DIPs.
+pub const SIDE_MIN: u32 = 160;
+/// The widest a side panel may be, in DIPs.
+pub const SIDE_MAX: u32 = 800;
+/// The width a side panel takes when it names none, in DIPs.
+pub const SIDE_WIDTH: u32 = 280;
 /// How many panels one extension may have open at once.
 pub const PANELS_MAX: usize = 4;
 
@@ -74,10 +80,22 @@ pub const PANELS_MAX: usize = 4;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Slot {
-    /// A card over the panes, like the command palette. The only slot in this
-    /// slice; `side`, `status` and `settings` are later additions.
+    /// A card over the panes, like the command palette.
     #[default]
     Overlay,
+    /// A docked column beside the panes, which takes its width from the grid.
+    Side,
+}
+
+/// Which edge a side panel docks against.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Edge {
+    /// The left edge.
+    Left,
+    /// The right edge.
+    #[default]
+    Right,
 }
 
 /// Where an overlay sits in the pane area.
@@ -157,6 +175,9 @@ pub struct Panel {
     /// Where the overlay sits.
     #[serde(default)]
     pub anchor: Anchor,
+    /// Which edge a side slot docks against; ignored for an overlay.
+    #[serde(default)]
+    pub edge: Edge,
     /// A heading the shell may draw above the tree.
     #[serde(default)]
     pub title: Option<String>,
@@ -453,12 +474,14 @@ impl Panel {
         if let Some(title) = &self.title {
             check_string("the title", title)?;
         }
-        if let Some(width) = self.width
-            && !(WIDTH_MIN..=WIDTH_MAX).contains(&width)
-        {
-            return Err(Error::new(format!(
-                "the width {width} is outside {WIDTH_MIN}..={WIDTH_MAX} DIPs"
-            )));
+        if let Some(width) = self.width {
+            let (min, max) = match self.slot {
+                Slot::Overlay => (WIDTH_MIN, WIDTH_MAX),
+                Slot::Side => (SIDE_MIN, SIDE_MAX),
+            };
+            if !(min..=max).contains(&width) {
+                return Err(Error::new(format!("the width {width} is outside {min}..={max} DIPs")));
+            }
         }
         let mut nodes = 0;
         walk(&self.root, 1, &mut nodes, assets)
@@ -600,6 +623,7 @@ mod tests {
         Panel {
             slot: Slot::Overlay,
             anchor: Anchor::TopRight,
+            edge: Edge::Right,
             title: None,
             width: None,
             root,
@@ -735,6 +759,24 @@ mod tests {
     fn an_image_must_name_a_declared_asset() {
         panel(stack(vec![image("icon")])).validate(&assets()).expect("declared");
         assert!(panel(stack(vec![image("missing")])).validate(&assets()).is_err());
+    }
+
+    #[test]
+    fn a_side_panel_has_its_own_width_range_and_edge() {
+        let mut side = panel(label("x"));
+        side.slot = Slot::Side;
+
+        side.width = Some(SIDE_MIN - 1);
+        assert!(side.validate(&assets()).is_err());
+        side.width = Some(SIDE_MIN);
+        side.validate(&assets()).expect("the narrowest side panel");
+        side.width = Some(SIDE_MAX + 1);
+        assert!(side.validate(&assets()).is_err());
+
+        let parsed: Panel = serde_json::from_str(r#"{"slot":"side","edge":"left","root":{"type":"label","text":"x"}}"#)
+            .expect("a side panel parses");
+        assert_eq!(parsed.slot, Slot::Side);
+        assert_eq!(parsed.edge, Edge::Left);
     }
 
     #[test]
