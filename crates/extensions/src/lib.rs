@@ -16,6 +16,7 @@ pub mod discover;
 #[cfg(feature = "host")]
 pub mod host;
 pub mod manifest;
+pub mod ui;
 pub mod watch;
 
 pub use discover::{Loaded, Options, Report, Skipped, Source, discover};
@@ -216,6 +217,20 @@ pub trait Host {
     }
     /// Focus the pane with `id`, across tabs. `false` when no pane has it.
     fn focus_pane(&mut self, id: &str) -> bool {
+        let _ = id;
+        false
+    }
+    /// Show or replace the panel `id` with `panel`, already validated.
+    ///
+    /// `false` when this shell does not draw panels, which the engine logs
+    /// (ADR 090). The id is `<extension id>:panel<n>`, so a shell can drop every
+    /// panel of an extension when its engine is rebuilt.
+    fn set_panel(&mut self, id: &str, panel: &crate::ui::Panel) -> bool {
+        let _ = (id, panel);
+        false
+    }
+    /// Close the panel `id`, if the shell has it.
+    fn close_panel(&mut self, id: &str) -> bool {
         let _ = id;
         false
     }

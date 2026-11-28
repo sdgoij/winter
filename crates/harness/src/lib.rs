@@ -17,9 +17,10 @@
 //! The harness is deliberately not a fourth native shell: it maps the semantic
 //! verbs the shells share, and its purpose is the contract, not a toolkit.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use extensions::{CursorInfo, Engine, Event, Host, ModesInfo, PaneInfo, RowInfo, ScrollInfo, SegmentInfo, TabInfo};
+use extensions::{CursorInfo, Engine, Event, Host, ModesInfo, PaneInfo, RowInfo, ScrollInfo, SegmentInfo, TabInfo, ui};
 use settings::Action;
 use types::UnderlineStyle;
 use winter::grid::Screen;
@@ -46,6 +47,8 @@ pub struct Harness {
     opened: Vec<String>,
     /// What `notify` was asked to show, in order.
     notifications: Vec<(String, String)>,
+    /// The panels the extensions rendered, by id.
+    panels: BTreeMap<String, ui::Panel>,
 }
 
 /// One tab: real panes and the shared split tree.
@@ -124,6 +127,7 @@ impl Harness {
             clipboard: String::new(),
             opened: Vec::new(),
             notifications: Vec::new(),
+            panels: BTreeMap::new(),
         }
     }
 
@@ -149,6 +153,8 @@ impl Harness {
         let (engine, failures) = Engine::load_all(&report);
         self.logs.extend(failures.iter().map(|failure| failure.to_string()));
         self.engine = Some(engine);
+        // A reload drops the old engine, so the panels it owned go with it.
+        self.panels.clear();
     }
 
     /// Writes `bytes` to the focused pane's program, as the program would, and
@@ -243,6 +249,23 @@ impl Harness {
     /// The notifications the extensions asked for, in order.
     pub fn notifications(&self) -> &[(String, String)] {
         &self.notifications
+    }
+
+    /// The panels the extensions rendered, by id.
+    pub fn panels(&self) -> &BTreeMap<String, ui::Panel> {
+        &self.panels
+    }
+
+    /// Delivers a panel interaction, as a shell would, and applies what its
+    /// handler queued.
+    pub fn panel_event(&mut self, id: &str, event: &ui::Event) -> bool {
+        let Some(mut engine) = self.engine.take() else {
+            return false;
+        };
+        let delivered = engine.panel_event(self, id, event);
+        self.logs.extend(engine.take_logs());
+        self.engine = Some(engine);
+        delivered
     }
 
     fn info(tab: usize, pane: &Pane, focused: bool) -> PaneInfo {
@@ -623,6 +646,15 @@ impl Host for Harness {
     fn open_url(&mut self, url: &str) -> bool {
         self.opened.push(url.to_string());
         true
+    }
+
+    fn set_panel(&mut self, id: &str, panel: &ui::Panel) -> bool {
+        self.panels.insert(id.to_string(), panel.clone());
+        true
+    }
+
+    fn close_panel(&mut self, id: &str) -> bool {
+        self.panels.remove(id).is_some()
     }
 }
 

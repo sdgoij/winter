@@ -157,6 +157,12 @@ struct Running {
     /// beyond the snapshot, and the answer.
     history_take: JsValue,
     history_resolve: JsValue,
+    /// Delivers a panel interaction to the extension that owns the panel.
+    panel_event: JsValue,
+    /// The assets the manifest declares, so a panel's `image` can be checked.
+    assets: HashSet<String>,
+    /// The panels this extension has open, by id, capped at `ui::PANELS_MAX`.
+    panels: Vec<String>,
     commands: Vec<Command>,
 }
 
@@ -173,6 +179,9 @@ enum Call {
     Run(String),
     Action(String),
     FocusPane(String),
+    /// A panel id and the tree the extension rendered, as JSON.
+    Panel(String, String),
+    ClosePanel(String),
 }
 
 #[derive(Default)]
@@ -378,6 +387,10 @@ impl Engine {
         let history_resolve = winter
             .get("__historyResolve")
             .map_err(|error| Error::new(&id, error.to_string()))?;
+        let panel_event = winter
+            .get("__panelEvent")
+            .map_err(|error| Error::new(&id, error.to_string()))?;
+        let assets: HashSet<String> = loaded.manifest.assets.keys().cloned().collect();
 
         self.extensions.push(Running {
             id,
@@ -390,6 +403,9 @@ impl Engine {
             freeze,
             history_take,
             history_resolve,
+            panel_event,
+            assets,
+            panels: Vec::new(),
             commands: Vec::new(),
         });
         Ok(())
@@ -473,6 +489,57 @@ impl Engine {
     pub fn run(&mut self, host: &mut dyn Host, key: &str) -> bool {
         let mut hops = HOPS_MAX;
         self.run_key(host, key, &mut hops)
+    }
+
+    /// Deliver an interaction from the panel `panel` to the extension that owns
+    /// it, then apply what its handler queued.
+    ///
+    /// `false` when no open panel has that id, or the handler could not be
+    /// called; a shell may drop such an event without treating it as an error.
+    pub fn panel_event(&mut self, host: &mut dyn Host, panel: &str, event: &crate::ui::Event) -> bool {
+        let Some(index) = self
+            .extensions
+            .iter()
+            .position(|running| running.panels.iter().any(|open| open == panel))
+        else {
+            return false;
+        };
+        let Ok(payload) = serde_json::to_string(event) else {
+            return false;
+        };
+        let snapshot_json = snapshot(host);
+        let failed = {
+            let running = &mut self.extensions[index];
+            if let Err(error) = running.context.call(
+                &running.snapshot,
+                &JsValue::undefined(),
+                &[JsValue::string(&snapshot_json)],
+            ) {
+                push_log(
+                    &running.logs,
+                    &running.id,
+                    &format!("the snapshot was refused: {error}"),
+                );
+            }
+            running
+                .context
+                .call(
+                    &running.panel_event,
+                    &JsValue::undefined(),
+                    &[JsValue::string(panel), JsValue::string(&payload)],
+                )
+                .err()
+                .map(|error| error.to_string())
+        };
+        if let Some(error) = failed {
+            let running = &self.extensions[index];
+            push_log(&running.logs, &running.id, &format!("a panel event failed: {error}"));
+            return false;
+        }
+        let mut calls = std::mem::take(&mut self.extensions[index].state.borrow_mut().calls);
+        self.drain_history(host, index, &mut calls);
+        self.apply(host, index, calls);
+        true
     }
 
     /// Take everything the extensions logged since the last call, in order,
@@ -680,7 +747,48 @@ impl Engine {
                         );
                     }
                 }
+                Call::Panel(id, json) => self.show_panel(host, index, &id, &json),
+                Call::ClosePanel(id) => {
+                    if let Some(running) = self.extensions.get_mut(index) {
+                        running.panels.retain(|open| open != &id);
+                    }
+                    host.close_panel(&id);
+                }
             }
+        }
+    }
+
+    /// Validates a panel and hands it to the shell, refusing the invalid and the
+    /// over-cap rather than drawing a half panel (ADR 090).
+    fn show_panel(&mut self, host: &mut dyn Host, index: usize, id: &str, json: &str) {
+        let Some(running) = self.extensions.get_mut(index) else {
+            return;
+        };
+        let known = running.panels.iter().any(|open| open == id);
+        if !known && running.panels.len() >= crate::ui::PANELS_MAX {
+            push_log(
+                &running.logs,
+                &running.id,
+                &format!("`{id}` is over the {} panel cap", crate::ui::PANELS_MAX),
+            );
+            return;
+        }
+        let panel = match serde_json::from_str::<crate::ui::Panel>(json) {
+            Ok(panel) => panel,
+            Err(error) => {
+                push_log(&running.logs, &running.id, &format!("the panel was refused: {error}"));
+                return;
+            }
+        };
+        if let Err(error) = panel.validate(&running.assets) {
+            push_log(&running.logs, &running.id, &format!("the panel was refused: {error}"));
+            return;
+        }
+        if !known {
+            running.panels.push(id.to_string());
+        }
+        if !host.set_panel(id, &panel) {
+            push_log(&running.logs, &running.id, "the shell does not show panels");
         }
     }
 }
@@ -981,6 +1089,30 @@ fn install_primitives(
     }
     {
         let state = Rc::clone(state);
+        context.register_fn(
+            "__winter_panel",
+            2,
+            Box::new(move |call| {
+                let id = argument(call, 0)?;
+                let tree = argument(call, 1)?;
+                queue(&state, Call::Panel(id, tree));
+                Ok(JsValue::undefined())
+            }),
+        )?;
+    }
+    {
+        let state = Rc::clone(state);
+        context.register_fn(
+            "__winter_panel_close",
+            1,
+            Box::new(move |call| {
+                queue(&state, Call::ClosePanel(argument(call, 0)?));
+                Ok(JsValue::undefined())
+            }),
+        )?;
+    }
+    {
+        let state = Rc::clone(state);
         let logs = Rc::clone(logs);
         let id = id.to_string();
         context.register_fn(
@@ -1105,6 +1237,8 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
   const closeTab = globalThis.__winter_close_tab;
   const runAction = globalThis.__winter_action;
   const focusPane = globalThis.__winter_focus;
+  const setPanel = globalThis.__winter_panel;
+  const closePanel = globalThis.__winter_panel_close;
 
   delete globalThis.__winter_send;
   delete globalThis.__winter_copy;
@@ -1117,9 +1251,15 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
   delete globalThis.__winter_close_tab;
   delete globalThis.__winter_action;
   delete globalThis.__winter_focus;
+  delete globalThis.__winter_panel;
+  delete globalThis.__winter_panel_close;
 
   const handlers = new Map();
   const commands = new Map();
+  // Panel ids are the extension's own, and the handlers are keyed by them so a
+  // shell event finds the one callback that asked for the panel.
+  const panelHandlers = new Map();
+  let panelCount = 0;
   // The history a handler asked for beyond the snapshot, and the batch the host
   // is resolving now; both are drained by the host after the handler returns.
   const historyRequests = [];
@@ -1349,6 +1489,44 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
       },
     },
 
+    ui: {
+      // A panel is a card a shell draws over its panes. The tree is validated by
+      // the host: an unknown node, an unknown field, a string over the cap or a
+      // fifth panel is refused and logged, never half-drawn (ADR 090).
+      panel(options) {
+        if (!options || typeof options !== "object") {
+          fail("ui.panel", "the options must be an object");
+        }
+        const handler = options.onEvent;
+        if (handler !== undefined && typeof handler !== "function") {
+          fail("ui.panel", "onEvent must be a function");
+        }
+        const id = identity.id + ":panel" + (++panelCount);
+        const slot = options.slot === undefined ? "overlay" : options.slot;
+        const anchor = options.anchor === undefined ? "topRight" : options.anchor;
+        const title = options.title;
+        const width = options.width;
+        if (handler !== undefined) panelHandlers.set(id, handler);
+        return {
+          // `render` replaces the whole tree; a field that changes redraws the
+          // panel from the state the extension keeps.
+          render(root) {
+            if (!root || typeof root !== "object") {
+              fail("ui.panel.render", "the root must be a node object");
+            }
+            const panel = { slot: slot, anchor: anchor, root: root };
+            if (title !== undefined) panel.title = title;
+            if (width !== undefined) panel.width = width;
+            setPanel(id, JSON.stringify(panel));
+          },
+          close() {
+            panelHandlers.delete(id);
+            closePanel(id);
+          },
+        };
+      },
+    },
+
     app: {
       notify(title, body) {
         if (typeof title !== "string") fail("app.notify", "the title must be a string");
@@ -1417,6 +1595,14 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
     const command = commands.get(id);
     if (!command) return;
     invoke("command " + identity.id + ":" + id, command.handler, undefined);
+  });
+
+  // A shell's panel interaction. The payload is the event's JSON, so `onEvent`
+  // sees `{ kind, id, value }` exactly as the shell recorded it.
+  hidden(winter, "__panelEvent", function (id, payload) {
+    const handler = panelHandlers.get(id);
+    if (!handler) return;
+    invoke("panel " + id, handler, payload ? JSON.parse(payload) : {});
   });
 
   hidden(winter, "__freeze", function () {

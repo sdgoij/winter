@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 
 use extensions::Event;
+use extensions::ui::{Event as PanelEvent, EventKind};
 use harness::Harness;
 
 fn fixture(entry: &str) -> (tempfile::TempDir, PathBuf) {
@@ -168,4 +169,64 @@ fn a_failed_extension_does_not_stop_the_harness() {
     assert!(logs.iter().any(|line| line.contains("test.broken")), "{logs:?}");
     // The working extension still answers, and the window is still there.
     assert_eq!(eval(&mut harness, "winter.tabs.list().length + ''"), "1");
+}
+
+#[test]
+fn a_panel_reaches_the_headless_shell_and_its_event_round_trips() {
+    let (_temp, dir) = fixture(
+        r#"
+        winter.commands.add("open", "Open", () => {
+          globalThis.__panel = winter.ui.panel({
+            title: "Git",
+            width: 320,
+            onEvent: (event) => winter.app.log("event " + event.kind + ":" + event.id),
+          });
+          globalThis.__panel.render({
+            type: "stack",
+            direction: "column",
+            children: [
+              { type: "label", text: "Branch: main" },
+              { type: "button", id: "refresh", label: "Refresh" },
+            ],
+          });
+        });
+        "#,
+    );
+    let mut harness = Harness::start(&dir, 20, 4);
+
+    assert!(harness.command("test.fixture:open"));
+    let panel = harness.panels().get("test.fixture:panel1").expect("the panel");
+    assert_eq!(panel.title.as_deref(), Some("Git"));
+    assert_eq!(panel.width, Some(320));
+
+    assert!(harness.panel_event(
+        "test.fixture:panel1",
+        &PanelEvent {
+            kind: EventKind::Invoke,
+            id: "refresh".to_string(),
+            value: None,
+        },
+    ));
+    let logs = harness.logs();
+    assert!(
+        logs.iter().any(|line| line == "test.fixture: event invoke:refresh"),
+        "{logs:?}"
+    );
+}
+
+#[test]
+fn an_invalid_panel_is_refused_by_the_headless_shell() {
+    let (_temp, dir) = fixture("// no handlers\n");
+    let mut harness = Harness::start(&dir, 20, 4);
+
+    harness
+        .eval_run(r#"winter.ui.panel({}).render({ type: "label", text: "x", size: 2 }); null"#)
+        .expect("eval");
+
+    assert!(harness.panels().is_empty());
+    let logs = harness.logs();
+    assert!(
+        logs.iter().any(|line| line.contains("the panel was refused")),
+        "{logs:?}"
+    );
 }

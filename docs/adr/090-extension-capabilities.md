@@ -107,8 +107,12 @@ Two further constraints already exist:
   handler).
 - A shell that lags a module is visible rather than silent: `supports` says what
   the window runs, and a refused call is logged.
-- The UI slice is the largest piece of work: one node renderer per shell. The
-  overlay is first because the palette already proves the card in all three.
+- The UI's shared half is in: `extensions::ui` holds the nodes, the caps and
+  the validation, `winter.ui.panel()` queues a tree, and `Engine::panel_event`
+  returns an interaction to the handler that asked. The larger piece remains:
+  one overlay renderer per shell, WinUI and GTK first and macOS after. An `image`
+  node is validated against the manifest's declared assets, but the shell still
+  needs their bytes, which the renderer slice adds to the handover.
 - Tests: the contract is exercised twice without a window. The loader's suite
   substitutes the shell with a recording `Host` and runs the real `Engine` and
   bootstrap, with a direct eval seam for the cases a scripted event cannot

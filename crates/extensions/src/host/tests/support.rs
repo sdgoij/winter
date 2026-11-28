@@ -30,6 +30,8 @@ pub(super) struct Recorder {
     pub(super) closed: Vec<usize>,
     pub(super) ran: Vec<String>,
     pub(super) focused_panes: Vec<String>,
+    pub(super) panels: Vec<(String, crate::ui::Panel)>,
+    pub(super) closed_panels: Vec<String>,
 }
 
 impl Host for Recorder {
@@ -68,6 +70,15 @@ impl Host for Recorder {
     fn focus_pane(&mut self, id: &str) -> bool {
         self.focused_panes.push(id.to_string());
         self.panes.iter().any(|pane| pane.id == id)
+    }
+    fn set_panel(&mut self, id: &str, panel: &crate::ui::Panel) -> bool {
+        self.panels.push((id.to_string(), panel.clone()));
+        true
+    }
+    fn close_panel(&mut self, id: &str) -> bool {
+        self.closed_panels.push(id.to_string());
+        self.panels.retain(|(open, _)| open != id);
+        true
     }
     fn visible_text(&mut self) -> String {
         self.text.clone()

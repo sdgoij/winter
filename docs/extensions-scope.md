@@ -83,6 +83,13 @@ winter.workspace.panes()                // every pane in every tab
 winter.workspace.focus("3")             // focus a pane by id, across tabs
 winter.workspace.split("down")          // `right` side by side, `down` stacked
 
+const panel = winter.ui.panel({ title: "Git", width: 320,
+  onEvent: (event) => { /* { kind, id, value } */ } });
+panel.render({ type: "stack", direction: "column",
+  children: [{ type: "label", text: "Branch: main" },
+             { type: "button", id: "refresh", label: "Refresh" }] });
+panel.close();
+
 winter.app.notify("Winter", "done");   // a desktop notification
 winter.app.clipboard.write(text);
 winter.app.openUrl("https://...");
@@ -100,6 +107,7 @@ winter.assets.bytes("icon")            // its bytes, as a fresh Uint8Array
 | `winter.actions` | `run(name)`, `supports(name)` — the window's own command vocabulary |
 | `winter.terminal` | the cursor, scroll facts, input modes and the visible rows |
 | `winter.workspace` | every pane, focus by id, and splitting the focused one |
+| `winter.ui` | `panel(options)` → a `render(tree)` / `close()` handle; theme tokens, DIPs, capped and validated |
 | `winter.app` | notifications, clipboard, URLs and logging |
 | `winter.assets` | a manifest-declared asset's opaque name |
 | `winter.extension` | this extension's `{ id, name, version }`; `winter.api` |
@@ -485,8 +493,9 @@ copyable enum.
     the focused one), focuses one by its id and splits the focused one. A shell
     that cannot answer returns empty or `false`, and the engine logs the
     refusal. The snapshot also carries the action names the shell will run. UI
-    is not part of this slice: the declarative tree and its `overlay` slot are
-    recorded in ADR 090 and built next.
+    is not rendered yet: the declarative tree, its validation and the event path
+    are in `extensions::ui` and `winter.ui` (§12), and a shell draws its slots
+    next.
 11. A headless shell, `crates/harness` — the contract over a real terminal: a
     `Control` and `View` per pane, a `Queue` as each program, and `Host` over
     them, so a test feeds bytes a program would write and reads the rows, links,
@@ -494,6 +503,16 @@ copyable enum.
     engine's dispatch are all exercised without a window, and a snippet is
     evaluated in an extension's realm through the `harness` feature's seam (ADR
     090). `cargo test -p harness`.
+12. The declarative UI's shared half — `extensions::ui` is the node tree (stack,
+    label, button, toggle, input, select, list, divider, spacer, image, link),
+    the DIP width, the theme tokens and the caps; it validates depth, node and
+    string counts, identifiers, interactive requirements, list picks and image
+    assets before anything is drawn. `winter.ui.panel()` returns a `render` /
+    `close` handle, the engine queues the tree as `Panel`/`ClosePanel`, refuses
+    the invalid and the fifth panel with a log line, and `Engine::panel_event`
+    delivers `{ kind, id, value }` back to the handler that asked. The harness
+    records panels so the path is proven; each shell's overlay renderer is the
+    next step.
 
 What is not here: a continuation form for a compiled module's history — it reads
 the bounded walk through its typed accessor instead. `cargo test -p extensions
