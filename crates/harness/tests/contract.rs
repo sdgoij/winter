@@ -244,6 +244,13 @@ fn the_packaged_panel_demo_opens_and_answers() {
     assert_eq!(panel.title.as_deref(), Some("Panel demo"));
     assert_eq!(panel.width, Some(340));
 
+    // The image node's bytes crossed with the tree, not just its name.
+    let icon = std::fs::read(root.join("winter.panel-demo/icon.png")).expect("the demo icon");
+    let assets = harness
+        .panel_assets("winter.panel-demo:panel1")
+        .expect("the panel's assets");
+    assert_eq!(assets.get("icon").map(|bytes| &bytes[..]), Some(icon.as_slice()));
+
     // A click rebuilds the same card with the counter advanced.
     assert!(harness.panel_event(
         "winter.panel-demo:panel1",

@@ -206,6 +206,13 @@ impl Tab {
     }
 }
 
+/// An extension panel: the card's tree and the asset bytes it names.
+pub(super) struct PanelEntry {
+    pub(super) id: String,
+    pub(super) panel: extensions::ui::Panel,
+    pub(super) assets: extensions::ui::Assets,
+}
+
 /// A key press waiting for the character it produced.
 struct PendingKey {
     key: Key,
@@ -333,7 +340,7 @@ pub(super) struct Shell {
     /// Which tab the extensions dialog shows.
     extensions_tab: ExtensionsTab,
     /// The extension panels the shell draws, by id, in the order they opened.
-    pub(super) panels: Vec<(String, extensions::ui::Panel)>,
+    pub(super) panels: Vec<PanelEntry>,
     /// Whether the keyboard is inside one of those panels' controls.
     pub(super) panel_focus: bool,
     /// The title bar header's measured width in DIPs, so the menu hangs under
@@ -1049,8 +1056,8 @@ impl Component for Shell {
                 &dialog,
             ));
         }
-        for (id, panel) in &self.panels {
-            pane_children.push(panels::card(id, panel, &dialog));
+        for entry in &self.panels {
+            pane_children.push(panels::card(&entry.id, &entry.panel, &entry.assets, &dialog));
         }
         let pane_content = Grid::new().children(pane_children);
 

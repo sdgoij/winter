@@ -515,8 +515,8 @@ copyable enum.
     card in the pane's overlay, replaced by id, and dropped when the owning
     extension's engine is rebuilt; a WinUI card reports focus so its fields keep
     the keys from the terminal behind it. macOS is the remaining renderer. An
-    `image` node is validated, but the bytes are not handed over yet, so both
-    shells refuse it.
+    `image` node is validated against the manifest's declared assets, and the
+    engine hands their bytes over with the tree, so both shells draw it.
 
 What is not here: a continuation form for a compiled module's history — it reads
 the bounded walk through its typed accessor instead. `cargo test -p extensions

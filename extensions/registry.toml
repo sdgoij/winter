@@ -26,7 +26,7 @@ tags = ["shell-integration", "notification"]
 [[extensions]]
 id = "winter.panel-demo"
 name = "Panel demo"
-description = "Opens a card built with the declarative UI: a label, toggle, input, select, list and buttons."
+description = "Opens a card built with the declarative UI: an image, label, toggle, input, select, list and buttons."
 homepage = "https://github.com/sdgoij/winter"
 license = "MIT"
 tags = ["demo", "ui"]

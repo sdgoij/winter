@@ -16,6 +16,7 @@ function tree() {
   const tabs = winter.tabs.list().map((tab) => ({ id: String(tab.index), label: tab.title }));
   const children = [
     { type: "label", text: `Clicks: ${state.count}`, tone: state.tone, weight: "strong" },
+    { type: "image", asset: "icon", width: 64, height: 32 },
     { type: "label", text: state.note === "" ? "Type a note below." : state.note, tone: "muted" },
     { type: "divider" },
     { type: "toggle", id: "buttons", label: "Show the buttons", value: state.buttons },

@@ -71,7 +71,7 @@ impl Host for Recorder {
         self.focused_panes.push(id.to_string());
         self.panes.iter().any(|pane| pane.id == id)
     }
-    fn set_panel(&mut self, id: &str, panel: &crate::ui::Panel) -> bool {
+    fn set_panel(&mut self, id: &str, panel: &crate::ui::Panel, _assets: &crate::ui::Assets) -> bool {
         self.panels.push((id.to_string(), panel.clone()));
         true
     }

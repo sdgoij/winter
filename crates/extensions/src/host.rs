@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use slag::{Context, HostCallbacks, JsError, JsValue, PromiseState};
@@ -159,8 +160,9 @@ struct Running {
     history_resolve: JsValue,
     /// Delivers a panel interaction to the extension that owns the panel.
     panel_event: JsValue,
-    /// The assets the manifest declares, so a panel's `image` can be checked.
-    assets: HashSet<String>,
+    /// The assets the manifest declares, with the bytes a panel's `image`
+    /// needs, and the names `Panel::validate` checks against.
+    assets: crate::ui::Assets,
     /// The panels this extension has open, by id, capped at `ui::PANELS_MAX`.
     panels: Vec<String>,
     commands: Vec<Command>,
@@ -234,6 +236,7 @@ impl Engine {
         // extension. The order matches the names the bootstrap is handed.
         let mut asset_buffers = Vec::with_capacity(loaded.manifest.assets.len());
         let mut asset_total: u64 = 0;
+        let mut asset_bytes = crate::ui::Assets::new();
         for name in loaded.manifest.assets.keys() {
             let Some(path) = loaded.assets.get(name) else {
                 continue;
@@ -254,6 +257,7 @@ impl Engine {
                 .array_buffer_from_bytes(&bytes)
                 .map_err(|error| Error::new(&id, format!("asset `{name}`: {error}")))?;
             asset_buffers.push(buffer);
+            asset_bytes.insert(name.clone(), Arc::from(bytes));
         }
         let registry = context
             .create_array(&asset_buffers)
@@ -390,8 +394,6 @@ impl Engine {
         let panel_event = winter
             .get("__panelEvent")
             .map_err(|error| Error::new(&id, error.to_string()))?;
-        let assets: HashSet<String> = loaded.manifest.assets.keys().cloned().collect();
-
         self.extensions.push(Running {
             id,
             context,
@@ -404,7 +406,7 @@ impl Engine {
             history_take,
             history_resolve,
             panel_event,
-            assets,
+            assets: asset_bytes,
             panels: Vec::new(),
             commands: Vec::new(),
         });
@@ -787,7 +789,7 @@ impl Engine {
         if !known {
             running.panels.push(id.to_string());
         }
-        if !host.set_panel(id, &panel) {
+        if !host.set_panel(id, &panel, &running.assets) {
             push_log(&running.logs, &running.id, "the shell does not show panels");
         }
     }

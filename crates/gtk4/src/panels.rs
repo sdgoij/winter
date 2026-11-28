@@ -6,11 +6,12 @@
 //! (`.winter-palette`), so a panel sits on the same surface as the command
 //! palette without a second stylesheet.
 //!
-//! A tree that names an image is refused before this module runs: the asset
-//! bytes do not cross to the shell yet (ADR 090).
+//! An `image` node is drawn from the asset bytes the engine hands over with the
+//! tree; validation refuses a name the manifest does not declare (ADR 090).
 
 use std::cell::RefCell;
 use std::rc::Weak;
+use std::sync::Arc;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
@@ -21,7 +22,7 @@ use super::Shell;
 
 /// Builds a panel's card, anchored where the panel asked and hidden nowhere:
 /// the caller adds it to the overlay.
-pub(crate) fn card(panel_id: &str, panel: &ui::Panel, owner: &Weak<RefCell<Shell>>) -> gtk::Box {
+pub(crate) fn card(panel_id: &str, panel: &ui::Panel, assets: &ui::Assets, owner: &Weak<RefCell<Shell>>) -> gtk::Box {
     let extension = panel_id
         .split_once(":panel")
         .map_or(panel_id, |(extension, _)| extension);
@@ -37,7 +38,7 @@ pub(crate) fn card(panel_id: &str, panel: &ui::Panel, owner: &Weak<RefCell<Shell
         heading.add_css_class("heading");
         content.append(&heading);
     }
-    content.append(&widget(&panel.root, panel_id, extension, owner));
+    content.append(&widget(&panel.root, panel_id, extension, assets, owner));
 
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     card.add_css_class("card");
@@ -62,7 +63,13 @@ pub(crate) fn card(panel_id: &str, panel: &ui::Panel, owner: &Weak<RefCell<Shell
 }
 
 /// One node, as a widget.
-fn widget(node: &ui::Node, panel_id: &str, extension: &str, owner: &Weak<RefCell<Shell>>) -> gtk::Widget {
+fn widget(
+    node: &ui::Node,
+    panel_id: &str,
+    extension: &str,
+    assets: &ui::Assets,
+    owner: &Weak<RefCell<Shell>>,
+) -> gtk::Widget {
     match node {
         ui::Node::Stack(stack) => {
             let orientation = match stack.direction {
@@ -78,7 +85,7 @@ fn widget(node: &ui::Node, panel_id: &str, extension: &str, owner: &Weak<RefCell
                 ui::Direction::Column => {
                     arm.set_vexpand(stack.grow);
                     for child in &stack.children {
-                        let child_widget = widget(child, panel_id, extension, owner);
+                        let child_widget = widget(child, panel_id, extension, assets, owner);
                         child_widget.set_halign(align(stack.align));
                         arm.append(&child_widget);
                     }
@@ -86,7 +93,7 @@ fn widget(node: &ui::Node, panel_id: &str, extension: &str, owner: &Weak<RefCell
                 ui::Direction::Row => {
                     arm.set_hexpand(stack.grow);
                     for child in &stack.children {
-                        let child_widget = widget(child, panel_id, extension, owner);
+                        let child_widget = widget(child, panel_id, extension, assets, owner);
                         child_widget.set_valign(align(stack.align));
                         arm.append(&child_widget);
                     }
@@ -222,11 +229,22 @@ fn widget(node: &ui::Node, panel_id: &str, extension: &str, owner: &Weak<RefCell
             widget.upcast()
         }
         ui::Node::Image(image) => {
-            // A panel with an image is refused before this point; this is the
-            // visible fallback if a later handover forgets to refuse it.
-            let widget = gtk::Label::new(Some(&format!("image: {}", image.asset)));
-            widget.add_css_class("dim-label");
-            widget.upcast()
+            let Some(bytes) = assets.get(&image.asset) else {
+                return missing_image(&image.asset);
+            };
+            let bytes = gtk::glib::Bytes::from_owned(Arc::clone(bytes));
+            let Ok(texture) = gtk::gdk::Texture::from_bytes(&bytes) else {
+                return missing_image(&image.asset);
+            };
+            let picture = gtk::Picture::for_paintable(&texture);
+            picture.set_can_shrink(true);
+            if let Some(width) = image.width {
+                picture.set_width_request(width as i32);
+            }
+            if let Some(height) = image.height {
+                picture.set_height_request(height as i32);
+            }
+            picture.upcast()
         }
         ui::Node::Link(link) => gtk::LinkButton::with_label(&link.href, &link.label).upcast(),
     }
@@ -245,6 +263,14 @@ fn invoke(owner: &Weak<RefCell<Shell>>, panel: &str, kind: ui::EventKind, id: &s
             value,
         },
     );
+}
+
+/// What a shell shows instead of an image whose bytes are missing or cannot be
+/// decoded; validation refuses an undeclared asset, so this is defensive.
+fn missing_image(asset: &str) -> gtk::Widget {
+    let widget = gtk::Label::new(Some(&format!("image: {asset}")));
+    widget.add_css_class("dim-label");
+    widget.upcast()
 }
 
 fn align(align: ui::Align) -> gtk::Align {

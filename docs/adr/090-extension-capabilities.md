@@ -116,8 +116,8 @@ Two further constraints already exist:
   WinUI card is reported to the shell, so the pane's preview key handler does
   not also send the key to the terminal behind it. macOS is the renderer still
   missing. An `image` node is validated against the manifest's declared assets,
-  but the handover does not carry their bytes yet, so both shells refuse a tree
-  that names one.
+  and the engine hands their bytes over with the tree, so both shells draw it:
+  WinUI through an encoded `Image` source and GTK through a `gdk::Texture`.
 - Tests: the contract is exercised twice without a window. The loader's suite
   substitutes the shell with a recording `Host` and runs the real `Engine` and
   bootstrap, with a direct eval seam for the cases a scripted event cannot

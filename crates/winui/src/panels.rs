@@ -6,10 +6,11 @@
 //! update loop the palette uses, and a button that names an extension command
 //! sends [`Message::PanelCommand`].
 //!
-//! A tree with an image is refused before this module runs: the asset bytes do
-//! not cross to the shell yet (ADR 090).
+//! An `image` node is drawn from the asset bytes the engine hands over with the
+//! tree; validation refuses a name the manifest does not declare (ADR 090).
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use extensions::ui;
 use windows_reactor::*;
@@ -17,7 +18,7 @@ use windows_reactor::*;
 use crate::app::Message;
 
 /// Builds a panel's card, anchored where the panel asked.
-pub(super) fn card(panel_id: &str, panel: &ui::Panel, sender: &LocalSender<Message>) -> View {
+pub(super) fn card(panel_id: &str, panel: &ui::Panel, assets: &ui::Assets, sender: &LocalSender<Message>) -> View {
     let extension = panel_id
         .split_once(":panel")
         .map_or(panel_id, |(extension, _)| extension);
@@ -32,7 +33,7 @@ pub(super) fn card(panel_id: &str, panel: &ui::Panel, sender: &LocalSender<Messa
                 .into(),
         );
     }
-    children.push(widget(&panel.root, panel_id, extension, sender));
+    children.push(widget(&panel.root, panel_id, extension, assets, sender));
 
     let (horizontal, vertical, margin) = match panel.anchor {
         ui::Anchor::TopLeft => (
@@ -87,7 +88,13 @@ pub(super) fn card(panel_id: &str, panel: &ui::Panel, sender: &LocalSender<Messa
         .into()
 }
 
-fn widget(node: &ui::Node, panel_id: &str, extension: &str, sender: &LocalSender<Message>) -> View {
+fn widget(
+    node: &ui::Node,
+    panel_id: &str,
+    extension: &str,
+    assets: &ui::Assets,
+    sender: &LocalSender<Message>,
+) -> View {
     match node {
         ui::Node::Stack(stack) => {
             let orientation = match stack.direction {
@@ -97,7 +104,13 @@ fn widget(node: &ui::Node, panel_id: &str, extension: &str, sender: &LocalSender
             let children: Vec<View> = stack
                 .children
                 .iter()
-                .map(|child| aligned(widget(child, panel_id, extension, sender), stack.direction, stack.align))
+                .map(|child| {
+                    aligned(
+                        widget(child, panel_id, extension, assets, sender),
+                        stack.direction,
+                        stack.align,
+                    )
+                })
                 .collect();
             let panel = StackPanel::new()
                 .orientation(orientation)
@@ -259,11 +272,25 @@ fn widget(node: &ui::Node, panel_id: &str, extension: &str, sender: &LocalSender
         // A `StackPanel` cannot hand a child the leftover space, so a spacer is
         // a fixed gap on this shell.
         ui::Node::Spacer(_) => Border::new().height(8.0).into(),
-        ui::Node::Image(image) => TextBlock::new()
-            .text(format!("image: {}", image.asset))
-            .font_size(12.0)
-            .foreground(Color::rgb(160, 160, 166))
-            .into(),
+        ui::Node::Image(image) => match assets.get(&image.asset) {
+            Some(bytes) => {
+                let mut view = Image::new().source_data(EncodedImage::new(Arc::clone(bytes)));
+                if let Some(width) = image.width {
+                    view = view.width(f64::from(width));
+                }
+                if let Some(height) = image.height {
+                    view = view.height(f64::from(height));
+                }
+                view.into()
+            }
+            // Validation refuses an undeclared asset, so this is only a defensive
+            // fallback for a shell whose handover forgot the bytes.
+            None => TextBlock::new()
+                .text(format!("image: {}", image.asset))
+                .font_size(12.0)
+                .foreground(Color::rgb(160, 160, 166))
+                .into(),
+        },
         ui::Node::Link(link) => {
             let Ok(button) = HyperlinkButton::new().navigate_uri(link.href.as_str()) else {
                 return TextBlock::new().text(link.label.as_str()).into();

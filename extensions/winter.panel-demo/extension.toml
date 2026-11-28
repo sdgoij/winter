@@ -6,3 +6,6 @@ api = 1
 description = "Opens a card built with the declarative UI: a label, toggle, input, select, list and buttons."
 author = "Winter"
 entry = "extension.js"
+
+[assets]
+icon = "icon.png"

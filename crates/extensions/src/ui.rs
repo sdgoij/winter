@@ -13,7 +13,8 @@
 //! a panel cannot undo it. Layout is in DIPs; styling is a token, never a colour,
 //! so every shell paints its own theme.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,39 @@ pub const ID_MAX: usize = 64;
 pub const ITEMS_MAX: usize = 200;
 /// The largest gap or padding a stack may ask for, in DIPs.
 pub const SPACE_MAX: u32 = 64;
+
+/// The bytes of the assets a panel names, by the opaque name its manifest
+/// declares.
+///
+/// The engine copies them out of the extension's realm once, when it hands the
+/// tree over, so a shell can draw an `image` without a second lookup and without
+/// reaching back into the extension (ADR 090).
+#[derive(Debug, Clone, Default)]
+pub struct Assets {
+    items: HashMap<String, Arc<[u8]>>,
+}
+
+impl Assets {
+    /// A set with no assets.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records `bytes` under `name`.
+    pub fn insert(&mut self, name: String, bytes: Arc<[u8]>) {
+        self.items.insert(name, bytes);
+    }
+
+    /// The bytes `name` holds, if the manifest declared it.
+    pub fn get(&self, name: &str) -> Option<&Arc<[u8]>> {
+        self.items.get(name)
+    }
+
+    /// Whether the manifest declared `name`.
+    pub fn contains(&self, name: &str) -> bool {
+        self.items.contains_key(name)
+    }
+}
 /// The narrowest and widest panel, in DIPs.
 pub const WIDTH_MIN: u32 = 80;
 /// The widest panel, in DIPs.
@@ -415,7 +449,7 @@ impl Error {
 impl Panel {
     /// Checks the panel against the contract: the caps, the identifiers, the
     /// interactive nodes' requirements, and the assets the manifest declares.
-    pub fn validate(&self, assets: &HashSet<String>) -> Result<(), Error> {
+    pub fn validate(&self, assets: &Assets) -> Result<(), Error> {
         if let Some(title) = &self.title {
             check_string("the title", title)?;
         }
@@ -429,23 +463,10 @@ impl Panel {
         let mut nodes = 0;
         walk(&self.root, 1, &mut nodes, assets)
     }
-
-    /// Whether the tree names an image, which a shell needs the asset's bytes
-    /// for. The shell refuses such a panel until the handover carries them.
-    pub fn contains_image(&self) -> bool {
-        fn images(node: &Node) -> bool {
-            match node {
-                Node::Image(_) => true,
-                Node::Stack(stack) => stack.children.iter().any(images),
-                _ => false,
-            }
-        }
-        images(&self.root)
-    }
 }
 
 /// Walks one node, counting and checking as it goes.
-fn walk(node: &Node, depth: usize, nodes: &mut usize, assets: &HashSet<String>) -> Result<(), Error> {
+fn walk(node: &Node, depth: usize, nodes: &mut usize, assets: &Assets) -> Result<(), Error> {
     if depth > DEPTH_MAX {
         return Err(Error::new(format!("the tree nests deeper than {DEPTH_MAX} levels")));
     }
@@ -569,8 +590,10 @@ fn check_string(what: &str, text: &str) -> Result<(), Error> {
 mod tests {
     use super::*;
 
-    fn assets() -> HashSet<String> {
-        HashSet::from(["icon".to_string()])
+    fn assets() -> Assets {
+        let mut assets = Assets::new();
+        assets.insert("icon".to_string(), Arc::from(&b"png"[..]));
+        assets
     }
 
     fn panel(root: Node) -> Panel {
@@ -712,12 +735,6 @@ mod tests {
     fn an_image_must_name_a_declared_asset() {
         panel(stack(vec![image("icon")])).validate(&assets()).expect("declared");
         assert!(panel(stack(vec![image("missing")])).validate(&assets()).is_err());
-    }
-
-    #[test]
-    fn an_image_is_reported_for_a_shell_that_has_no_bytes() {
-        assert!(panel(stack(vec![image("icon")])).contains_image());
-        assert!(!panel(stack(vec![label("x")])).contains_image());
     }
 
     #[test]

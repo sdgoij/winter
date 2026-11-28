@@ -341,15 +341,15 @@ fn the_identity_and_api_are_visible_to_the_extension() {
 /// The wasm fixture's source, compiled by the tests that need its bytes.
 #[test]
 fn the_shipped_fixtures_load() {
-    // The compiled fixture lives with the crate; the published script one
-    // lives in the repository's `extensions/` directory.
+    // The compiled fixture lives with the crate; the published script ones live
+    // in the repository's `extensions/` directory.
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let published = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
     let report = discover(&Options {
         roots: vec![fixtures, published],
         disabled: Vec::new(),
     });
-    assert_eq!(report.loaded.len(), 2, "{:?}", report.skipped);
+    assert_eq!(report.loaded.len(), 3, "{:?}", report.skipped);
     let mut engine = Engine::default();
     for loaded in &report.loaded {
         engine.load(loaded).expect("a fixture loads");
@@ -361,6 +361,7 @@ fn the_shipped_fixtures_load() {
         keys,
         [
             "winter.failed-command:where-am-i".to_string(),
+            "winter.panel-demo:panel-demo".to_string(),
             "winter.wasm-fixture:hello-wasm".to_string()
         ]
     );

@@ -220,13 +220,14 @@ pub trait Host {
         let _ = id;
         false
     }
-    /// Show or replace the panel `id` with `panel`, already validated.
+    /// Show or replace the panel `id` with `panel`, already validated, and the
+    /// bytes of the assets it names.
     ///
     /// `false` when this shell does not draw panels, which the engine logs
     /// (ADR 090). The id is `<extension id>:panel<n>`, so a shell can drop every
     /// panel of an extension when its engine is rebuilt.
-    fn set_panel(&mut self, id: &str, panel: &crate::ui::Panel) -> bool {
-        let _ = (id, panel);
+    fn set_panel(&mut self, id: &str, panel: &crate::ui::Panel, assets: &crate::ui::Assets) -> bool {
+        let _ = (id, panel, assets);
         false
     }
     /// Close the panel `id`, if the shell has it.

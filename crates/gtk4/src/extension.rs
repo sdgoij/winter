@@ -553,11 +553,8 @@ impl extensions::Host for Shell {
         super::open_url(url)
     }
 
-    fn set_panel(&mut self, id: &str, panel: &extensions::ui::Panel) -> bool {
-        if panel.contains_image() {
-            return false;
-        }
-        let card = super::panels::card(id, panel, &self.palette_view.owner);
+    fn set_panel(&mut self, id: &str, panel: &extensions::ui::Panel, assets: &extensions::ui::Assets) -> bool {
+        let card = super::panels::card(id, panel, assets, &self.palette_view.owner);
         if let Some(old) = self.panels.remove(id) {
             self.palette_view.overlay.remove_overlay(&old);
         }

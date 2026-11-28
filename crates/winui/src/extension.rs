@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use winter::grid::MarkTick;
 use winter::layout::PaneId;
 
-use super::app::Shell;
+use super::app::{PanelEntry, Shell};
 
 /// One extension the extensions dialog lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -544,21 +544,23 @@ impl extensions::Host for Shell {
         super::shell_exec::open(url)
     }
 
-    fn set_panel(&mut self, id: &str, panel: &extensions::ui::Panel) -> bool {
-        if panel.contains_image() {
-            return false;
-        }
-        if let Some((_, slot)) = self.panels.iter_mut().find(|(key, _)| key == id) {
-            *slot = panel.clone();
+    fn set_panel(&mut self, id: &str, panel: &extensions::ui::Panel, assets: &extensions::ui::Assets) -> bool {
+        let entry = PanelEntry {
+            id: id.to_string(),
+            panel: panel.clone(),
+            assets: assets.clone(),
+        };
+        if let Some(slot) = self.panels.iter_mut().find(|open| open.id == id) {
+            *slot = entry;
         } else {
-            self.panels.push((id.to_string(), panel.clone()));
+            self.panels.push(entry);
         }
         true
     }
 
     fn close_panel(&mut self, id: &str) -> bool {
         let before = self.panels.len();
-        self.panels.retain(|(key, _)| key != id);
+        self.panels.retain(|open| open.id != id);
         if self.panels.len() == before {
             return false;
         }

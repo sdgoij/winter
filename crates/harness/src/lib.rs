@@ -49,6 +49,8 @@ pub struct Harness {
     notifications: Vec<(String, String)>,
     /// The panels the extensions rendered, by id.
     panels: BTreeMap<String, ui::Panel>,
+    /// The asset bytes each panel's tree names, by panel id.
+    panel_assets: BTreeMap<String, ui::Assets>,
 }
 
 /// One tab: real panes and the shared split tree.
@@ -128,6 +130,7 @@ impl Harness {
             opened: Vec::new(),
             notifications: Vec::new(),
             panels: BTreeMap::new(),
+            panel_assets: BTreeMap::new(),
         }
     }
 
@@ -155,6 +158,7 @@ impl Harness {
         self.engine = Some(engine);
         // A reload drops the old engine, so the panels it owned go with it.
         self.panels.clear();
+        self.panel_assets.clear();
     }
 
     /// Writes `bytes` to the focused pane's program, as the program would, and
@@ -254,6 +258,11 @@ impl Harness {
     /// The panels the extensions rendered, by id.
     pub fn panels(&self) -> &BTreeMap<String, ui::Panel> {
         &self.panels
+    }
+
+    /// The asset bytes handed over with the panel `id`, if it is open.
+    pub fn panel_assets(&self, id: &str) -> Option<&ui::Assets> {
+        self.panel_assets.get(id)
     }
 
     /// Delivers a panel interaction, as a shell would, and applies what its
@@ -648,12 +657,14 @@ impl Host for Harness {
         true
     }
 
-    fn set_panel(&mut self, id: &str, panel: &ui::Panel) -> bool {
+    fn set_panel(&mut self, id: &str, panel: &ui::Panel, assets: &ui::Assets) -> bool {
         self.panels.insert(id.to_string(), panel.clone());
+        self.panel_assets.insert(id.to_string(), assets.clone());
         true
     }
 
     fn close_panel(&mut self, id: &str) -> bool {
+        self.panel_assets.remove(id);
         self.panels.remove(id).is_some()
     }
 }
