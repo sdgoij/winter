@@ -225,6 +225,8 @@ impl Shell {
     /// Called when the `[extensions]` table changes, after the switches are
     /// saved, and by a screen that installed or removed a directory (ADR 088).
     pub(super) fn reload_extensions(&mut self) {
+        // The old engine owns the panels' handlers, so its cards go too.
+        self.clear_panels();
         let settings = self.settings.extensions.clone();
         if !enabled(settings.enabled) {
             self.extensions = None;
@@ -321,6 +323,27 @@ impl Shell {
         for line in logs {
             eprintln!("winter: {line}");
         }
+    }
+
+    /// Delivers a panel interaction to the extension that owns the panel.
+    pub(super) fn deliver_panel_event(&mut self, panel: &str, event: extensions::ui::Event) {
+        let Some(mut holder) = self.extensions.take() else {
+            return;
+        };
+        let mut engine = std::mem::take(&mut holder.engine);
+        engine.panel_event(self, panel, &event);
+        let logs = engine.take_logs();
+        holder.engine = engine;
+        self.extensions = Some(holder);
+        for line in logs {
+            eprintln!("winter: {line}");
+        }
+    }
+
+    /// Drops every panel's card, for a reload that invalidates them.
+    pub(super) fn clear_panels(&mut self) {
+        self.panels.clear();
+        self.panel_focus = false;
     }
 
     /// Writes the `[extensions]` table, re-reads the file, and rebuilds the
@@ -519,6 +542,28 @@ impl extensions::Host for Shell {
     /// link reaches the browser without a control to click (ADR 070, 086).
     fn open_url(&mut self, url: &str) -> bool {
         super::shell_exec::open(url)
+    }
+
+    fn set_panel(&mut self, id: &str, panel: &extensions::ui::Panel) -> bool {
+        if panel.contains_image() {
+            return false;
+        }
+        if let Some((_, slot)) = self.panels.iter_mut().find(|(key, _)| key == id) {
+            *slot = panel.clone();
+        } else {
+            self.panels.push((id.to_string(), panel.clone()));
+        }
+        true
+    }
+
+    fn close_panel(&mut self, id: &str) -> bool {
+        let before = self.panels.len();
+        self.panels.retain(|(key, _)| key != id);
+        if self.panels.len() == before {
+            return false;
+        }
+        self.panel_focus = false;
+        true
     }
 }
 

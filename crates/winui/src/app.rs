@@ -45,6 +45,7 @@ use super::extension::{Extensions, ExtensionsTab, Found};
 use super::gpu::GpuBackend;
 use super::icon;
 use super::menu::{self, MenuEntry};
+use super::panels;
 use super::profile_icon;
 use super::scrollbar as bar;
 use super::settings::{SettingsCommand, SettingsMessage, SettingsWindow};
@@ -331,6 +332,10 @@ pub(super) struct Shell {
     registry: Option<registry::Screen>,
     /// Which tab the extensions dialog shows.
     extensions_tab: ExtensionsTab,
+    /// The extension panels the shell draws, by id, in the order they opened.
+    pub(super) panels: Vec<(String, extensions::ui::Panel)>,
+    /// Whether the keyboard is inside one of those panels' controls.
+    pub(super) panel_focus: bool,
     /// The title bar header's measured width in DIPs, so the menu hangs under
     /// the drop-down button rather than at the pane's left edge.
     header_width: f64,
@@ -502,6 +507,12 @@ pub(super) enum Message {
     ExtensionsInstall(usize),
     /// Removes the extension with this id; `force` removes a hand-made one.
     ExtensionsUninstall(String, bool),
+    /// A control inside an extension panel was used.
+    PanelEvent(String, extensions::ui::Event),
+    /// A panel button named an extension command.
+    PanelCommand(String),
+    /// Focus entered (true) or left (false) an extension panel's controls.
+    PanelFocus(bool),
     /// Opens the About dialog from the drop-down.
     MenuAbout,
     /// The About dialog closed.
@@ -625,6 +636,8 @@ impl Component for Shell {
             extensions_rows: Vec::new(),
             registry: None,
             extensions_tab: ExtensionsTab::Installed,
+            panels: Vec::new(),
+            panel_focus: false,
             header_width: 0.0,
             header,
             _header_observation: header_observation,
@@ -884,6 +897,7 @@ impl Component for Shell {
 
         let menu_open = self.menu_open;
         let palette_open = self.commands.open;
+        let panel_focus = self.panel_focus;
         let find_open = self
             .tabs
             .active()
@@ -1035,6 +1049,9 @@ impl Component for Shell {
                 &dialog,
             ));
         }
+        for (id, panel) in &self.panels {
+            pane_children.push(panels::card(id, panel, &dialog));
+        }
         let pane_content = Grid::new().children(pane_children);
 
         let pane = Border::new()
@@ -1051,6 +1068,9 @@ impl Component for Shell {
             .on_key_up(RoutedCallback::new(move |info: KeyEventInfo| {
                 if palette_open {
                     return true;
+                }
+                if panel_focus {
+                    return false;
                 }
                 if find_open || menu_open {
                     return false;
@@ -1117,6 +1137,12 @@ impl Component for Shell {
                     return false;
                 }
 
+                if panel_focus {
+                    // A panel's own field or button owns the key, so the
+                    // terminal behind it must not also receive it.
+                    return false;
+                }
+
                 // A bound chord is the window's, so the toolkit must not also
                 // type it. A printable key with no binding still has to raise
                 // `CharacterReceived`, which is the text path; the keys the
@@ -1128,7 +1154,7 @@ impl Component for Shell {
                 bound || !matches!(key_of(info.key), Some(Key::Char(_)))
             }))
             .on_character_received(RoutedCallback::new(move |info: CharacterEventInfo| {
-                if find_open || menu_open || palette_open {
+                if find_open || menu_open || palette_open || panel_focus {
                     return false;
                 }
                 let _ = characters.send(Message::Char(info));
@@ -1392,6 +1418,9 @@ impl Component for Shell {
                     screen.uninstall(&id, force);
                 }
             }
+            Message::PanelEvent(panel, event) => self.deliver_panel_event(&panel, event),
+            Message::PanelCommand(key) => self.run_extension(&key),
+            Message::PanelFocus(focused) => self.panel_focus = focused,
             Message::MenuAbout => {
                 self.close_menu();
                 self.about_open = true;

@@ -222,6 +222,8 @@ impl Shell {
     /// Called when the `[extensions]` table changes, after the switches are
     /// saved, and by a screen that installed or removed a directory (ADR 088).
     pub(crate) fn reload_extensions(&mut self) {
+        // The old engine owns the panels' handlers, so its cards go too.
+        self.close_all_panels();
         let settings = self.document.extensions.clone();
         if !enabled(settings.enabled) {
             self.extensions = None;
@@ -317,6 +319,28 @@ impl Shell {
         self.extensions = Some(holder);
         for line in logs {
             eprintln!("winter: {line}");
+        }
+    }
+
+    /// Delivers a panel interaction to the extension that owns the panel.
+    pub(crate) fn deliver_panel_event(&mut self, panel: &str, event: extensions::ui::Event) {
+        let Some(mut holder) = self.extensions.take() else {
+            return;
+        };
+        let mut engine = std::mem::take(&mut holder.engine);
+        engine.panel_event(self, panel, &event);
+        let logs = engine.take_logs();
+        holder.engine = engine;
+        self.extensions = Some(holder);
+        for line in logs {
+            eprintln!("winter: {line}");
+        }
+    }
+
+    /// Removes every panel's card, for a reload that invalidates them.
+    pub(crate) fn close_all_panels(&mut self) {
+        for (_, card) in std::mem::take(&mut self.panels) {
+            self.palette_view.overlay.remove_overlay(&card);
         }
     }
 
@@ -527,6 +551,27 @@ impl extensions::Host for Shell {
 
     fn open_url(&mut self, url: &str) -> bool {
         super::open_url(url)
+    }
+
+    fn set_panel(&mut self, id: &str, panel: &extensions::ui::Panel) -> bool {
+        if panel.contains_image() {
+            return false;
+        }
+        let card = super::panels::card(id, panel, &self.palette_view.owner);
+        if let Some(old) = self.panels.remove(id) {
+            self.palette_view.overlay.remove_overlay(&old);
+        }
+        self.palette_view.overlay.add_overlay(&card);
+        self.panels.insert(id.to_string(), card);
+        true
+    }
+
+    fn close_panel(&mut self, id: &str) -> bool {
+        let Some(card) = self.panels.remove(id) else {
+            return false;
+        };
+        self.palette_view.overlay.remove_overlay(&card);
+        true
     }
 }
 

@@ -109,10 +109,15 @@ Two further constraints already exist:
   the window runs, and a refused call is logged.
 - The UI's shared half is in: `extensions::ui` holds the nodes, the caps and
   the validation, `winter.ui.panel()` queues a tree, and `Engine::panel_event`
-  returns an interaction to the handler that asked. The larger piece remains:
-  one overlay renderer per shell, WinUI and GTK first and macOS after. An `image`
-  node is validated against the manifest's declared assets, but the shell still
-  needs their bytes, which the renderer slice adds to the handover.
+  returns an interaction to the handler that asked. WinUI and GTK draw it: the
+  WinUI shell keeps the panels and rebuilds each card into the pane's grid on
+  every view, and GTK adds a card to its overlay, both replacing a panel by id
+  and dropping an extension's panels when its engine is rebuilt. Focus inside a
+  WinUI card is reported to the shell, so the pane's preview key handler does
+  not also send the key to the terminal behind it. macOS is the renderer still
+  missing. An `image` node is validated against the manifest's declared assets,
+  but the handover does not carry their bytes yet, so both shells refuse a tree
+  that names one.
 - Tests: the contract is exercised twice without a window. The loader's suite
   substitutes the shell with a recording `Host` and runs the real `Engine` and
   bootstrap, with a direct eval seam for the cases a scripted event cannot

@@ -27,6 +27,8 @@ pub const STRING_MAX: usize = 4096;
 pub const ID_MAX: usize = 64;
 /// How many entries a `select` or `list` may show.
 pub const ITEMS_MAX: usize = 200;
+/// The largest gap or padding a stack may ask for, in DIPs.
+pub const SPACE_MAX: u32 = 64;
 /// The narrowest and widest panel, in DIPs.
 pub const WIDTH_MIN: u32 = 80;
 /// The widest panel, in DIPs.
@@ -256,6 +258,10 @@ pub struct Toggle {
 }
 
 /// A single-line text field.
+///
+/// A shell reports a `change` when the field is committed (at latest on Enter),
+/// not on every keystroke, because a tree rebuild while the user is still typing
+/// would move the caret.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Input {
@@ -423,6 +429,19 @@ impl Panel {
         let mut nodes = 0;
         walk(&self.root, 1, &mut nodes, assets)
     }
+
+    /// Whether the tree names an image, which a shell needs the asset's bytes
+    /// for. The shell refuses such a panel until the handover carries them.
+    pub fn contains_image(&self) -> bool {
+        fn images(node: &Node) -> bool {
+            match node {
+                Node::Image(_) => true,
+                Node::Stack(stack) => stack.children.iter().any(images),
+                _ => false,
+            }
+        }
+        images(&self.root)
+    }
 }
 
 /// Walks one node, counting and checking as it goes.
@@ -440,6 +459,11 @@ fn walk(node: &Node, depth: usize, nodes: &mut usize, assets: &HashSet<String>) 
 
     match node {
         Node::Stack(stack) => {
+            if stack.gap > SPACE_MAX || stack.padding > SPACE_MAX {
+                return Err(Error::new(format!(
+                    "a stack's gap and padding must be at most {SPACE_MAX} DIPs"
+                )));
+            }
             for child in &stack.children {
                 walk(child, depth + 1, nodes, assets)?;
             }
@@ -590,6 +614,15 @@ mod tests {
         })
     }
 
+    fn image(asset: &str) -> Node {
+        Node::Image(Image {
+            id: None,
+            asset: asset.to_string(),
+            width: None,
+            height: None,
+        })
+    }
+
     #[test]
     fn a_plain_tree_parses_and_validates() {
         let parsed: Panel = serde_json::from_str(
@@ -677,16 +710,14 @@ mod tests {
 
     #[test]
     fn an_image_must_name_a_declared_asset() {
-        let image = |asset: &str| {
-            Node::Image(Image {
-                id: None,
-                asset: asset.to_string(),
-                width: None,
-                height: None,
-            })
-        };
         panel(stack(vec![image("icon")])).validate(&assets()).expect("declared");
         assert!(panel(stack(vec![image("missing")])).validate(&assets()).is_err());
+    }
+
+    #[test]
+    fn an_image_is_reported_for_a_shell_that_has_no_bytes() {
+        assert!(panel(stack(vec![image("icon")])).contains_image());
+        assert!(!panel(stack(vec![label("x")])).contains_image());
     }
 
     #[test]

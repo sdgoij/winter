@@ -20,6 +20,7 @@
 //! has GL; `WINTER_SOFTWARE=1` or a failed context selects the software blit.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -62,6 +63,7 @@ mod chrome;
 mod extension;
 mod gl;
 mod icons;
+mod panels;
 
 use chrome::Chrome;
 use gl::Gl;
@@ -420,6 +422,7 @@ fn activate(app: &Application) {
         icons: Icons::new(),
         commands: Palette::default(),
         palette_view: commands_view,
+        panels: HashMap::new(),
         chrome,
         cell,
         grid: CELLS,
@@ -1396,6 +1399,8 @@ struct Shell {
     commands: Palette,
     /// The palette's widget, a card over the pane.
     palette_view: PaletteView,
+    /// The extension panels, by id, as cards in the overlay.
+    panels: HashMap<String, gtk::Box>,
     /// The face the strip's titles are drawn with.
     chrome: FontDueRasterizer,
     /// The cell size in physical pixels.

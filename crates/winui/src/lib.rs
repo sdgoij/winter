@@ -34,6 +34,7 @@ mod app;
 mod command_palette;
 mod extension;
 mod menu;
+mod panels;
 mod png;
 mod settings;
 mod wsl;
