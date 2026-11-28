@@ -2483,26 +2483,38 @@ impl Shell {
 
     /// Handles a press in the pane, returning whether it was consumed.
     fn pointer_pressed(&mut self, point: (f64, f64), button: MouseButton, modifiers: Modifiers) -> bool {
+        /// Whether `widget`'s bounds in `parent` contain `point`.
+        fn contains(widget: &impl IsA<gtk::Widget>, parent: &impl IsA<gtk::Widget>, point: (f64, f64)) -> bool {
+            widget.compute_bounds(parent).is_some_and(|bounds| {
+                let (x, y) = (point.0 as f32, point.1 as f32);
+                x >= bounds.x()
+                    && x <= bounds.x() + bounds.width()
+                    && y >= bounds.y()
+                    && y <= bounds.y() + bounds.height()
+            })
+        }
+
         // The palette owns the pointer while it shows: a press outside it
         // dismisses it, and one on it belongs to its rows.
         if self.commands.open {
-            let inside = self
-                .palette_view
-                .card
-                .compute_bounds(&self.palette_view.overlay)
-                .is_some_and(|bounds| {
-                    let (x, y) = (point.0 as f32, point.1 as f32);
-                    x >= bounds.x()
-                        && x <= bounds.x() + bounds.width()
-                        && y >= bounds.y()
-                        && y <= bounds.y() + bounds.height()
-                });
+            let inside = contains(&self.palette_view.card, &self.palette_view.overlay, point);
             if !inside {
                 self.close_commands();
                 return true;
             }
             // Inside the card the press belongs to the row's own button, so the
             // pane keeps neither the gesture nor the keyboard.
+            return false;
+        }
+
+        // A press on a panel card belongs to the control under it, as the
+        // palette's rows own theirs. A panel is not modal, though: a press
+        // outside every card is still the pane's.
+        if self
+            .panels
+            .values()
+            .any(|card| contains(card, &self.palette_view.overlay, point))
+        {
             return false;
         }
 

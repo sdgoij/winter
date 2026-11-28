@@ -187,8 +187,10 @@ shared action's doc says so).
 
 ## Extensions
 
-`extension.rs` owns `Found`, `installed`, the engine holder and the five `Shell`
-methods; `Host for Shell` is there too.
+`extension.rs` owns `Found`, `installed`, the engine holder, the panel delivery
+and the five `Shell` methods; `Host for Shell` is there too. `panels.rs` turns a
+`extensions::ui` tree into GTK widgets on a card added to the palette's overlay,
+and `readout` builds the rows, cursor, scroll and modes the three shells share.
 
 - Settings live in `self.document`, not a `settings` field; `start_extensions`
   clones `document.extensions`, and `save_extensions` writes that table through
@@ -224,6 +226,12 @@ methods; `Host for Shell` is there too.
   controller. Put a `GtkGestureDrag` in the same group with
   `click.group_with(&drag)` or it never receives a move after the press. The
   pane and the strip both do this.
+- **A pane press must yield to an overlay card.** A claimed pane sequence denies
+  the control under it its release, so a panel's toggle, buttons and drop-down
+  never activate while the entry still takes focus and its Enter still commits.
+  `pointer_pressed` returns `false` inside the palette card and inside every
+  extension panel card; a press outside a panel is still the pane's, because a
+  panel is not modal (unlike the palette, which dismisses).
 - **A `Cell` cloned for two callbacks is two cells.** `Cell<T>` copies its value,
   so `let begin = start.clone()` hands the second callback the initial `(0, 0)`.
   Share an `Rc<Cell<_>>` between `drag-begin` and `drag-update`, or drag points
