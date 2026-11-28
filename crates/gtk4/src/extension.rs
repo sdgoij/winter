@@ -424,7 +424,7 @@ impl extensions::Host for Shell {
     }
 
     fn open_url(&mut self, url: &str) -> bool {
-        gtk::gio::AppInfo::launch_default_for_uri(url, None::<&gtk::gio::AppLaunchContext>).is_ok()
+        super::open_url(url)
     }
 }
 

@@ -75,6 +75,8 @@ const PANE_LEFT: f64 = 8.0;
 const TICK: Duration = Duration::from_millis(16);
 /// The cursor's blink half-period, matching the macOS and WinUI shells.
 const BLINK: Duration = Duration::from_millis(500);
+/// What the pointer's tooltip says over a link.
+const LINK_TOOLTIP: &str = "Ctrl+click to follow the link";
 /// The height the strip asks for, matching the Breeze decoration's title bar.
 const STRIP_HEIGHT: i32 = 28;
 /// The space between a tab's left edge and its title.
@@ -422,12 +424,14 @@ fn activate(app: &Application) {
         cell,
         grid: CELLS,
         pointer: (0, 0),
+        link_pointer: false,
         last_mouse_cell: None,
         press: None,
         held: MouseButtons::default(),
         tab_drag: None,
         divider: None,
         press_pane: None,
+        link_press: false,
         pointer_pane: None,
         scrollbar: Scrollbar::default(),
         scrollbar_pane: None,
@@ -1336,6 +1340,12 @@ fn pane_grid(rect: PaneRect, cell: (u16, u16), scale: f32) -> (i32, i32) {
     (columns, rows)
 }
 
+/// Opens `url` with the desktop's default handler, the same opener an
+/// extension's `app.openUrl` uses.
+fn open_url(url: &str) -> bool {
+    gtk::gio::AppInfo::launch_default_for_uri(url, None::<&gtk::gio::AppLaunchContext>).is_ok()
+}
+
 /// The window, the frame it paints and the tabs behind it.
 struct Shell {
     window: ApplicationWindow,
@@ -1394,6 +1404,9 @@ struct Shell {
     grid: (i32, i32),
     /// Where the pointer last was, in cells, for a tracking program's wheel.
     pointer: (i32, i32),
+    /// Whether the pointer is drawn as a hand over a link, so a motion that does
+    /// not change it does not set the cursor again.
+    link_pointer: bool,
     /// The cell a forwarded move last reported, so a still pointer is silent.
     last_mouse_cell: Option<(i32, i32)>,
     /// The cell a press started on, so the first move starts a selection.
@@ -1406,6 +1419,8 @@ struct Shell {
     divider: Option<(SplitPath, Axis, PaneRect)>,
     /// The pane the current press started in.
     press_pane: Option<PaneId>,
+    /// The last press was spent on a link, so its release goes to nobody.
+    link_press: bool,
     /// The pane the pointer is over, so a wheel can be aimed at it.
     pointer_pane: Option<PaneId>,
     /// The scrollbar's drag state.
@@ -2313,12 +2328,54 @@ impl Shell {
         (f64::from(self.cell.0) / scale, f64::from(self.cell.1) / scale)
     }
 
+    /// The link under a pane cell, if one is there.
+    ///
+    /// The cell is a screen cell; a link lives in document coordinates, so the
+    /// view's scroll is added before the buffer is asked.
+    fn link_at_cell(&mut self, pane_id: PaneId, cell: (i32, i32)) -> Option<winter::links::Link> {
+        let (column, row) = cell;
+        let tab = self.tabs.active_mut()?;
+        let pane = tab.pane_mut(pane_id)?;
+        let history = pane.control.max_scroll();
+        let document = input::screen_to_document(history, pane.view.scroll(), row);
+        pane.control.link_at(document, column)
+    }
+
+    /// Makes the pointer a hand over a link, and names the chord that follows
+    /// it, so a link is visibly clickable before the click.
+    fn hover_link(&mut self, pane_id: PaneId, cell: Option<(i32, i32)>) {
+        let over = cell.is_some_and(|cell| self.link_at_cell(pane_id, cell).is_some());
+        if over != self.link_pointer {
+            self.link_pointer = over;
+            // The GL area covers the pane when the GPU path is on and is hidden
+            // when it is not, so the pointer can be over either widget.
+            let name = over.then_some("pointer");
+            self.gl_area.set_cursor_from_name(name);
+            self.area.set_cursor_from_name(name);
+            let tip = over.then_some(LINK_TOOLTIP);
+            self.gl_area.set_tooltip_text(tip);
+            self.area.set_tooltip_text(tip);
+        }
+    }
+
+    /// Restores the default pointer when it leaves a link.
+    fn leave_link(&mut self) {
+        if self.link_pointer {
+            self.link_pointer = false;
+            self.gl_area.set_cursor_from_name(None);
+            self.area.set_cursor_from_name(None);
+            self.gl_area.set_tooltip_text(None);
+            self.area.set_tooltip_text(None);
+        }
+    }
+
     /// Records the pointer's cell and forwards the move a tracking program
     /// asked for.
     fn pointer_motion(&mut self, point: (f64, f64), modifiers: Modifiers) {
         let Some((pane_id, rect)) = self.pane_at(point) else {
             self.pointer_pane = None;
             self.last_mouse_cell = None;
+            self.leave_link();
             return;
         };
         self.pointer_pane = Some(pane_id);
@@ -2335,6 +2392,7 @@ impl Shell {
         if let Some(cell) = cell {
             self.pointer = cell;
         }
+        self.hover_link(pane_id, cell);
 
         if !input::forwards_to_application(tracking, modifiers.shift) {
             self.last_mouse_cell = None;
@@ -2374,6 +2432,7 @@ impl Shell {
             return;
         }
         if let Some((path, axis, split)) = self.divider.clone() {
+            self.leave_link();
             if !self.held.left {
                 self.divider = None;
                 return;
@@ -2394,6 +2453,7 @@ impl Shell {
             return;
         }
         if let Some(pane) = self.scrollbar_pane {
+            self.leave_link();
             if self.held.left {
                 self.scrollbar_dragged(pane, point.1);
             } else {
@@ -2473,6 +2533,30 @@ impl Shell {
             return true;
         }
 
+        // Ctrl+click on a link opens it and goes no further: the program does
+        // not see the press and no selection starts. The link may be an OSC 8
+        // hyperlink or a URL the row's text holds.
+        if button == MouseButton::Left && modifiers.ctrl {
+            let cell = {
+                let Some(tab) = self.tabs.active() else {
+                    return true;
+                };
+                let Some(pane) = tab.pane(pane_id) else {
+                    return true;
+                };
+                self.cell_in(pane, rect, point)
+            };
+            if let Some(link) = cell.and_then(|cell| self.link_at_cell(pane_id, cell)) {
+                open_url(&link.url);
+                // The press is spent on the link, so the drag that a held
+                // button would otherwise start must not see it as a selection,
+                // and the program must not see the release either.
+                self.hold(button, false);
+                self.link_press = true;
+                return true;
+            }
+        }
+
         self.hold(button, true);
         let (tracking, cell) = {
             let Some(tab) = self.tabs.active() else {
@@ -2531,8 +2615,15 @@ impl Shell {
             self.press = None;
             self.press_pane = None;
         } else if count == 2 {
-            let text = pane.control.row_text(position.1);
-            pane.view.select_word(&text, position);
+            // A link is one thing to double-click, even though the delimiters
+            // its text contains are what a word selection stops at.
+            if let Some(link) = pane.control.link_at(position.1, position.0) {
+                pane.view.select((link.start, position.1), false);
+                pane.view.extend((link.end, position.1));
+            } else {
+                let text = pane.control.row_text(position.1);
+                pane.view.select_word(&text, position);
+            }
             self.press = None;
             self.press_pane = None;
         } else {
@@ -2619,6 +2710,16 @@ impl Shell {
     /// program's release.
     fn pointer_released(&mut self, point: (f64, f64), button: MouseButton, modifiers: Modifiers) {
         self.hold(button, false);
+
+        // A press spent on a link is spent entirely: the program never saw it,
+        // so it must not see the release either.
+        if self.link_press {
+            self.link_press = false;
+            self.press = None;
+            self.press_pane = None;
+            self.last_mouse_cell = None;
+            return;
+        }
 
         if self.divider.take().is_some() {
             self.press = None;

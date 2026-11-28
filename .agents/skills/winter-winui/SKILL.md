@@ -138,7 +138,15 @@ scroll.
   the swap chain swallows moves and a drag never starts. A press itself selects
   nothing: it clears the selection and stores the anchor, and the first move
   away from that cell starts the drag (ADR 053). Double- and triple-click select
-  the word and the line.
+  the word and the line; a double-click on a link selects the whole link first.
+- A link under the pointer shows a `Ctrl+click to follow the link` card. It is a
+  window-level overlay placed with the pointer's window coordinates, because
+  `ToolTipService` does not surface over the swap chain. WinUI 3 does not honor
+  `SetCursor` (the input stack owns the displayed cursor), and the binding does
+  not project `UIElement.ProtectedCursor`, so the pointer stays an arrow on
+  WinUI; GTK shows the hand. `PointerExited` clears the hover, and `Ctrl+click`
+  opens the link before a tracking program or a selection sees the press
+  (ADR 089).
 - `client_size` is the constant `initial_client` (120x30 cells at 16 pt).
   Declaring it from a value that changes snaps the window back on every
   re-render.
@@ -416,6 +424,7 @@ methods; `Host for Shell` is there too.
 
 - Add a second renderer, swap chain or pty pump thread. The connection is not
   `Send`; the timer polls every pty on the UI thread.
-- Put `unsafe` outside `surface.rs`, `wheel.rs`, `icon.rs`, `profile_icon.rs`
-  and `shell_exec.rs`; each call needs a `SAFETY:` note.
+- Put `unsafe` outside `surface.rs`, `gpu.rs`, `wheel.rs`, `cursor.rs`,
+  `icon.rs`, `profile_icon.rs` and `shell_exec.rs`; each call needs a `SAFETY:`
+  note.
 - Put Windows-only logic in `input`, `view`, `tabs` or `term_control`.

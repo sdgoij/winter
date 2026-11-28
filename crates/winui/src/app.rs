@@ -89,6 +89,8 @@ const CAPTION_GAP: f64 = 8.0;
 /// The inset the terminal's text starts at, in DIPs: the first column off the
 /// pane's left edge, and the last one short of the scrollbar.
 const PANE_PADDING_LEFT: f64 = 8.0;
+/// What the pointer's tooltip says over a link.
+const LINK_TOOLTIP: &str = "Ctrl+click to follow the link";
 /// The height of the new-tab group, in DIPs.
 ///
 /// A little taller than upstream's 24, so it fills most of the 28-DIP row it is
@@ -386,12 +388,20 @@ pub(super) struct Shell {
     press: Option<((i32, i32), bool)>,
     /// The pane the current press started in.
     press_pane: Option<PaneId>,
+    /// The last press was spent on a link, so its release goes to nobody.
+    link_press: bool,
     /// The split whose divider the pointer is dragging.
     divider: Option<(SplitPath, Axis, PaneRect)>,
     /// The pane the pointer is over, so the wheel can be aimed at it.
     pointer_pane: Option<PaneId>,
     /// The cell the pointer is over, so a wheel can be aimed at a program.
     pointer_cell: Option<(i32, i32)>,
+    /// Whether the pointer is over a link, so the pane shows the tooltip that
+    /// names the chord.
+    link_hover: bool,
+    /// Where the pointer was when it last stood over a link, in the window's
+    /// DIPs, so the tooltip card is placed in window coordinates.
+    link_at: Option<(f64, f64)>,
     /// The message hook the wheel arrives through; kept alive for the session.
     _wheel: Option<Wheel>,
     face: PathBuf,
@@ -442,6 +452,8 @@ pub(super) enum Message {
     Pressed(PointerEventInfo),
     Moved(PointerEventInfo),
     Released(PointerEventInfo),
+    /// The pointer left the pane, so a link under it is no longer hovered.
+    PointerExit,
     /// The shell's window, so the wheel hook can be installed.
     Window(isize),
     /// One edit in the settings dialog.
@@ -643,9 +655,12 @@ impl Component for Shell {
             last_mouse_cell: None,
             press: None,
             press_pane: None,
+            link_press: false,
             divider: None,
             pointer_pane: None,
             pointer_cell: None,
+            link_hover: false,
+            link_at: None,
             _wheel: None,
             face,
             font_size,
@@ -679,6 +694,7 @@ impl Component for Shell {
         let pressed = keys.clone();
         let moved = keys.clone();
         let released = keys.clone();
+        let exit = keys.clone();
         let dialog = keys.clone();
         let menu_sender = keys.clone();
         let escape = keys.clone();
@@ -1127,12 +1143,16 @@ impl Component for Shell {
             .on_pointer_released(move |info: PointerEventInfo| {
                 let _ = released.send(Message::Released(info));
             })
+            .on_pointer_exited(move |_info: PointerEventInfo| {
+                let _ = exit.send(Message::PointerExit);
+            })
             .on_got_focus(move |_| {
                 let _ = got.send(Message::Focused(true));
             })
             .on_lost_focus(move |_| {
                 let _ = lost.send(Message::Focused(false));
-            });
+            })
+            .grid_row(1);
 
         context.window_title(self.title());
         context.window_visuals(
@@ -1228,6 +1248,17 @@ impl Component for Shell {
         // the drop-down's buttons live in the title bar, which is not under the
         // pane's preview route, so this is the one ancestor both share (ADR
         // 052).
+        // The chord is named under the pointer. The card is a root overlay in
+        // window coordinates, so it sits above the swap chain whatever the pane
+        // layout is, and WinUI's own tooltip (which does not surface there) is
+        // not involved.
+        let mut root_rows: Vec<View> = vec![title_bar.into(), pane.into()];
+        if self.link_hover
+            && let Some((x, y)) = self.link_at
+        {
+            root_rows.push(link_tooltip(x + 12.0, y + 20.0));
+        }
+
         let root: View = Border::new()
             .on_preview_key_down(RoutedCallback::new(move |info: KeyEventInfo| {
                 if !menu_open || info.status.is_released {
@@ -1242,7 +1273,7 @@ impl Component for Shell {
             .content(
                 Grid::new()
                     .rows([GridLength::Auto, GridLength::STAR])
-                    .children((title_bar, pane.grid_row(1))),
+                    .children(root_rows),
             )
             .into();
 
@@ -1298,6 +1329,7 @@ impl Component for Shell {
             Message::Pressed(info) => self.pointer_pressed(info),
             Message::Moved(info) => self.pointer_moved(info),
             Message::Released(info) => self.pointer_released(info),
+            Message::PointerExit => self.set_link_hover(false),
             Message::Window(handle) => {
                 self._wheel = wheel::install(handle);
                 icon::apply(handle);
@@ -1503,16 +1535,19 @@ impl Shell {
 
         let (painted, background) = self.paint_panes();
 
-        // A heartbeat, so a log that stops says the timer did too.
-        if now.duration_since(self.trace_at) >= Duration::from_secs(1) {
-            self.trace_at = now;
-            trace::line(format_args!("tick grid={:?} painted={painted}", self.grid));
-        }
-
         // The selected tab is painted in the pane's own colour, so the strip has
         // to learn it from the palette the frame was painted with -- a scheme
         // change or an OSC 11 reply moves both together.
         self.active_background = color_of(background);
+
+        // A heartbeat, so a log that stops says the timer did too.
+        if now.duration_since(self.trace_at) >= Duration::from_secs(1) {
+            self.trace_at = now;
+            trace::line(format_args!(
+                "tick grid={:?} painted={painted} hover={} at={:?}",
+                self.grid, self.link_hover, self.link_at
+            ));
+        }
 
         self.timer = Some(context.set_timeout(Duration::from_millis(16), Message::Tick));
     }
@@ -2232,6 +2267,31 @@ impl Shell {
         Some((column.clamp(0, columns.max(1) - 1), row.clamp(0, rows.max(1) - 1)))
     }
 
+    /// The link under a pane cell, for ctrl+click.
+    ///
+    /// The cell is a screen cell; a link lives in document coordinates, so the
+    /// view's scroll is added before the buffer is asked.
+    fn link_at_cell(&mut self, pane_id: PaneId, cell: (i32, i32)) -> Option<winter::links::Link> {
+        let (column, row) = cell;
+        let tab = self.tabs.active_mut()?;
+        let pane = tab.pane_mut(pane_id)?;
+        let history = pane.control.max_scroll();
+        let document = input::screen_to_document(history, pane.view.scroll(), row);
+        pane.control.link_at(document, column)
+    }
+
+    /// Records whether the pointer is over a link, so the pane shows the
+    /// tooltip that names the chord.
+    fn set_link_hover(&mut self, over: bool) {
+        if over != self.link_hover {
+            self.link_hover = over;
+            trace::text("link", if over { "hover" } else { "clear" });
+        }
+        if !over {
+            self.link_at = None;
+        }
+    }
+
     /// The cell size in the panel's DIPs.
     fn dip_cell(&self) -> (f64, f64) {
         (
@@ -2697,6 +2757,28 @@ impl Shell {
             return;
         }
 
+        // Ctrl+click on a link opens it and goes no further: the program does
+        // not see the press and no selection starts. The link may be an OSC 8
+        // hyperlink or a URL the row's text holds.
+        if info.is_left_button_pressed && info.modifiers.contains(InputModifiers::CONTROL) {
+            let cell = {
+                let Some(tab) = self.tabs.active() else {
+                    return;
+                };
+                let Some(pane) = tab.pane(pane_id) else {
+                    return;
+                };
+                self.cell_in(pane, rect, point)
+            };
+            if let Some(link) = cell.and_then(|cell| self.link_at_cell(pane_id, cell)) {
+                super::shell_exec::open(&link.url);
+                // The program never saw the press, so it must not see the
+                // release either.
+                self.link_press = true;
+                return;
+            }
+        }
+
         let shift = info.modifiers.contains(InputModifiers::SHIFT);
         let (tracking, cell) = {
             let Some(tab) = self.tabs.active() else {
@@ -2767,8 +2849,15 @@ impl Shell {
             self.press = None;
             self.press_pane = None;
         } else if count == 2 {
-            let text = pane.control.row_text(position.1);
-            pane.view.select_word(&text, position);
+            // A link is one thing to double-click, even though the delimiters
+            // its text contains are what a word selection stops at.
+            if let Some(link) = pane.control.link_at(position.1, position.0) {
+                pane.view.select((link.start, position.1), false);
+                pane.view.extend((link.end, position.1));
+            } else {
+                let text = pane.control.row_text(position.1);
+                pane.view.select_word(&text, position);
+            }
             self.press = None;
             self.press_pane = None;
         } else {
@@ -2785,6 +2874,7 @@ impl Shell {
     /// Extends a selection, scrolls a drag past the pane, or forwards the move.
     fn pointer_moved(&mut self, info: PointerEventInfo) {
         if let Some((path, axis, split)) = self.divider.clone() {
+            self.set_link_hover(false);
             if !info.is_left_button_pressed {
                 self.divider = None;
                 return;
@@ -2806,6 +2896,7 @@ impl Shell {
         }
 
         if self.scrollbar_press {
+            self.set_link_hover(false);
             let pane = self.pointer_pane;
             if info.is_left_button_pressed {
                 if let Some(pane) = pane {
@@ -2825,6 +2916,7 @@ impl Shell {
         let Some(pane_id) = target else {
             self.pointer_pane = None;
             self.last_mouse_cell = None;
+            self.set_link_hover(false);
             return;
         };
         let Some(rect) = self.pane_rect(pane_id) else {
@@ -2846,6 +2938,9 @@ impl Shell {
         };
         self.pointer_cell = cell;
         self.pointer_pane = Some(pane_id);
+        let over = cell.is_some_and(|cell| self.link_at_cell(pane_id, cell).is_some());
+        self.link_at = over.then_some((info.window_x, info.window_y));
+        self.set_link_hover(over);
         let shift = info.modifiers.contains(InputModifiers::SHIFT);
         let forward = input::forwards_to_application(tracking, shift);
         let (cell_width, cell_height) = self.dip_cell();
@@ -2932,6 +3027,14 @@ impl Shell {
 
     /// Finishes a forwarded press.
     fn pointer_released(&mut self, info: PointerEventInfo) {
+        // A press spent on a link is spent entirely: the program never saw it,
+        // so it must not see the release either.
+        if self.link_press {
+            self.link_press = false;
+            self.last_mouse_cell = None;
+            return;
+        }
+
         if self.divider.take().is_some() {
             self.press = None;
             self.press_pane = None;
@@ -3433,6 +3536,32 @@ fn find_bar(pane: &Pane, sender: &LocalSender<Message>, field: &ElementRef<TextB
                 .spacing(6.0)
                 .children((query, previous, next, TextBlock::new().text(status))),
         )
+        .into()
+}
+
+/// The card that names the chord while a link is under the pointer.
+///
+/// It spans the window's two rows so its canvas origin is the window's, and the
+/// card is placed with the pointer's window coordinates.
+fn link_tooltip(x: f64, y: f64) -> View {
+    Canvas::new()
+        .grid_row(0)
+        .grid_row_span(2)
+        .children(vec![
+            Border::new()
+                .background(Color::argb(240, 24, 24, 28))
+                .corner_radius(CornerRadius::uniform(4.0))
+                .padding(Thickness::new(8.0, 4.0, 8.0, 4.0))
+                .canvas_left(x)
+                .canvas_top(y)
+                .content(
+                    TextBlock::new()
+                        .text(LINK_TOOLTIP)
+                        .font_size(12.0)
+                        .foreground(Color::rgb(240, 240, 240)),
+                )
+                .into(),
+        ])
         .into()
 }
 

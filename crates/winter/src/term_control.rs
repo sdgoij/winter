@@ -328,6 +328,28 @@ impl Control {
         }
     }
 
+    /// The link under a document cell, for ctrl+click.
+    ///
+    /// A cell's OSC 8 hyperlink wins over text detection: the program said
+    /// exactly what the cells point at, and its URI may use any scheme. A cell
+    /// with no hyperlink falls back to [`crate::links`]'s detection, which finds
+    /// the URLs a program printed as ordinary text.
+    ///
+    /// The row is a document row, so a link in the scrollback is found the same
+    /// way as one on the visible screen.
+    pub fn link_at(&mut self, document_row: i32, column: i32) -> Option<crate::links::Link> {
+        if column < 0 {
+            return None;
+        }
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        let buffer = buffer.read().ok()?;
+        if let Some(link) = hyperlink_at(&buffer, document_row, column) {
+            return Some(link);
+        }
+        let row = buffer.get_row_by_document_line(document_row)?;
+        crate::links::at(&row.get_text(), column)
+    }
+
     /// The text of up to `lines` document rows ending just before `end`.
     ///
     /// `end` is the document row at the top of the on-screen area, so the walk
@@ -371,6 +393,35 @@ impl Control {
         let buffer = buffer.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         (buffer.document_height(), grid::mark_ticks(&buffer))
     }
+}
+
+/// The OSC 8 hyperlink the cells around `column` carry, as one span.
+///
+/// A hyperlink can cover a whole row, so the span is widened in both directions
+/// while the cell keeps the same id. A cell with id zero carries no link, which
+/// is also the id an ended hyperlink leaves behind.
+fn hyperlink_at(buffer: &buffer::TextBuffer, document_row: i32, column: i32) -> Option<crate::links::Link> {
+    let row = buffer.get_row_by_document_line(document_row)?;
+    if column >= row.width() {
+        return None;
+    }
+
+    let id = row.get_cell(column).get_attributes().get_hyperlink_id();
+    if id == 0 {
+        return None;
+    }
+    let url = buffer.get_hyperlink_uri(id)?.to_string();
+
+    let mut start = column;
+    while start > 0 && row.get_cell(start - 1).get_attributes().get_hyperlink_id() == id {
+        start -= 1;
+    }
+    let mut end = column;
+    while end + 1 < row.width() && row.get_cell(end + 1).get_attributes().get_hyperlink_id() == id {
+        end += 1;
+    }
+
+    Some(crate::links::Link { start, end, url })
 }
 
 #[cfg(test)]
@@ -548,5 +599,30 @@ mod tests {
         assert!(control.is_tracking_mouse());
         assert!(control.send_mouse(&MouseEvent::wheel((3, 2), WheelAxis::Vertical, 120)));
         assert!(connection.written().ends_with(b"\x1b[M`$#"));
+    }
+
+    #[test]
+    fn a_url_printed_as_text_is_a_link_at_its_cells() {
+        let (mut control, _) = control_with(b"see https://example.com\r\n");
+        control.pump();
+
+        let link = control.link_at(0, 5).expect("the URL covers column 5");
+        assert_eq!(link.url, "https://example.com");
+        assert_eq!((link.start, link.end), (4, 22));
+        assert!(control.link_at(0, 3).is_none());
+        assert!(control.link_at(0, 23).is_none());
+    }
+
+    #[test]
+    fn an_osc_8_hyperlink_is_a_link_at_every_cell_it_covers() {
+        let (mut control, _) = control_with(b"\x1b]8;;https://example.com/custom\x07click\x1b]8;;\x07\r\n");
+        control.pump();
+
+        let link = control.link_at(0, 2).expect("the hyperlink covers column 2");
+        assert_eq!(link.url, "https://example.com/custom");
+        assert_eq!((link.start, link.end), (0, 4));
+        // Past the hyperlink's last cell, the row's own text is the only thing
+        // that can still name a link, and it names none.
+        assert!(control.link_at(0, 5).is_none());
     }
 }

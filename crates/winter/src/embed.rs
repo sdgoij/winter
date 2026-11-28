@@ -198,8 +198,15 @@ impl Surface {
 
         match clicks {
             2 => {
-                let text = self.control.row_text(document);
-                self.view.select_word(&text, position);
+                // A link is one thing to double-click, even though its text is
+                // split by the delimiters a word selection stops at.
+                if let Some(link) = self.control.link_at(document, column) {
+                    self.view.select((link.start, document), false);
+                    self.view.extend((link.end, document));
+                } else {
+                    let text = self.control.row_text(document);
+                    self.view.select_word(&text, position);
+                }
             }
             3 => self.view.select_line(document, self.size.0),
             _ => self.view.select(position, false),
@@ -486,6 +493,19 @@ mod tests {
             second_row.iter().any(|&pixel| pixel & 0x00FF_FFFF > 0x0080_8080),
             "the fed text was not painted"
         );
+    }
+
+    #[test]
+    fn a_double_click_on_a_url_selects_the_whole_url() {
+        let (mut surface, queue) = surface(80, 2);
+        queue.feed(b"see https://example.com\r\n");
+        surface.render(true).expect("a frame");
+
+        let now = Instant::now();
+        assert_eq!(surface.press((4, 0), now), 1);
+        assert_eq!(surface.press((4, 0), now + std::time::Duration::from_millis(10)), 2);
+
+        assert_eq!(surface.selection_text().as_deref(), Some("https://example.com"));
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use buffer::TextBuffer;
 use renderer::{Composition, CursorOptions, FontInfo, RenderData, RenderSettings};
+use types::{TextColor, UnderlineStyle};
 use utils::{InclusiveRect, Point, PointSpan};
 
 use crate::find::FindBar;
@@ -73,6 +74,7 @@ impl TerminalData {
             self.viewport = InclusiveRect::new(0, 0, columns - 1, rows - 1);
         }
         control.copy_visible_into(&mut self.buffer, view.scroll());
+        self.style_links();
 
         // The shell's table is the one a scheme was applied to, so the renderer
         // resolves attributes against the same colours the pane paints.
@@ -142,6 +144,38 @@ impl TerminalData {
     /// The prompt marks the scrollbar draws.
     pub fn marks(&self) -> &[grid::MarkTick] {
         &self.marks
+    }
+
+    /// Styles the URLs a program printed as ordinary text so they read as
+    /// links.
+    ///
+    /// The copy is styled, never the terminal's buffer, so a copy, a search and
+    /// the program still see the attributes it wrote. A cell that carries an
+    /// OSC 8 id is left alone: the renderer already underlines it with its own
+    /// dash and the program chose the colour.
+    fn style_links(&mut self) {
+        let width = self.buffer.screen_width();
+        let height = self.buffer.screen_height();
+        if width <= 0 {
+            return;
+        }
+
+        for row in 0..height {
+            let Some(line) = self.buffer.get_row_at_screen_line_mut(row) else {
+                continue;
+            };
+            for link in crate::links::links(&line.get_text()) {
+                let start = link.start.max(0);
+                let end = link.end.min(width - 1);
+                for column in start..=end {
+                    let cell = line.get_cell_mut(column);
+                    let mut attributes = *cell.get_attributes();
+                    attributes.set_foreground(TextColor::BRIGHT_BLUE);
+                    attributes.set_underline_style(UnderlineStyle::SinglyUnderlined);
+                    cell.set_attributes(attributes);
+                }
+            }
+        }
     }
 }
 
@@ -452,6 +486,46 @@ mod tests {
                 .count();
             assert!(light > 0, "no foreground pixels were painted");
         });
+    }
+
+    #[test]
+    fn a_url_printed_as_text_is_styled_like_a_link() {
+        let mut control = Control::new(Box::new(Queue::with_output(b"see https://example.com\r\n")), (80, 24));
+        control.pump();
+
+        let mut data = TerminalData::new(font(), RenderSettings::new(), 80, 24);
+        data.refresh(&mut control, &View::new(), true, None);
+
+        let link = data.buffer.get_cell_data_at(0, 4).expect("the URL's first cell");
+        assert_eq!(link.get_attributes().get_foreground(), TextColor::BRIGHT_BLUE);
+        assert_eq!(
+            link.get_attributes().get_underline_style(),
+            UnderlineStyle::SinglyUnderlined
+        );
+
+        let text = data.buffer.get_cell_data_at(0, 3).expect("the space before it");
+        assert_eq!(text.get_attributes().get_foreground(), TextColor::default());
+        assert_eq!(text.get_attributes().get_underline_style(), UnderlineStyle::NoUnderline);
+    }
+
+    #[test]
+    fn an_osc_8_hyperlink_keeps_the_programs_colour() {
+        let mut control = Control::new(
+            Box::new(Queue::with_output(
+                b"\x1b]8;;https://example.com\x07link\x1b]8;;\x07\r\n",
+            )),
+            (80, 24),
+        );
+        control.pump();
+
+        let mut data = TerminalData::new(font(), RenderSettings::new(), 80, 24);
+        data.refresh(&mut control, &View::new(), true, None);
+
+        // The renderer draws the hyperlink dash from the id; the styling is the
+        // program's.
+        let cell = data.buffer.get_cell_data_at(0, 0).expect("the hyperlink's first cell");
+        assert_eq!(cell.get_attributes().get_foreground(), TextColor::default());
+        assert_eq!(cell.get_attributes().get_underline_style(), UnderlineStyle::NoUnderline);
     }
 
     #[test]

@@ -22,7 +22,8 @@
 //!   entries, filter and selection; each shell draws it. [`about`] is the name,
 //!   description, version line and repository every About dialog shows.
 //!   [`layout`] is the pane tree: splitting, closing, resizing and the focus
-//!   walk, over fractional rectangles each shell maps to its window.
+//!   walk, over fractional rectangles each shell maps to its window. [`links`]
+//!   finds the URLs a row of text holds, so a shell can open one on ctrl+click.
 //! - [`embed`] composes the terminal and its frame for a host that is not a
 //!   shell — an editor panel, a wasm canvas, an agent's tool — and is the one
 //!   door such a host needs (ADR 082).
@@ -50,6 +51,7 @@ pub mod grid;
 pub mod icon;
 pub mod input;
 pub mod layout;
+pub mod links;
 #[cfg(feature = "notifications")]
 pub mod notifications;
 #[cfg(feature = "settings")]
