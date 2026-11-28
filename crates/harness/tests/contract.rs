@@ -230,3 +230,32 @@ fn an_invalid_panel_is_refused_by_the_headless_shell() {
         "{logs:?}"
     );
 }
+
+#[test]
+fn the_packaged_panel_demo_opens_and_answers() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let mut harness = Harness::start(&root, 40, 10);
+
+    assert!(harness.command("winter.panel-demo:panel-demo"));
+    let panel = harness
+        .panels()
+        .get("winter.panel-demo:panel1")
+        .expect("the demo's card");
+    assert_eq!(panel.title.as_deref(), Some("Panel demo"));
+    assert_eq!(panel.width, Some(340));
+
+    // A click rebuilds the same card with the counter advanced.
+    assert!(harness.panel_event(
+        "winter.panel-demo:panel1",
+        &PanelEvent {
+            kind: EventKind::Invoke,
+            id: "count".to_string(),
+            value: None,
+        },
+    ));
+    assert!(harness.panels().contains_key("winter.panel-demo:panel1"));
+
+    // The same command closes it.
+    assert!(harness.command("winter.panel-demo:panel-demo"));
+    assert!(harness.panels().is_empty());
+}

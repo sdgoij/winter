@@ -8,7 +8,7 @@
 # directory and checks the result.
 schema = 1
 name = "Winter extensions"
-updated = "2026-11-28T09:43:00Z"
+updated = "2026-11-28T19:45:00Z"
 
 [[extensions]]
 id = "winter.failed-command"
@@ -22,3 +22,16 @@ tags = ["shell-integration", "notification"]
   version = "0.1.0"
   api = 1
   source = { type = "archive", url = "https://sdgoij.github.io/winter/extensions/winter.failed-command-0.1.0.zip", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
+
+[[extensions]]
+id = "winter.panel-demo"
+name = "Panel demo"
+description = "Opens a card built with the declarative UI: a label, toggle, input, select, list and buttons."
+homepage = "https://github.com/sdgoij/winter"
+license = "MIT"
+tags = ["demo", "ui"]
+
+  [[extensions.versions]]
+  version = "0.1.0"
+  api = 1
+  source = { type = "archive", url = "https://sdgoij.github.io/winter/extensions/winter.panel-demo-0.1.0.zip", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }

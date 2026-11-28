@@ -1,0 +1,116 @@
+// The live check for the declarative UI (ADR 090): a card with one of each node,
+// driven from the command palette.
+//
+//   WINTER_EXT=1 WINTER_EXTENSIONS=extensions cargo run -p app
+//
+// then run "Panel demo: toggle the card". macOS has no overlay renderer yet, so
+// it refuses the panel and logs the refusal.
+//
+// Nothing here changes the terminal except `winter.tabs.select`, which the list
+// asks for explicitly; the card is an observation with controls.
+
+let panel = null;
+const state = { count: 0, note: "", buttons: false, tone: "accent", picked: -1 };
+
+function tree() {
+  const tabs = winter.tabs.list().map((tab) => ({ id: String(tab.index), label: tab.title }));
+  const children = [
+    { type: "label", text: `Clicks: ${state.count}`, tone: state.tone, weight: "strong" },
+    { type: "label", text: state.note === "" ? "Type a note below." : state.note, tone: "muted" },
+    { type: "divider" },
+    { type: "toggle", id: "buttons", label: "Show the buttons", value: state.buttons },
+    { type: "input", id: "note", value: state.note, placeholder: "A note, committed on Enter" },
+    {
+      type: "select",
+      id: "tone",
+      value: state.tone,
+      options: [
+        { value: "normal", label: "Normal heading" },
+        { value: "accent", label: "Accent heading" },
+        { value: "danger", label: "Danger heading" },
+      ],
+    },
+  ];
+
+  const list = { type: "list", id: "tabs", items: tabs };
+  if (state.picked >= 0) {
+    list.selected = state.picked;
+  }
+  children.push(list);
+  children.push({ type: "link", label: "Winter on GitHub", href: "https://github.com/sdgoij/winter" });
+
+  if (state.buttons) {
+    children.push({
+      type: "stack",
+      direction: "row",
+      gap: 6,
+      children: [
+        { type: "button", id: "count", label: "Count" },
+        { type: "button", id: "close", label: "Close" },
+      ],
+    });
+  }
+
+  return { type: "stack", direction: "column", gap: 8, padding: 4, children };
+}
+
+function draw() {
+  if (panel !== null) {
+    panel.render(tree());
+  }
+}
+
+function closePanel() {
+  if (panel !== null) {
+    panel.close();
+    panel = null;
+  }
+}
+
+function onEvent(event) {
+  if (event.kind === "invoke") {
+    if (event.id === "count") {
+      state.count = state.count + 1;
+      draw();
+    } else if (event.id === "close") {
+      closePanel();
+    }
+    return;
+  }
+
+  if (event.kind === "change") {
+    if (event.id === "buttons") {
+      state.buttons = event.value === "true";
+      draw();
+    } else if (event.id === "note") {
+      state.note = event.value;
+      draw();
+    } else if (event.id === "tone") {
+      state.tone = event.value;
+      draw();
+    }
+    return;
+  }
+
+  if (event.kind === "select" && event.id === "tabs") {
+    const tabs = winter.tabs.list();
+    for (let i = 0; i < tabs.length; i++) {
+      if (String(tabs[i].index) === event.value) {
+        state.picked = i;
+        winter.tabs.select(i);
+      }
+    }
+    draw();
+  }
+}
+
+winter.commands.add("panel-demo", "Panel demo: toggle the card", () => {
+  if (panel !== null) {
+    closePanel();
+    winter.app.log("panel demo: closed");
+    return;
+  }
+  panel = winter.ui.panel({ title: "Panel demo", width: 340, anchor: "topRight", onEvent: onEvent });
+  draw();
+  winter.app.log("panel demo: opened; click Count, toggle the buttons, or pick a tab");
+});

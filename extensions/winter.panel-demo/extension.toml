@@ -1,0 +1,8 @@
+# The live check for the declarative UI (ADR 090), packaged with the registry.
+id = "winter.panel-demo"
+name = "Panel demo"
+version = "0.1.0"
+api = 1
+description = "Opens a card built with the declarative UI: a label, toggle, input, select, list and buttons."
+author = "Winter"
+entry = "extension.js"
