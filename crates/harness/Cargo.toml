@@ -1,0 +1,24 @@
+[package]
+name = "harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "A headless shell that drives Winter's extension contract over a real terminal"
+
+[dependencies]
+# The contract under test and the real terminal behind it. `harness` turns on
+# the engine's eval seam; a shell build never does (ADR 090).
+extensions = { workspace = true, features = ["host", "harness"] }
+settings.workspace = true
+types.workspace = true
+# No pty, no notifications, no settings file: a pane's program is a `Queue`.
+winter = { path = "../winter", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

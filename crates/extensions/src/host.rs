@@ -171,6 +171,8 @@ enum Call {
     OpenTab,
     CloseTab(usize),
     Run(String),
+    Action(String),
+    FocusPane(String),
 }
 
 #[derive(Default)]
@@ -656,8 +658,68 @@ impl Engine {
                 Call::Run(key) => {
                     self.run_key(host, &key, &mut hops);
                 }
+                Call::Action(action) => {
+                    if !host.run_action(&action)
+                        && let Some(running) = self.extensions.get(index)
+                    {
+                        push_log(
+                            &running.logs,
+                            &running.id,
+                            &format!("the shell does not run the action `{action}`"),
+                        );
+                    }
+                }
+                Call::FocusPane(id) => {
+                    if !host.focus_pane(&id)
+                        && let Some(running) = self.extensions.get(index)
+                    {
+                        push_log(
+                            &running.logs,
+                            &running.id,
+                            &format!("the shell could not focus the pane `{id}`"),
+                        );
+                    }
+                }
             }
         }
+    }
+}
+
+/// The direct seam a harness drives (ADR 090).
+///
+/// Compiled for this crate's own tests and for a harness that enables the
+/// `harness` feature; a shell build never sees it. Goats' harness evaluates its
+/// scene the same way, because some questions a scripted event cannot reach.
+#[cfg(any(test, feature = "harness"))]
+impl Engine {
+    /// Hands `host`'s snapshot to the first extension and evaluates `code` in its
+    /// realm, answering the script's value as a string.
+    pub fn eval(&mut self, host: &mut dyn Host, code: &str) -> Result<String, String> {
+        let snapshot_json = snapshot(host);
+        let running = self
+            .extensions
+            .first_mut()
+            .ok_or_else(|| "no extension is loaded".to_string())?;
+        running
+            .context
+            .call(
+                &running.snapshot,
+                &JsValue::undefined(),
+                &[JsValue::string(&snapshot_json)],
+            )
+            .map_err(|error| error.to_string())?;
+        let value = running.context.eval(code).map_err(|error| error.to_string())?;
+        running.context.to_string(&value).map_err(|error| error.to_string())
+    }
+
+    /// [`eval`](Self::eval), and then apply what the snippet queued, as a
+    /// dispatch would.
+    pub fn eval_run(&mut self, host: &mut dyn Host, code: &str) -> Result<String, String> {
+        let value = self.eval(host, code)?;
+        let mut calls = std::mem::take(&mut self.extensions[0].state.borrow_mut().calls);
+        self.drain_history(host, 0, &mut calls);
+        self.apply(host, 0, calls);
+        Ok(value)
     }
 }
 
@@ -781,12 +843,31 @@ pub const HISTORY_LINES: usize = 200;
 /// why the whole snapshot takes the host mutably.
 fn snapshot(host: &mut dyn Host) -> String {
     let tabs = host.tabs();
+    let panes = host.panes();
     let focused = host.focused();
     let text = host.visible_text();
     let history = host.history(HISTORY_LINES);
+    let scroll = host.scroll();
+    let terminal = serde_json::json!({
+        "cursor": host.cursor(),
+        "scroll": scroll,
+        "modes": host.modes(),
+    });
+    // The visible window, addressed by document row. The scroll facts name the
+    // first row the screen shows, so a handler asking for rows within it gets
+    // them without a second walk.
+    let rows = scroll.map_or_else(Vec::new, |scroll| {
+        let first = (scroll.document - scroll.visible - scroll.scroll).max(0);
+        host.rows(first, scroll.visible)
+    });
+    let actions = host.actions();
     serde_json::json!({
         "tabs": tabs,
+        "panes": panes,
         "focused": focused,
+        "terminal": terminal,
+        "rows": rows,
+        "actions": actions,
         "text": text,
         "history": history,
     })
@@ -872,6 +953,28 @@ fn install_primitives(
             1,
             Box::new(move |call| {
                 queue(&state, Call::Run(argument(call, 0)?));
+                Ok(JsValue::undefined())
+            }),
+        )?;
+    }
+    {
+        let state = Rc::clone(state);
+        context.register_fn(
+            "__winter_action",
+            1,
+            Box::new(move |call| {
+                queue(&state, Call::Action(argument(call, 0)?));
+                Ok(JsValue::undefined())
+            }),
+        )?;
+    }
+    {
+        let state = Rc::clone(state);
+        context.register_fn(
+            "__winter_focus",
+            1,
+            Box::new(move |call| {
+                queue(&state, Call::FocusPane(argument(call, 0)?));
                 Ok(JsValue::undefined())
             }),
         )?;
@@ -1000,6 +1103,8 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
   const selectTab = globalThis.__winter_select;
   const openTab = globalThis.__winter_open_tab;
   const closeTab = globalThis.__winter_close_tab;
+  const runAction = globalThis.__winter_action;
+  const focusPane = globalThis.__winter_focus;
 
   delete globalThis.__winter_send;
   delete globalThis.__winter_copy;
@@ -1010,6 +1115,8 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
   delete globalThis.__winter_select;
   delete globalThis.__winter_open_tab;
   delete globalThis.__winter_close_tab;
+  delete globalThis.__winter_action;
+  delete globalThis.__winter_focus;
 
   const handlers = new Map();
   const commands = new Map();
@@ -1121,6 +1228,47 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
       },
     },
 
+    actions: {
+      // The names are the settings file's (`splitHorizontal`, `find`, …). The
+      // shell applies the call after the handler returns, and logs a refusal.
+      run(name) {
+        if (typeof name !== "string" || name === "") {
+          fail("actions.run", "the name must be a non-empty string");
+        }
+        runAction(name);
+      },
+      // Whether this shell runs the action, read from the snapshot it was
+      // handed. A name the shell declined still runs nothing.
+      supports(name) {
+        if (typeof name !== "string") {
+          fail("actions.supports", "the name must be a string");
+        }
+        return !!(current && Array.isArray(current.actions) && current.actions.indexOf(name) >= 0);
+      },
+    },
+
+    terminal: {
+      // The cursor, the scroll facts and the input modes, as one object.
+      snapshot() {
+        return current ? current.terminal : null;
+      },
+      // The visible window's rows, by document row. A row outside the window
+      // is not in the answer: `history` is how the scrollback is read.
+      rows(from, count) {
+        if (!Number.isInteger(from)) {
+          fail("terminal.rows", "the first row must be an integer");
+        }
+        if (!Number.isInteger(count) || count < 0) {
+          fail("terminal.rows", "the count must be a non-negative integer");
+        }
+        const all = current && Array.isArray(current.rows) ? current.rows : [];
+        const end = from + count;
+        return all.filter(function (row) {
+          return row.index >= from && row.index < end;
+        });
+      },
+    },
+
     panes: {
       focused() {
         return current ? current.focused : null;
@@ -1174,6 +1322,30 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
           fail("tabs.close", "the index must be a non-negative integer");
         }
         closeTab(index);
+      },
+    },
+
+    workspace: {
+      // Every pane in every tab, with the focused one flagged.
+      panes() {
+        return current ? current.panes : [];
+      },
+      // The pane's id, as `panes()` and `paneFocused`/`paneSplit` spell it.
+      focus(id) {
+        if (typeof id !== "string" || id === "") {
+          fail("workspace.focus", "the id must be a non-empty string");
+        }
+        focusPane(id);
+      },
+      // `right` is side by side, `down` is stacked.
+      split(axis) {
+        if (axis === "right") {
+          runAction("splitHorizontal");
+        } else if (axis === "down") {
+          runAction("splitVertical");
+        } else {
+          fail("workspace.split", "the axis must be `right` or `down`");
+        }
       },
     },
 
@@ -1609,924 +1781,4 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
 "##;
 
 #[cfg(test)]
-mod tests {
-    use std::path::{Path, PathBuf};
-
-    use super::*;
-    use crate::discover::{Options, discover};
-    use crate::{PaneInfo, TabInfo};
-
-    /// The shell side of the contract, recorded rather than acted on.
-    #[derive(Default)]
-    struct Recorder {
-        tabs: Vec<TabInfo>,
-        focused: Option<PaneInfo>,
-        text: String,
-        history: String,
-        sent: Vec<String>,
-        copied: Vec<String>,
-        notified: Vec<(String, String)>,
-        opened: Vec<String>,
-        selected: Vec<usize>,
-        opened_tabs: usize,
-        closed: Vec<usize>,
-    }
-
-    impl Host for Recorder {
-        fn tabs(&self) -> Vec<TabInfo> {
-            self.tabs.clone()
-        }
-        fn focused(&self) -> Option<PaneInfo> {
-            self.focused.clone()
-        }
-        fn visible_text(&self) -> String {
-            self.text.clone()
-        }
-        fn history(&mut self, lines: usize) -> String {
-            let rows: Vec<&str> = if self.history.is_empty() {
-                Vec::new()
-            } else {
-                self.history.split('\n').collect()
-            };
-            rows[rows.len().saturating_sub(lines)..].join("\n")
-        }
-        fn send_text(&mut self, text: &str) {
-            self.sent.push(text.to_string());
-        }
-        fn copy(&mut self, text: &str) {
-            self.copied.push(text.to_string());
-        }
-        fn notify(&mut self, title: &str, body: &str) {
-            self.notified.push((title.to_string(), body.to_string()));
-        }
-        fn open_url(&mut self, url: &str) -> bool {
-            self.opened.push(url.to_string());
-            true
-        }
-        fn select_tab(&mut self, index: usize) {
-            self.selected.push(index);
-        }
-        fn open_tab(&mut self) -> bool {
-            self.opened_tabs += 1;
-            true
-        }
-        fn close_tab(&mut self, index: usize) -> bool {
-            self.closed.push(index);
-            true
-        }
-    }
-
-    fn write(dir: &Path, name: &str, text: &str) {
-        let path = dir.join(name);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("parent");
-        }
-        std::fs::write(path, text).expect("write");
-    }
-
-    /// An extension directory under a fresh temp root, with the given entry and
-    /// extra files.
-    fn extension(entry: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("fixture");
-        std::fs::create_dir_all(&dir).expect("dir");
-        write(
-            &dir,
-            "extension.toml",
-            "id = \"test.fixture\"\nname = \"Fixture\"\nversion = \"1.0.0\"\napi = 1\nentry = \"main.js\"\n",
-        );
-        write(&dir, "main.js", entry);
-        for (name, text) in files {
-            write(&dir, name, text);
-        }
-        (temp, dir)
-    }
-
-    fn load(dir: &Path) -> (Engine, Vec<String>) {
-        let report = discover(&Options {
-            roots: vec![dir.to_path_buf()],
-            disabled: Vec::new(),
-        });
-        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-        let mut engine = Engine::default();
-        for loaded in &report.loaded {
-            engine.load(loaded).expect("load");
-        }
-        engine.freeze();
-        let logs = engine.take_logs();
-        (engine, logs)
-    }
-
-    #[test]
-    fn a_broken_extension_is_reported_and_the_rest_load() {
-        let temp = tempfile::tempdir().expect("temp");
-        let broken = temp.path().join("a.broken");
-        std::fs::create_dir_all(&broken).expect("dir");
-        write(
-            &broken,
-            "extension.toml",
-            "id = \"a.broken\"\nname = \"Broken\"\nversion = \"1.0.0\"\napi = 1\nentry = \"main.js\"\n",
-        );
-        write(&broken, "main.js", "this is not javascript");
-
-        let good = temp.path().join("b.good");
-        std::fs::create_dir_all(&good).expect("dir");
-        write(
-            &good,
-            "extension.toml",
-            "id = \"b.good\"\nname = \"Good\"\nversion = \"1.0.0\"\napi = 1\nentry = \"main.js\"\n",
-        );
-        write(
-            &good,
-            "main.js",
-            "winter.commands.add(\"greet\", \"Greet\", () => {});\n",
-        );
-
-        let report = discover(&Options {
-            roots: vec![temp.path().to_path_buf()],
-            disabled: Vec::new(),
-        });
-        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-
-        let (engine, failures) = Engine::load_all(&report);
-
-        assert_eq!(failures.len(), 1);
-        assert_eq!(failures[0].id, "a.broken");
-        assert_eq!(engine.commands().len(), 1);
-    }
-
-    #[test]
-    fn a_registered_command_runs_and_reaches_the_shell() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.commands.add("greet", "Greet", () => winter.app.notify("Winter", "hi"));
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        let commands = engine.commands();
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].key, "test.fixture:greet");
-        assert_eq!(commands[0].label, "Greet");
-
-        let mut host = Recorder::default();
-        assert!(engine.run(&mut host, "test.fixture:greet"));
-        assert_eq!(host.notified, [("Winter".to_string(), "hi".to_string())]);
-    }
-
-    #[test]
-    fn a_handler_reads_one_snapshot_of_the_shell() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.events.on("commandFinished", (event) => {
-              winter.panes.send(winter.panes.text() + event.row + ":" + event.error + "\n");
-            });
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        let mut host = Recorder {
-            text: "prompt$ ".to_string(),
-            ..Recorder::default()
-        };
-        engine.emit(&mut host, &Event::CommandFinished { row: 7, error: true });
-        assert_eq!(host.sent, ["prompt$ 7:true\n"]);
-    }
-
-    #[test]
-    fn a_sibling_module_is_imported_from_the_extension_root() {
-        let (_temp, dir) = extension(
-            r#"
-            import { shout } from "./lib/util.js";
-            winter.commands.add("shout", "Shout", () => winter.app.log(shout("ok")));
-            "#,
-            &[(
-                "lib/util.js",
-                "export function shout(text) { return text.toUpperCase(); }\n",
-            )],
-        );
-        let (mut engine, _logs) = load(&dir);
-        let mut host = Recorder::default();
-        assert!(engine.run(&mut host, "test.fixture:shout"));
-        assert_eq!(engine.take_logs(), ["test.fixture: OK"]);
-    }
-
-    #[test]
-    fn an_import_of_a_file_the_extension_does_not_ship_is_refused() {
-        let (_temp, dir) = extension(
-            r#"
-            import { value } from "./util.js";
-            winter.app.log(String(value));
-            "#,
-            &[("lib/util.js", "export const value = 1;\n")],
-        );
-        // The entry is at the root, so `./util.js` means the root's file, and
-        // the only `util.js` is in `lib/`. The error says what it did ship.
-        let report = discover(&Options {
-            roots: vec![dir.to_path_buf()],
-            disabled: Vec::new(),
-        });
-        let mut engine = Engine::default();
-        let error = engine.load(&report.loaded[0]).expect_err("the root has no util.js");
-        assert!(error.message.contains("does not ship"), "{}", error.message);
-    }
-
-    #[test]
-    fn a_nested_import_of_a_sibling_resolves() {
-        let (_temp, dir) = extension(
-            r#"
-            import { value } from "./lib/entry.js";
-            winter.app.log(String(value));
-            "#,
-            &[
-                (
-                    "lib/entry.js",
-                    "import { value } from \"./util.js\";\nexport { value };\n",
-                ),
-                ("lib/util.js", "export const value = 1;\n"),
-            ],
-        );
-        // `./util.js` from `lib/entry.js` is `lib/util.js`, not the root's.
-        let (_engine, logs) = load(&dir);
-        assert_eq!(logs, ["test.fixture: 1"]);
-    }
-
-    #[test]
-    fn two_importers_of_a_sibling_share_one_record() {
-        let (_temp, dir) = extension(
-            r#"
-            import { a } from "./lib/a.js";
-            import { b } from "./lib/b.js";
-            winter.app.log(String(a + b));
-            "#,
-            &[
-                (
-                    "lib/util.js",
-                    "winter.app.log(\"evaluated\");\nexport const value = 1;\n",
-                ),
-                (
-                    "lib/a.js",
-                    "import { value } from \"./util.js\";\nexport const a = value;\n",
-                ),
-                (
-                    "lib/b.js",
-                    "import { value } from \"./util.js\";\nexport const b = value;\n",
-                ),
-            ],
-        );
-        // Both importers resolve `./util.js` to the same key, so the module is
-        // evaluated once and its side effect is seen once.
-        let (_engine, logs) = load(&dir);
-        let evaluated = logs.iter().filter(|line| line.ends_with("evaluated")).count();
-        assert_eq!(evaluated, 1, "{logs:?}");
-        assert!(logs.iter().any(|line| line == "test.fixture: 2"), "{logs:?}");
-    }
-
-    #[test]
-    fn a_specifier_that_climbs_out_of_the_root_is_refused() {
-        let (_temp, dir) = extension(
-            r#"
-            import { value } from "./lib/a.js";
-            winter.app.log(String(value));
-            "#,
-            &[(
-                "lib/a.js",
-                "import { value } from \"../../outside.js\";\nexport { value };\n",
-            )],
-        );
-        let report = discover(&Options {
-            roots: vec![dir.to_path_buf()],
-            disabled: Vec::new(),
-        });
-        let mut engine = Engine::default();
-        let error = engine
-            .load(&report.loaded[0])
-            .expect_err("two levels up from lib/ leaves the root");
-        assert!(error.message.contains("climbs out"), "{}", error.message);
-    }
-
-    #[test]
-    fn a_bare_specifier_is_refused_with_the_rule() {
-        let (_temp, dir) = extension(
-            r#"
-            import { value } from "winter";
-            winter.app.log(String(value));
-            "#,
-            &[],
-        );
-        let report = discover(&Options {
-            roots: vec![dir.to_path_buf()],
-            disabled: Vec::new(),
-        });
-        let mut engine = Engine::default();
-        let error = engine.load(&report.loaded[0]).expect_err("bare");
-        assert!(error.message.contains("bare specifier"), "{}", error.message);
-    }
-
-    #[test]
-    fn an_import_of_the_entry_is_refused() {
-        let (_temp, dir) = extension(
-            r#"
-            import { value } from "./lib/a.js";
-            winter.app.log(String(value));
-            "#,
-            &[("lib/a.js", "import { value } from \"../main.js\";\nexport { value };\n")],
-        );
-        let report = discover(&Options {
-            roots: vec![dir.to_path_buf()],
-            disabled: Vec::new(),
-        });
-        let mut engine = Engine::default();
-        let error = engine.load(&report.loaded[0]).expect_err("the entry is not a source");
-        assert!(error.message.contains("entry cannot be imported"), "{}", error.message);
-    }
-
-    #[test]
-    fn a_top_level_await_that_settles_loads() {
-        let (_temp, dir) = extension(
-            r#"
-            const ready = await Promise.resolve(41);
-            winter.commands.add("answer", "Answer", () => winter.app.log(String(ready + 1)));
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        assert_eq!(engine.commands().len(), 1);
-        let mut host = Recorder::default();
-        engine.run(&mut host, "test.fixture:answer");
-        assert_eq!(engine.take_logs(), ["test.fixture: 42"]);
-    }
-
-    #[test]
-    fn a_throwing_handler_is_logged_and_the_next_extension_still_runs() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        for (dir, id, body) in [
-            ("a.throws", "a.throws", r#"throw new Error("boom");"#),
-            (
-                "b.logs",
-                "b.logs",
-                r#"winter.events.on("settingsReloaded", () => winter.app.log("alive"));"#,
-            ),
-        ] {
-            let path = temp.path().join(dir);
-            std::fs::create_dir_all(&path).expect("dir");
-            write(
-                &path,
-                "extension.toml",
-                &format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = 1\nentry = \"main.js\"\n"),
-            );
-            write(&path, "main.js", body);
-        }
-        let report = discover(&Options {
-            roots: vec![temp.path().to_path_buf()],
-            disabled: Vec::new(),
-        });
-        assert_eq!(report.loaded.len(), 2);
-        let mut engine = Engine::default();
-        let error = engine.load(&report.loaded[0]).expect_err("the entry throws");
-        assert!(!error.message.is_empty());
-        engine.load(&report.loaded[1]).expect("the second extension loads");
-        engine.freeze();
-
-        let mut host = Recorder::default();
-        engine.emit(&mut host, &Event::SettingsReloaded);
-        let logs = engine.take_logs();
-        assert!(logs.iter().any(|line| line == "b.logs: alive"), "{logs:?}");
-    }
-
-    #[test]
-    fn a_throw_inside_a_handler_is_caught_for_that_handler_only() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.events.on("paneFocused", () => { throw new Error("nope"); });
-            winter.events.on("paneFocused", () => winter.app.log("second"));
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        let mut host = Recorder::default();
-        engine.emit(&mut host, &Event::PaneFocused);
-        let logs = engine.take_logs();
-        assert!(logs.iter().any(|line| line.contains("nope")), "{logs:?}");
-        assert!(logs.iter().any(|line| line.ends_with(": second")), "{logs:?}");
-    }
-
-    #[test]
-    fn registration_closes_after_freeze() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.events.on("settingsReloaded", () => winter.commands.add("late", "Late", () => {}));
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        assert!(engine.commands().is_empty());
-        let mut host = Recorder::default();
-        engine.emit(&mut host, &Event::SettingsReloaded);
-        let logs = engine.take_logs();
-        assert!(
-            logs.iter().any(|line| line.contains("registration is closed")),
-            "{logs:?}"
-        );
-        assert!(engine.commands().is_empty());
-    }
-
-    #[test]
-    fn a_duplicate_command_id_fails_the_extension() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.commands.add("same", "One", () => {});
-            winter.commands.add("same", "Two", () => {});
-            "#,
-            &[],
-        );
-        let report = discover(&Options {
-            roots: vec![dir.to_path_buf()],
-            disabled: Vec::new(),
-        });
-        let mut engine = Engine::default();
-        let error = engine.load(&report.loaded[0]).expect_err("duplicate id");
-        assert!(error.message.contains("already registered"), "{}", error.message);
-    }
-
-    #[test]
-    fn console_output_carries_the_extension_id() {
-        let (_temp, dir) = extension(r#"console.log("hello");"#, &[]);
-        let (_engine, logs) = load(&dir);
-        assert!(logs.iter().any(|line| line == "test.fixture: hello"), "{logs:?}");
-    }
-
-    #[test]
-    fn the_clipboard_the_tab_strip_and_the_url_opener_are_writes() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.commands.add("all", "All", () => {
-              winter.app.clipboard.write("copied");
-              winter.tabs.select(2);
-              winter.tabs.open();
-              winter.tabs.close(1);
-              winter.app.openUrl("https://example.com");
-            });
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        let mut host = Recorder::default();
-        assert!(engine.run(&mut host, "test.fixture:all"));
-        assert_eq!(host.copied, ["copied"]);
-        assert_eq!(host.selected, [2]);
-        assert_eq!(host.opened_tabs, 1);
-        assert_eq!(host.closed, [1]);
-        assert_eq!(host.opened, ["https://example.com"]);
-    }
-
-    #[test]
-    fn the_event_names_and_payloads_are_the_api() {
-        assert_eq!(Event::Bell.name(), "bell");
-        assert_eq!(Event::Bell.payload(), "{}");
-
-        let note = Event::Notification {
-            title: "Build".to_string(),
-            body: "done".to_string(),
-        };
-        assert_eq!(note.name(), "notification");
-        assert!(note.payload().contains("\"title\":\"Build\""), "{}", note.payload());
-        assert!(note.payload().contains("\"body\":\"done\""), "{}", note.payload());
-
-        let exited = Event::PaneExited {
-            tab: 2,
-            pane: "7".to_string(),
-        };
-        assert_eq!(exited.name(), "paneExited");
-        assert!(
-            exited.payload().contains("\"tab\":2") && exited.payload().contains("\"pane\":\"7\""),
-            "{}",
-            exited.payload()
-        );
-
-        let split = Event::PaneSplit {
-            tab: 0,
-            pane: "8".to_string(),
-        };
-        assert_eq!(split.name(), "paneSplit");
-        assert!(
-            split.payload().contains("\"tab\":0") && split.payload().contains("\"pane\":\"8\""),
-            "{}",
-            split.payload()
-        );
-    }
-
-    #[test]
-    fn a_handler_is_called_for_the_bell_and_pane_events() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.events.on("bell", () => winter.app.log("bell"));
-            winter.events.on("paneSplit", (event) => winter.app.log("split " + event.pane));
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        let mut host = Recorder::default();
-        engine.emit(&mut host, &Event::Bell);
-        engine.emit(
-            &mut host,
-            &Event::PaneSplit {
-                tab: 0,
-                pane: "8".to_string(),
-            },
-        );
-        assert_eq!(engine.take_logs(), ["test.fixture: bell", "test.fixture: split 8"]);
-    }
-
-    #[test]
-    fn one_extension_runs_another_extension_s_command() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        for (id, body) in [
-            (
-                "a.caller",
-                r#"winter.commands.add("call", "Call", () => winter.commands.run("b.callee:work"));"#,
-            ),
-            (
-                "b.callee",
-                r#"winter.commands.add("work", "Work", () => winter.app.log("ran"));"#,
-            ),
-        ] {
-            let path = temp.path().join(id);
-            std::fs::create_dir_all(&path).expect("dir");
-            write(
-                &path,
-                "extension.toml",
-                &format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = 1\nentry = \"main.js\"\n"),
-            );
-            write(&path, "main.js", body);
-        }
-        let report = discover(&Options {
-            roots: vec![temp.path().to_path_buf()],
-            disabled: Vec::new(),
-        });
-        let mut engine = Engine::default();
-        for loaded in &report.loaded {
-            engine.load(loaded).expect("load");
-        }
-        engine.freeze();
-        let _ = engine.take_logs();
-
-        let mut host = Recorder::default();
-        assert!(engine.run(&mut host, "a.caller:call"));
-        assert_eq!(engine.take_logs(), ["b.callee: ran"]);
-    }
-
-    #[test]
-    fn an_undeclared_asset_is_refused_by_name() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.events.on("settingsReloaded", () => winter.app.log(winter.assets.get("nope")));
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        let mut host = Recorder::default();
-        engine.emit(&mut host, &Event::SettingsReloaded);
-        let logs = engine.take_logs();
-        assert!(logs.iter().any(|line| line.contains("is not declared")), "{logs:?}");
-    }
-
-    #[test]
-    fn the_identity_and_api_are_visible_to_the_extension() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.app.log(winter.extension.id + "@" + winter.extension.version + " api " + winter.api);
-            "#,
-            &[],
-        );
-        let (_engine, logs) = load(&dir);
-        assert!(
-            logs.iter().any(|line| line.ends_with("test.fixture@1.0.0 api 1")),
-            "{logs:?}"
-        );
-    }
-
-    /// The wasm fixture's source, compiled by the tests that need its bytes.
-    const WASM_FIXTURE: &str = include_str!("../fixtures/failed-command-wasm/extension.wat");
-
-    /// An extension whose only half is the module in `wasm`.
-    fn wasm_extension(wasm: &[u8]) -> (tempfile::TempDir, PathBuf) {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("wasm");
-        std::fs::create_dir_all(&dir).expect("dir");
-        write(
-            &dir,
-            "extension.toml",
-            "id = \"test.wasm\"\nname = \"Wasm\"\nversion = \"1.0.0\"\napi = 1\nmodule = \"extension.wasm\"\n",
-        );
-        std::fs::write(dir.join("extension.wasm"), wasm).expect("wasm");
-        (temp, dir)
-    }
-
-    fn load_wasm(wasm: &[u8]) -> Result<(Engine, Vec<String>), Error> {
-        let (_temp, dir) = wasm_extension(wasm);
-        let report = discover(&Options {
-            roots: vec![dir.clone()],
-            disabled: Vec::new(),
-        });
-        assert_eq!(report.loaded.len(), 1, "{:?}", report.skipped);
-        let mut engine = Engine::default();
-        engine.load(&report.loaded[0])?;
-        engine.freeze();
-        let logs = engine.take_logs();
-        Ok((engine, logs))
-    }
-
-    #[test]
-    fn a_wasm_only_extension_logs_and_registers_its_command() {
-        let wasm = wat::parse_str(WASM_FIXTURE).expect("the fixture assembles");
-        let (mut engine, logs) = load_wasm(&wasm).expect("the module loads");
-        assert!(logs.iter().any(|line| line == "test.wasm: hello from wasm"), "{logs:?}");
-        // The module wrote UTF-8; the host decoded it.
-        assert!(logs.iter().any(|line| line == "test.wasm: café ✓"), "{logs:?}");
-        // Nothing has been dispatched yet, so the snapshot the module read is
-        // `null`, which is how it tells `winter_init` apart from a callback.
-        assert!(logs.iter().any(|line| line == "test.wasm: null"), "{logs:?}");
-
-        let commands = engine.commands();
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].key, "test.wasm:hello-wasm");
-        assert_eq!(commands[0].label, "Hello from wasm");
-
-        let mut host = Recorder {
-            focused: Some(PaneInfo {
-                id: "7".to_string(),
-                title: "shell".to_string(),
-                program: "zsh".to_string(),
-                columns: 80,
-                rows: 24,
-            }),
-            ..Recorder::default()
-        };
-        assert!(engine.run(&mut host, "test.wasm:hello-wasm"));
-        let logs = engine.take_logs();
-        assert!(
-            logs.iter().any(|line| line == "test.wasm: A wasm command ran"),
-            "{logs:?}"
-        );
-        // The typed accessor answered with the pane the host put in the snapshot.
-        assert!(logs.iter().any(|line| line == "test.wasm: 7"), "{logs:?}");
-    }
-
-    #[test]
-    fn the_event_payload_and_the_snapshot_cross_the_boundary() {
-        let wasm = wat::parse_str(WASM_FIXTURE).expect("the fixture assembles");
-        let (mut engine, _logs) = load_wasm(&wasm).expect("the module loads");
-
-        let mut host = Recorder {
-            focused: Some(PaneInfo {
-                id: "7".to_string(),
-                title: "shell".to_string(),
-                program: "zsh".to_string(),
-                columns: 80,
-                rows: 24,
-            }),
-            ..Recorder::default()
-        };
-        engine.emit(&mut host, &Event::CommandFinished { row: 1, error: true });
-        // The module logged the bytes the host wrote into its memory. The key
-        // order is serde_json's, so match the fields rather than the text.
-        let logs = engine.take_logs();
-        assert!(
-            logs.iter().any(|line| line.starts_with("test.wasm: {")
-                && line.contains("\"row\":1")
-                && line.contains("\"error\":true")),
-            "{logs:?}"
-        );
-        // And it read the same picture a script handler is handed: the head of
-        // the snapshot, with the pane the host put in it.
-        assert!(
-            logs.iter()
-                .any(|line| line.starts_with("test.wasm: {\"focused\":{") && line.contains("\"columns\":80")),
-            "{logs:?}"
-        );
-        assert_eq!(
-            host.notified,
-            [("Wasm fixture".to_string(), "a command failed".to_string())]
-        );
-    }
-
-    #[test]
-    fn a_compiled_module_reads_its_asset_bytes() {
-        let wasm = wat::parse_str(WASM_FIXTURE).expect("the fixture assembles");
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("with-asset");
-        std::fs::create_dir_all(&dir).expect("dir");
-        write(
-            &dir,
-            "extension.toml",
-            "id = \"test.asset\"\nname = \"Asset\"\nversion = \"1.0.0\"\napi = 1\nmodule = \"extension.wasm\"\n\n[assets]\ngreeting = \"greeting.txt\"\n",
-        );
-        std::fs::write(dir.join("extension.wasm"), &wasm).expect("wasm");
-        std::fs::write(dir.join("greeting.txt"), "hello from an asset\n").expect("asset");
-
-        let report = discover(&Options {
-            roots: vec![dir],
-            disabled: Vec::new(),
-        });
-        assert_eq!(report.loaded.len(), 1, "{:?}", report.skipped);
-        let mut engine = Engine::default();
-        engine.load(&report.loaded[0]).expect("the module loads");
-        engine.freeze();
-        let logs = engine.take_logs();
-        assert!(
-            logs.iter().any(|line| line == "test.asset: hello from an asset"),
-            "{logs:?}"
-        );
-    }
-
-    #[test]
-    fn a_module_that_imports_what_the_host_does_not_grant_is_refused() {
-        let wasm = wat::parse_str(
-            r#"(module
-                 (import "winter" "now" (func $now (result f64)))
-                 (memory (export "memory") 1)
-                 (func (export "winter_abi") (result i32) (i32.const 1)))"#,
-        )
-        .expect("assembles");
-        let error = load_wasm(&wasm).err().expect("an ungranted import must be refused");
-        assert!(error.message.contains("winter.now"), "{}", error.message);
-    }
-
-    #[test]
-    fn a_module_with_another_abi_is_refused() {
-        let wasm = wat::parse_str(
-            r#"(module
-                 (memory (export "memory") 1)
-                 (func (export "winter_abi") (result i32) (i32.const 2)))"#,
-        )
-        .expect("assembles");
-        let error = load_wasm(&wasm).err().expect("another ABI must be refused");
-        assert!(error.message.contains("ABI 2"), "{}", error.message);
-    }
-
-    /// Writes `extension.wasm` beside the fixture's source after an edit to the
-    /// WAT. Ignored: it writes into the tree, so it is a deliberate step.
-    #[test]
-    #[ignore = "writes the fixture's compiled module"]
-    fn regenerate_the_wasm_fixture() {
-        let bytes = wat::parse_str(WASM_FIXTURE).expect("the fixture assembles");
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/failed-command-wasm/extension.wasm");
-        std::fs::write(&path, bytes).expect("write");
-    }
-
-    #[test]
-    fn the_shipped_fixtures_load() {
-        // The compiled fixture lives with the crate; the published script one
-        // lives in the repository's `extensions/` directory.
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-        let published = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
-        let report = discover(&Options {
-            roots: vec![fixtures, published],
-            disabled: Vec::new(),
-        });
-        assert_eq!(report.loaded.len(), 2, "{:?}", report.skipped);
-        let mut engine = Engine::default();
-        for loaded in &report.loaded {
-            engine.load(loaded).expect("a fixture loads");
-        }
-        engine.freeze();
-        let mut keys: Vec<String> = engine.commands().into_iter().map(|command| command.key).collect();
-        keys.sort();
-        assert_eq!(
-            keys,
-            [
-                "winter.failed-command:where-am-i".to_string(),
-                "winter.wasm-fixture:hello-wasm".to_string()
-            ]
-        );
-        // The script fixture logs its asset's bytes at load, so the shipped
-        // example proves that path too.
-        let logs = engine.take_logs();
-        assert!(
-            logs.iter()
-                .any(|line| line == "winter.failed-command: asset: hello from a script asset"),
-            "{logs:?}"
-        );
-    }
-
-    #[test]
-    fn a_handler_reads_the_scrollback_it_asks_for() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.events.on("settingsReloaded", () => {
-              winter.app.log("history: " + winter.panes.history(2).split("\n").join("|"));
-            });
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        let mut host = Recorder {
-            history: "one\ntwo\nthree\nfour".to_string(),
-            ..Recorder::default()
-        };
-        engine.emit(&mut host, &Event::SettingsReloaded);
-        let logs = engine.take_logs();
-        assert!(
-            logs.iter().any(|line| line == "test.fixture: history: three|four"),
-            "{logs:?}"
-        );
-    }
-
-    #[test]
-    fn a_handler_that_asks_for_more_history_than_the_snapshot_holds_gets_what_it_has() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.events.on("settingsReloaded", () => {
-              winter.app.log("history: [" + winter.panes.history(500) + "]");
-            });
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        let mut host = Recorder {
-            history: "only".to_string(),
-            ..Recorder::default()
-        };
-        engine.emit(&mut host, &Event::SettingsReloaded);
-        let logs = engine.take_logs();
-        assert!(
-            logs.iter().any(|line| line == "test.fixture: history: [only]"),
-            "{logs:?}"
-        );
-    }
-
-    #[test]
-    fn a_handler_can_ask_for_more_history_than_the_snapshot_holds() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.events.on("settingsReloaded", () => {
-              winter.panes.history(500, (text) => {
-                const rows = text === "" ? [] : text.split("\n");
-                winter.app.log("rows: " + rows.length);
-                winter.app.notify("History", "continued");
-              });
-            });
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-
-        // More rows than the snapshot gathers, so the answer is a continuation
-        // the host serves after the handler returns.
-        let long: Vec<String> = (0..300).map(|row| format!("row {row}")).collect();
-        let mut host = Recorder {
-            history: long.join("\n"),
-            ..Recorder::default()
-        };
-        engine.emit(&mut host, &Event::SettingsReloaded);
-
-        let logs = engine.take_logs();
-        assert!(logs.iter().any(|line| line == "test.fixture: rows: 300"), "{logs:?}");
-        // And what the continuation queued reached the shell like any other call.
-        assert_eq!(host.notified, [("History".to_string(), "continued".to_string())]);
-    }
-
-    #[test]
-    fn a_history_continuation_may_ask_again() {
-        let (_temp, dir) = extension(
-            r#"
-            winter.events.on("settingsReloaded", () => {
-              winter.panes.history(500, () => {
-                winter.panes.history(600, (text) => {
-                  winter.app.log("second: " + text.split("\n").length);
-                });
-              });
-            });
-            "#,
-            &[],
-        );
-        let (mut engine, _logs) = load(&dir);
-        let long: Vec<String> = (0..300).map(|row| format!("row {row}")).collect();
-        let mut host = Recorder {
-            history: long.join("\n"),
-            ..Recorder::default()
-        };
-        engine.emit(&mut host, &Event::SettingsReloaded);
-        let logs = engine.take_logs();
-        assert!(logs.iter().any(|line| line == "test.fixture: second: 300"), "{logs:?}");
-    }
-
-    #[test]
-    fn the_dispatcher_is_not_writable_and_not_enumerable() {
-        let (_temp, dir) = extension(
-            r#"
-            const descriptor = Object.getOwnPropertyDescriptor(winter, "__dispatch");
-            winter.app.log("hidden:" + descriptor.enumerable + ":" + descriptor.writable);
-            "#,
-            &[],
-        );
-        let (mut engine, logs) = load(&dir);
-        assert!(
-            logs.iter().any(|line| line.ends_with(": hidden:false:false")),
-            "{logs:?}"
-        );
-        let mut host = Recorder::default();
-        engine.emit(&mut host, &Event::PaneFocused);
-    }
-}
+mod tests;

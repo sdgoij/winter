@@ -13,6 +13,7 @@ renderer.workspace = true
 server.workspace = true
 settings.workspace = true
 term.workspace = true
+types.workspace = true
 utils.workspace = true
 extensions = { workspace = true, features = ["host"] }
 registry.workspace = true

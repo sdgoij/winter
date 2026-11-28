@@ -1313,7 +1313,7 @@ impl Shell {
     }
 
     /// Runs a window action, reporting whether it consumed the key.
-    fn perform(&mut self, action: settings::Action) -> bool {
+    pub(crate) fn perform(&mut self, action: settings::Action) -> bool {
         match action {
             settings::Action::NewTab => self.open_tab(),
             settings::Action::CloseTab => self.close_pane(),
@@ -1639,7 +1639,7 @@ impl Shell {
     }
 
     /// Focuses a pane of the active tab.
-    fn focus_at(&mut self, pane_id: PaneId) {
+    pub(crate) fn focus_at(&mut self, pane_id: PaneId) {
         let changed = {
             let Some(tab) = self.tabs.active_mut() else {
                 return;

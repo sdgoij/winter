@@ -20,6 +20,10 @@ serde_json = { workspace = true, optional = true }
 # feature the crate is a loader and nothing links a JavaScript engine — or a
 # JSON parser, since the manifest it reads is TOML.
 host = ["dep:slag", "dep:serde_json"]
+# The test seam a headless harness drives: `Engine::eval` runs a snippet in an
+# extension's realm against the shell's snapshot. A shell never enables it; only
+# the contract harness does (ADR 090).
+harness = ["host"]
 
 [dev-dependencies]
 tempfile.workspace = true

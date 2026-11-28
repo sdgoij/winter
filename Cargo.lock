@@ -1260,6 +1260,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness"
+version = "0.1.0"
+dependencies = [
+ "extensions",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "types",
+ "winter",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3463,6 +3475,7 @@ dependencies = [
  "settings",
  "tempfile",
  "term",
+ "types",
  "utils",
  "winter",
 ]

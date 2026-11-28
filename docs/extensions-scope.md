@@ -5,9 +5,11 @@ feature, a `Host` plus extensions screen in each native shell — macOS, WinUI
 and GTK — and the registry schema, search index, fetcher, cache and installer
 (`crates/registry`) are implemented, behind `WINTER_EXT=1`. The published
 registry, the Search/Installed screens and the live engine reload are in every
-shell (ADR 088). This records the exploration of the Goat and Noctis systems and
-the surface this repository offers; ADR 086 is the host decision and ADR 088 the
-registry and install one.
+shell (ADR 088), and the first capability modules are in `winter.actions`,
+`winter.terminal` and `winter.workspace` (ADR 090). This records the
+exploration of the Goat and Noctis systems and the surface this repository
+offers; ADR 086 is the host decision, ADR 088 the registry and install one, and
+ADR 090 the capability model.
 Related: ADRs 038 and 080 (the shell split), ADR 082 (the embedding surface), ADR
 083 (the frame server) and ADR 084 (the Node addon) for the host boundary;
 `docs/plan.md`'s parked chaos layer for the "bugs", which are a separate surface
@@ -63,7 +65,7 @@ import { summarize } from "./util.js";   // a sibling file, resolved from this f
 winter.events.on("commandFinished", (event) => { ... });
 winter.commands.add("git.status", "Git status", () => { ... });
 
-winter.panes.focused()        // { id, title, program, columns, rows }
+winter.panes.focused()        // { id, tab, focused, title, program, columns, rows }
 winter.panes.text()           // the focused pane's visible screen
 winter.panes.history(200)     // rows above it, as far back as the host gathered
 winter.panes.history(5000, (text) => { ... });   // the whole scrollback, continued
@@ -72,6 +74,14 @@ winter.tabs.list()            // [{ index, title, active, panes }]
 winter.tabs.select(2)
 winter.tabs.open()
 winter.tabs.close(2)
+
+winter.actions.run("splitHorizontal")   // the settings file's own verbs
+winter.actions.supports("find")         // what this shell will run
+winter.terminal.snapshot()              // { cursor, scroll, modes }
+winter.terminal.rows(10, 5)             // visible rows, with their attribute runs
+winter.workspace.panes()                // every pane in every tab
+winter.workspace.focus("3")             // focus a pane by id, across tabs
+winter.workspace.split("down")          // `right` side by side, `down` stacked
 
 winter.app.notify("Winter", "done");   // a desktop notification
 winter.app.clipboard.write(text);
@@ -87,6 +97,9 @@ winter.assets.bytes("icon")            // its bytes, as a fresh Uint8Array
 | `winter.commands` | `add(id, label, handler)` → a command palette row; `run(id)` |
 | `winter.panes` | the focused pane's identity, text, scrollback and pty writes |
 | `winter.tabs` | the tab list, selection, and opening or closing a tab |
+| `winter.actions` | `run(name)`, `supports(name)` — the window's own command vocabulary |
+| `winter.terminal` | the cursor, scroll facts, input modes and the visible rows |
+| `winter.workspace` | every pane, focus by id, and splitting the focused one |
 | `winter.app` | notifications, clipboard, URLs and logging |
 | `winter.assets` | a manifest-declared asset's opaque name |
 | `winter.extension` | this extension's `{ id, name, version }`; `winter.api` |
@@ -139,9 +152,12 @@ The core `winter` crate never depends on `extensions`; the embedding surface (AD
 a JavaScript engine. `crates/app` is what enables `host` and hands the loaded set
 to the chosen shell.
 
-The shell implements a small Rust `Host` trait, which is the *internal* half of
+The shell implements a Rust `Host` trait, which is the *internal* half of
 the contract (never exposed to extensions). The trait sits at the crate root,
-outside the feature, so a shell can implement it without enabling the engine:
+outside the feature, so a shell can implement it without enabling the engine.
+The first eight methods are the original surface; the rest are ADR 090's
+capability modules, and each has an empty or `false` default so a shell adopts
+them one at a time:
 
 ```rust
 pub trait Host {
@@ -153,6 +169,15 @@ pub trait Host {
     fn copy(&mut self, text: &str);
     fn notify(&mut self, title: &str, body: &str);
     fn open_url(&mut self, url: &str) -> bool;
+
+    fn panes(&self) -> Vec<PaneInfo>;                       // defaults to `focused()`
+    fn cursor(&mut self) -> Option<CursorInfo>;
+    fn scroll(&mut self) -> Option<ScrollInfo>;
+    fn modes(&mut self) -> Option<ModesInfo>;
+    fn rows(&mut self, from: i32, count: i32) -> Vec<RowInfo>;
+    fn actions(&self) -> Vec<String>;
+    fn run_action(&mut self, action: &str) -> bool;
+    fn focus_pane(&mut self, id: &str) -> bool;
 }
 ```
 
@@ -193,8 +218,9 @@ directory (CLI or `$WINTER_EXTENSIONS`), the user's config directory, and
 `extensions/` beside the executable or in the working directory. Enablement is
 the settings file's `[extensions]` table: `enabled` turns the engine on at all,
 and `disabled` lists the identifiers to skip. The table is read when the window
-opens; until ADR 088's live reload lands, a change applies on the next start,
-and the extensions window writes it. The loader validates ids and paths, caps the manifest,
+opens and again whenever a running shell sees the file change; a change rebuilds
+the engine without a restart (ADR 088), and the extensions window writes it. The
+loader validates ids and paths, caps the manifest,
 each JavaScript file and their total, the wasm module and the assets, and
 refuses a path that escapes the extension's directory; a broken extension is
 reported and skipped, never fatal.
@@ -297,10 +323,12 @@ refuses invalid UTF-8, so a module cannot make it read out of bounds, and a
 module that answers a non-zero status is reported like a throwing handler.
 
 **A compiled module reads the same picture a script handler is handed.**
-`snapshot` writes the JSON of `{ tabs, focused, text, history }` — the exact payload
-`winter.panes`, `winter.tabs.list` and the event handlers see — and answers the
-length it needs rather than the length it wrote, so a module asks with an empty
-buffer, calls `winter_alloc(len)`, and asks again: the `snprintf` convention, and
+`snapshot` writes the JSON of
+`{ tabs, panes, focused, terminal, rows, actions, text, history }` — the exact
+payload `winter.panes`, `winter.workspace`, `winter.terminal`, `winter.tabs.list`
+and the event handlers see — and answers the length it needs rather than the
+length it wrote, so a module asks with an empty buffer, calls `winter_alloc(len)`,
+and asks again: the `snprintf` convention, and
 no second record layout in the ABI. Before the first dispatch the snapshot is
 `null`, which is how a module tells `winter_init` (no shell to read yet) from a
 callback. The typed imports beside it are the same picture field by field, for a
@@ -385,7 +413,11 @@ copyable enum.
    and ordering, pure Rust and tested. No engine, no window.
 2. Its `host` feature — the `winter` global, the module loader (registration,
    specifier validation), event and command dispatch, and a headless suite
-   driving multi-file fixture extensions through Slag.
+   driving multi-file fixture extensions through Slag. The suite substitutes the
+   shell with a recording `Host`, is split by subject under `host/tests/`, and
+   can evaluate a snippet in an extension's realm directly, so a capability is
+   asked for its answer rather than inferred from a log line (the seam Goats'
+   harness uses).
 3. Each native shell — macOS, WinUI and GTK — implements `Host for Shell`
    (including opening and closing tabs from a handler), offers the extension
    commands as palette rows and matches their chords after the window's own,
@@ -445,11 +477,29 @@ copyable enum.
    `https://sdgoij.github.io/winter/extensions/`. `cargo test -p registry
    --test published` runs the same packaging into a temporary directory, so a
    directory whose manifest does not match its row fails the gate.
+10. The first capability modules (ADR 090) — `winter.actions` runs a window
+    command by the name the settings file writes and answers whether the shell
+    supports it; `winter.terminal` reads the cursor, the scroll facts, the input
+    modes and the visible rows, each row carrying its wrap flag, attribute runs
+    and resolved OSC 8 hyperlinks; `winter.workspace` lists every pane (not just
+    the focused one), focuses one by its id and splits the focused one. A shell
+    that cannot answer returns empty or `false`, and the engine logs the
+    refusal. The snapshot also carries the action names the shell will run. UI
+    is not part of this slice: the declarative tree and its `overlay` slot are
+    recorded in ADR 090 and built next.
+11. A headless shell, `crates/harness` — the contract over a real terminal: a
+    `Control` and `View` per pane, a `Queue` as each program, and `Host` over
+    them, so a test feeds bytes a program would write and reads the rows, links,
+    cursor and modes back. Actions, splits, focus, the last-tab refusal and the
+    engine's dispatch are all exercised without a window, and a snippet is
+    evaluated in an extension's realm through the `harness` feature's seam (ADR
+    090). `cargo test -p harness`.
 
 What is not here: a continuation form for a compiled module's history — it reads
 the bounded walk through its typed accessor instead. `cargo test -p extensions
---features host`, `cargo test -p registry`, `cargo test -p winter-cocoa`,
-`cargo test -p winter-winui` and `cargo test -p winter-gtk4` are the suites.
+--features host`, `cargo test -p registry`, `cargo test -p harness`,
+`cargo test -p winter-cocoa`, `cargo test -p winter-winui` and
+`cargo test -p winter-gtk4` are the suites.
 
 ## Open questions
 

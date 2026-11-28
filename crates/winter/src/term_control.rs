@@ -177,6 +177,25 @@ impl Control {
         self.terminal.dispatch().input_modes()
     }
 
+    /// The cursor's cell and whether it is drawn at `scroll`.
+    ///
+    /// The cursor belongs to the live screen, so a view scrolled into the
+    /// history hides it, matching [`grid::snapshot_at`].
+    pub fn cursor_at(&mut self, scroll: i32) -> (i32, i32, bool) {
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        let Ok(buffer) = buffer.read() else {
+            return (0, 0, false);
+        };
+        let cursor = buffer.cursor();
+        let (row, column) = cursor.position();
+        (column, row, cursor.is_visible() && scroll == 0)
+    }
+
+    /// Whether the program asked for bracketed paste.
+    pub fn bracketed_paste(&self) -> bool {
+        self.terminal.dispatch().is_bracketed_paste()
+    }
+
     /// Encodes a mouse event with the terminal's tracking mode and sends it.
     ///
     /// Returns whether the terminal wanted the event; a terminal that is not
@@ -429,6 +448,26 @@ mod tests {
     use super::*;
     use crate::term_connection::Queue;
     use term::input::WheelAxis;
+
+    #[test]
+    fn a_cursor_appears_on_the_live_screen_only() {
+        let (mut control, _connection) = control_with(b"hi");
+        control.pump();
+
+        let (column, row, visible) = control.cursor_at(0);
+        assert_eq!((column, row), (2, 0));
+        assert!(visible);
+        // A scrolled view hides the cursor, as the painter does.
+        assert!(!control.cursor_at(1).2);
+    }
+
+    #[test]
+    fn bracketed_paste_follows_the_program() {
+        let (mut control, _connection) = control_with(b"\x1b[?2004h");
+        assert!(!control.bracketed_paste());
+        control.pump();
+        assert!(control.bracketed_paste());
+    }
 
     /// A control whose connection produces `output`, and a handle to that
     /// connection so the test can see what was sent.

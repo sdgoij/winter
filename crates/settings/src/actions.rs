@@ -131,6 +131,15 @@ impl Action {
             Self::Unbound => "unbound",
         }
     }
+
+    /// The action a name denotes, as the file or an extension writes it.
+    ///
+    /// This is the inverse of [`name`](Self::name) over [`ALL`](Self::ALL).
+    /// `unbound` is absent on purpose: it removes a binding rather than naming
+    /// something the window can run.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|action| action.name() == name)
+    }
 }
 
 #[cfg(test)]
@@ -153,6 +162,16 @@ mod tests {
             );
             assert_eq!(toml::from_str::<Keybinding>(&text).expect("binding").action, action);
         }
+    }
+
+    #[test]
+    fn every_name_parses_back_and_unbound_does_not() {
+        for action in Action::ALL.iter().copied() {
+            assert_eq!(Action::from_name(action.name()), Some(action));
+        }
+        assert_eq!(Action::from_name("unbound"), None);
+        assert_eq!(Action::from_name(""), None);
+        assert_eq!(Action::from_name("newtab"), None);
     }
 
     #[test]

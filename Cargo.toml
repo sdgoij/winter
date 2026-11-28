@@ -16,6 +16,7 @@ members = [
     "crates/extensions",
     "crates/registry",
     "crates/winter",
+    "crates/harness",
     "crates/gtk4",
     "crates/cocoa",
     "crates/winui",
@@ -47,7 +48,9 @@ publish = false
 # owns the static registry schema and the rows a shell searches; it names no
 # engine, no window and no network transport (ADR 088). `winter` is the
 # shell-independent core: it sees everything and is the only crate allowed to
-# (ADR 018). `gtk4`, `cocoa` and `winui` are the shells on top of it, one per
+# (ADR 018). `harness` sits on `winter` and `extensions` and is the headless
+# shell the contract is tested through: a real terminal, no window, the same
+# engine (ADR 090). `gtk4`, `cocoa` and `winui` are the shells on top of it, one per
 # platform, `demo` is the embedding demo's host, and `app` is the binary that
 # selects between the shells (ADRs 080, 083).
 # A crate that needs something from a crate to its right is a design error, not

@@ -18,6 +18,9 @@ pub struct RunSnapshot {
     pub attribute: TextAttribute,
     /// The run's text. A wide glyph contributes one `char` but two cells.
     pub text: String,
+    /// The OSC 8 hyperlink the cells carry, if the program set one (ADR 089).
+    /// The painter ignores it; an extension reading the snapshot sees it.
+    pub hyperlink: Option<String>,
 }
 
 /// One screen row.
@@ -25,6 +28,8 @@ pub struct RunSnapshot {
 pub struct RowSnapshot {
     /// The runs, left to right.
     pub runs: Vec<RunSnapshot>,
+    /// Whether the row continues on the next one.
+    pub wrapped: bool,
 }
 
 /// A shell-integration mark the scrollbar draws.
@@ -81,9 +86,13 @@ pub fn snapshot_at(buffer: &TextBuffer, scroll: i32) -> Screen {
     let first = (total - height - scroll).max(0);
     let rows = (0..height)
         .map(|offset| {
-            buffer
-                .get_row_by_document_line(first + offset)
-                .map_or_else(|| RowSnapshot { runs: Vec::new() }, |line| row_snapshot(line, width))
+            buffer.get_row_by_document_line(first + offset).map_or_else(
+                || RowSnapshot {
+                    runs: Vec::new(),
+                    wrapped: false,
+                },
+                |line| row_snapshot(buffer, line, width),
+            )
         })
         .collect();
 
@@ -131,30 +140,59 @@ pub fn mark_ticks(buffer: &TextBuffer) -> Vec<MarkTick> {
     ticks
 }
 
-fn row_snapshot(line: &Row, width: i32) -> RowSnapshot {
+fn row_snapshot(buffer: &TextBuffer, line: &Row, width: i32) -> RowSnapshot {
     let mut column = 0;
     let runs = line
         .attribute_runs(0, width)
         .into_iter()
         .map(|(attribute, cells)| {
             let text = line.get_text_range(column, column + cells);
+            let id = attribute.get_hyperlink_id();
+            let hyperlink = (id != 0)
+                .then(|| buffer.get_hyperlink_uri(id))
+                .flatten()
+                .map(str::to_string);
             let run = RunSnapshot {
                 column,
                 cells,
                 attribute,
                 text,
+                hyperlink,
             };
             column += cells;
             run
         })
         .collect();
 
-    RowSnapshot { runs }
+    RowSnapshot {
+        runs,
+        wrapped: line.is_wrap(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_carries_its_wrap_flag_and_a_hyperlink() {
+        let mut buffer = TextBuffer::with_dimensions(6, 2, 0);
+        let id = buffer.get_hyperlink_id("https://example.com", "");
+        let mut attribute = types::TextAttribute::new();
+        attribute.set_hyperlink_id(id);
+        let mut cell = buffer::OutputCell::from_char('x');
+        cell.set_attributes(attribute);
+        {
+            let row = buffer.get_row_at_screen_line_mut(0).expect("row");
+            row.write_cell(0, cell);
+            row.set_wrap(true);
+        }
+
+        let screen = snapshot(&buffer);
+        let row = &screen.rows[0];
+        assert!(row.wrapped);
+        assert_eq!(row.runs[0].hyperlink.as_deref(), Some("https://example.com"));
+    }
 
     #[test]
     fn a_snapshot_carries_the_rows_runs_and_cursor() {

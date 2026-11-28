@@ -335,6 +335,8 @@ impl extensions::Host for Shell {
         let pane = self.focused_pane()?;
         Some(extensions::PaneInfo {
             id: pane.id.0.to_string(),
+            tab: self.tabs.index(),
+            focused: true,
             title: pane.title.clone().unwrap_or_default(),
             program: pane.program.clone(),
             columns: pane.grid.0.max(0) as usize,
@@ -342,7 +344,107 @@ impl extensions::Host for Shell {
         })
     }
 
-    fn visible_text(&self) -> String {
+    fn panes(&self) -> Vec<extensions::PaneInfo> {
+        let mut panes = Vec::new();
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get(index) else {
+                continue;
+            };
+            let focused = tab.focused_pane().map(|pane| pane.id);
+            for pane in &tab.panes {
+                panes.push(extensions::PaneInfo {
+                    id: pane.id.0.to_string(),
+                    tab: index,
+                    focused: focused == Some(pane.id),
+                    title: pane.title.clone().unwrap_or_default(),
+                    program: pane.program.clone(),
+                    columns: pane.grid.0.max(0) as usize,
+                    rows: pane.grid.1.max(0) as usize,
+                });
+            }
+        }
+        panes
+    }
+
+    fn cursor(&mut self) -> Option<extensions::CursorInfo> {
+        let pane = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut())?;
+        let (column, row, visible) = pane.control.cursor_at(pane.view.scroll());
+        Some(extensions::CursorInfo { column, row, visible })
+    }
+
+    fn scroll(&mut self) -> Option<extensions::ScrollInfo> {
+        let pane = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut())?;
+        let (document, _) = pane.control.scroll_facts();
+        Some(extensions::ScrollInfo {
+            scroll: pane.view.scroll(),
+            max: pane.control.max_scroll(),
+            document,
+            visible: pane.control.size().1.max(0),
+        })
+    }
+
+    fn modes(&mut self) -> Option<extensions::ModesInfo> {
+        let pane = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut())?;
+        let modes = pane.control.input_modes();
+        Some(extensions::ModesInfo {
+            mouse_tracking: modes.is_tracking_mouse(),
+            bracketed_paste: pane.control.bracketed_paste(),
+            application_cursor: modes.cursor_key,
+            focus_events: modes.focus_event,
+            alternate_buffer: modes.in_alternate_buffer,
+        })
+    }
+
+    fn rows(&mut self, from: i32, count: i32) -> Vec<extensions::RowInfo> {
+        let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut()) else {
+            return Vec::new();
+        };
+        let screen = pane.control.snapshot(&pane.view);
+        rows_in(&screen, from, count)
+    }
+
+    fn actions(&self) -> Vec<String> {
+        settings::Action::ALL
+            .iter()
+            .map(|action| action.name().to_string())
+            .collect()
+    }
+
+    fn run_action(&mut self, action: &str) -> bool {
+        let Some(action) = settings::Action::from_name(action) else {
+            return false;
+        };
+        // The window is the shell's, not an extension's: closing the last tab
+        // would end it, so the call is refused (ADR 090).
+        if action == settings::Action::CloseTab
+            && self.tabs.len() <= 1
+            && self.tabs.active().is_some_and(|tab| tab.layout.is_single())
+        {
+            return false;
+        }
+        self.perform(action)
+    }
+
+    fn focus_pane(&mut self, id: &str) -> bool {
+        let Ok(id) = id.parse::<u64>() else {
+            return false;
+        };
+        let target = PaneId(id);
+        let Some(index) = (0..self.tabs.len()).find(|&index| {
+            self.tabs
+                .get(index)
+                .is_some_and(|tab| tab.panes.iter().any(|pane| pane.id == target))
+        }) else {
+            return false;
+        };
+        if self.tabs.index() != index {
+            Shell::select_tab(self, index);
+        }
+        self.focus_at(target);
+        true
+    }
+
+    fn visible_text(&mut self) -> String {
         self.accessible_text()
     }
 
@@ -399,6 +501,42 @@ impl extensions::Host for Shell {
         };
         NSWorkspace::sharedWorkspace().openURL(&url)
     }
+}
+
+/// The rows a screen shows that fall in `[from, from + count)`, as the
+/// extension surface spells them.
+fn rows_in(screen: &winter::grid::Screen, from: i32, count: i32) -> Vec<extensions::RowInfo> {
+    let end = from.saturating_add(count);
+    screen
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, row)| {
+            let index = screen.top + offset as i32;
+            (index >= from && index < end).then(|| extensions::RowInfo {
+                index,
+                text: row.runs.iter().map(|run| run.text.as_str()).collect(),
+                wrapped: row.wrapped,
+                segments: row
+                    .runs
+                    .iter()
+                    .map(|run| {
+                        let attribute = run.attribute;
+                        extensions::SegmentInfo {
+                            column: run.column,
+                            cells: run.cells,
+                            text: run.text.clone(),
+                            hyperlink: run.hyperlink.clone(),
+                            bold: attribute.is_intense(),
+                            italic: attribute.is_italic(),
+                            underline: attribute.get_underline_style() != types::UnderlineStyle::NoUnderline,
+                            inverse: attribute.is_reverse_video(),
+                        }
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 /// Whether the engine runs: the environment overrides the file either way, so

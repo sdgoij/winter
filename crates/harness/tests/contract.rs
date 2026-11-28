@@ -1,0 +1,171 @@
+//! The extension contract, driven through a headless shell with a real terminal.
+//!
+//! These are the cases a shell's toolkit makes hard to reach: the bytes a
+//! program writes become rows, runs, a cursor and input modes, and the queued
+//! verbs reach the pane, the tab strip and the window's refusal rules. The engine
+//! and the bootstrap are the ones a shell runs; only the window is missing
+//! (ADR 090).
+
+use std::path::PathBuf;
+
+use extensions::Event;
+use harness::Harness;
+
+fn fixture(entry: &str) -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path().join("fixture");
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(
+        dir.join("extension.toml"),
+        "id = \"test.fixture\"\nname = \"Fixture\"\nversion = \"1.0.0\"\napi = 1\nentry = \"main.js\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(dir.join("main.js"), entry).expect("entry");
+    (temp, dir)
+}
+
+/// A second extension under the same root, so a discovery root has more than one
+/// entry.
+fn sibling(root: &std::path::Path, name: &str, id: &str, entry: &str) {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(
+        dir.join("extension.toml"),
+        format!("id = \"{id}\"\nname = \"{name}\"\nversion = \"1.0.0\"\napi = 1\nentry = \"main.js\"\n"),
+    )
+    .expect("manifest");
+    std::fs::write(dir.join("main.js"), entry).expect("entry");
+}
+
+fn eval(harness: &mut Harness, code: &str) -> String {
+    harness.eval(code).unwrap_or_else(|error| panic!("{code}: {error}"))
+}
+
+fn json(harness: &mut Harness, code: &str) -> serde_json::Value {
+    let text = eval(harness, code);
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{code} answered {text:?}: {error}"))
+}
+
+fn panes(harness: &mut Harness) -> Vec<serde_json::Value> {
+    json(harness, "JSON.stringify(winter.workspace.panes())")
+        .as_array()
+        .expect("panes")
+        .clone()
+}
+
+#[test]
+fn a_real_terminal_answers_the_capability_reads() {
+    let (_temp, dir) = fixture("// no handlers\n");
+    let mut harness = Harness::start(&dir, 20, 4);
+
+    harness.feed(b"hello\r\n");
+    let view = json(&mut harness, "JSON.stringify(winter.terminal.snapshot())");
+    assert_eq!(view["cursor"]["column"].as_i64(), Some(0));
+    assert_eq!(view["cursor"]["row"].as_i64(), Some(1));
+    assert_eq!(view["cursor"]["visible"].as_bool(), Some(true));
+    assert_eq!(view["scroll"]["document"].as_i64(), Some(4));
+    assert_eq!(view["scroll"]["visible"].as_i64(), Some(4));
+
+    let rows = json(&mut harness, "JSON.stringify(winter.terminal.rows(0, 2))");
+    let first = rows[0]["text"].as_str().expect("text");
+    assert!(first.starts_with("hello"), "{first:?}");
+    let blank = " ".repeat(20);
+    assert_eq!(rows[1]["text"].as_str(), Some(blank.as_str()));
+    assert_eq!(rows[1]["wrapped"].as_bool(), Some(false));
+
+    // An OSC 8 link is resolved in the run the cells carry.
+    harness.feed(b"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\\r\n");
+    let rows = json(&mut harness, "JSON.stringify(winter.terminal.rows(1, 1))");
+    assert_eq!(
+        rows[0]["segments"][0]["hyperlink"].as_str(),
+        Some("https://example.com")
+    );
+
+    harness.feed(b"\x1b[?2004h");
+    let view = json(&mut harness, "JSON.stringify(winter.terminal.snapshot())");
+    assert_eq!(view["modes"]["bracketedPaste"].as_bool(), Some(true));
+}
+
+#[test]
+fn the_capability_writes_reach_the_shell() {
+    let (_temp, dir) = fixture("// no handlers\n");
+    let mut harness = Harness::start(&dir, 20, 4);
+
+    assert_eq!(
+        eval(&mut harness, "winter.actions.supports('splitVertical') + ''"),
+        "true"
+    );
+    assert_eq!(eval(&mut harness, "winter.actions.supports('find') + ''"), "false");
+
+    harness.eval_run("winter.workspace.split('down'); null").expect("split");
+    let open = panes(&mut harness);
+    assert_eq!(open.len(), 2);
+    assert_eq!(open[1]["focused"].as_bool(), Some(true));
+    let id = open[1]["id"].as_str().expect("id").to_string();
+
+    // The new pane is a real terminal: feed it, focus it by id, read it back.
+    assert!(harness.feed_pane(id.parse().expect("numeric id"), b"second\r\n"));
+    harness
+        .eval_run(&format!("winter.workspace.focus('{id}'); null"))
+        .expect("focus");
+    let rows = json(&mut harness, "JSON.stringify(winter.terminal.rows(0, 1))");
+    assert!(
+        rows[0]["text"].as_str().is_some_and(|text| text.starts_with("second")),
+        "{rows}"
+    );
+
+    // An action this shell does not run is declined and logged.
+    harness.eval_run("winter.actions.run('find'); null").expect("run");
+    let logs = harness.logs();
+    assert!(
+        logs.iter().any(|line| line.contains("does not run the action `find`")),
+        "{logs:?}"
+    );
+}
+
+#[test]
+fn closing_the_last_tab_is_refused() {
+    let (_temp, dir) = fixture("// no handlers\n");
+    let mut harness = Harness::start(&dir, 20, 4);
+
+    harness.eval_run("winter.actions.run('closeTab'); null").expect("close");
+    let logs = harness.logs();
+    assert!(logs.iter().any(|line| line.contains("closeTab")), "{logs:?}");
+    assert_eq!(panes(&mut harness).len(), 1);
+    assert_eq!(eval(&mut harness, "winter.tabs.list().length + ''"), "1");
+}
+
+#[test]
+fn commands_and_events_reach_the_engine() {
+    let (_temp, dir) = fixture(
+        r#"
+        winter.commands.add("go", "Go", () => {
+          winter.app.log("ran");
+        });
+        winter.events.on("bell", () => {
+          winter.app.log("bell");
+        });
+        "#,
+    );
+    let mut harness = Harness::start(&dir, 20, 4);
+
+    assert!(harness.command("test.fixture:go"));
+    harness.event(&Event::Bell);
+
+    let logs = harness.logs();
+    assert!(logs.iter().any(|line| line == "test.fixture: ran"), "{logs:?}");
+    assert!(logs.iter().any(|line| line == "test.fixture: bell"), "{logs:?}");
+}
+
+#[test]
+fn a_failed_extension_does_not_stop_the_harness() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    sibling(temp.path(), "broken", "test.broken", "throw new Error(\"no\");\n");
+    sibling(temp.path(), "good", "test.good", "// nothing\n");
+
+    let mut harness = Harness::start(temp.path(), 20, 4);
+    let logs = harness.logs();
+    assert!(logs.iter().any(|line| line.contains("test.broken")), "{logs:?}");
+    // The working extension still answers, and the window is still there.
+    assert_eq!(eval(&mut harness, "winter.tabs.list().length + ''"), "1");
+}

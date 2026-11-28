@@ -2125,22 +2125,40 @@ impl Shell {
         });
     }
 
-    /// Closes the focused pane, or the tab when it is the last one.
-    fn close_pane(&mut self, context: &ComponentContext<Self>) {
+    /// Closes the focused pane, or its tab when it was that tab's only pane.
+    ///
+    /// `false` when that would end the window, which only the window may do.
+    fn close_focused_pane(&mut self) -> bool {
         let index = self.tabs.index();
         let Some(focused) = self.tabs.active().map(|tab| tab.focused) else {
-            return;
+            return false;
         };
-        if self.tabs.get(index).is_some_and(|tab| tab.layout.is_single()) {
-            if !self.tabs.close(index) {
-                let _ = context.close_window();
-            } else {
-                let _ = self.focus.request_focus();
-                self.report_extension(extensions::Event::TabClosed { index });
-            }
-        } else {
+        if !self.tabs.get(index).is_some_and(|tab| tab.layout.is_single()) {
             self.remove_pane(index, focused);
+            return true;
         }
+        if self.tabs.len() == 1 || !self.tabs.close(index) {
+            return false;
+        }
+        let _ = self.focus.request_focus();
+        self.report_extension(extensions::Event::TabClosed { index });
+        true
+    }
+
+    /// Focuses `target` in the active tab, if it is there.
+    pub(super) fn focus_at(&mut self, target: PaneId) -> bool {
+        let Some(tab) = self.tabs.active_mut() else {
+            return false;
+        };
+        if !tab.panes.iter().any(|pane| pane.id == target) {
+            return false;
+        }
+        let changed = tab.focused != target;
+        tab.focused = target;
+        if changed {
+            let _ = self.focus.request_focus();
+        }
+        true
     }
 
     /// Removes a pane, closing the tab when it was its only one.
@@ -2511,9 +2529,24 @@ impl Shell {
     /// Every action consumes its chord except copy, which declines when there
     /// is nothing selected so the key reaches the program (ADR 053).
     fn perform(&mut self, action: settings::Action, context: &ComponentContext<Self>) -> bool {
+        if action == settings::Action::CloseTab {
+            if !self.close_focused_pane() {
+                let _ = context.close_window();
+            }
+            return true;
+        }
+        self.perform_detached(action)
+    }
+
+    /// Runs an action with no window context.
+    ///
+    /// `perform` keeps the one case that ends the window; an extension reaches
+    /// this through `Host::run_action`, where closing the last tab is refused
+    /// rather than ending the window (ADR 090).
+    pub(super) fn perform_detached(&mut self, action: settings::Action) -> bool {
         match action {
             settings::Action::NewTab => self.open_tab(),
-            settings::Action::CloseTab => self.close_pane(context),
+            settings::Action::CloseTab => return self.close_focused_pane(),
             settings::Action::NextTab => {
                 self.tabs.step(1);
                 let _ = self.focus.request_focus();
