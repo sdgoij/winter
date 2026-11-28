@@ -158,6 +158,20 @@ pub(super) fn load(dir: &Path) -> (Engine, Vec<String>) {
     (engine, logs)
 }
 
+/// [`load`] with a directory for the extensions' persisted state.
+pub(super) fn load_with_data(dir: &Path, data: &Path) -> (Engine, Vec<String>) {
+    let report = discover(&Options {
+        roots: vec![dir.to_path_buf()],
+        disabled: Vec::new(),
+    });
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    let (mut engine, failures) = Engine::load_all_in(&report, Some(data.to_path_buf()));
+    assert!(failures.is_empty(), "{failures:?}");
+    engine.freeze();
+    let logs = engine.take_logs();
+    (engine, logs)
+}
+
 /// Whether a snippet throws, the way the bootstrap refuses a bad argument.
 ///
 /// A snippet that threw halfway may have queued a call first, so the queue is

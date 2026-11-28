@@ -585,7 +585,7 @@ fn build(settings: &settings::Extensions) -> (extensions::Engine, Vec<(String, S
         roots: roots.clone(),
         disabled: settings.disabled.clone(),
     });
-    let (mut engine, errors) = extensions::Engine::load_all(&report);
+    let (mut engine, errors) = extensions::Engine::load_all_in(&report, data_root());
     let mut failures = Vec::new();
     for error in errors {
         eprintln!("winter: extension {error}");
@@ -624,6 +624,12 @@ pub(super) fn registry_screen(settings: &settings::Extensions) -> registry::Scre
 
 /// The roots discovery reads, in priority order: the explicit list, the user's
 /// config directory, then beside the executable and in the working directory.
+/// The directory each extension's persisted state lives under, beside the
+/// settings file so it survives an extension update.
+fn data_root() -> Option<PathBuf> {
+    settings::settings_path().and_then(|path| path.parent().map(|dir| dir.join("extension-data")))
+}
+
 fn roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(list) = std::env::var_os("WINTER_EXTENSIONS") {

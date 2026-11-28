@@ -350,11 +350,11 @@ fn the_shipped_fixtures_load() {
         disabled: Vec::new(),
     });
     assert_eq!(report.loaded.len(), 3, "{:?}", report.skipped);
-    let mut engine = Engine::default();
-    for loaded in &report.loaded {
-        engine.load(loaded).expect("a fixture loads");
-    }
-    engine.freeze();
+    // The published demo asks for storage, so it needs a data directory the
+    // way a shell gives it one.
+    let data = tempfile::tempdir().expect("data");
+    let (mut engine, failures) = Engine::load_all_in(&report, Some(data.path().to_path_buf()));
+    assert!(failures.is_empty(), "{failures:?}");
     let mut keys: Vec<String> = engine.commands().into_iter().map(|command| command.key).collect();
     keys.sort();
     assert_eq!(

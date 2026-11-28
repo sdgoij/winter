@@ -10,7 +10,17 @@
 // asks for explicitly; the card is an observation with controls.
 
 let panel = null;
-const state = { count: 0, note: "", buttons: false, tone: "accent", picked: -1 };
+
+// The note and the toggle survive a restart; the count is the panel's own.
+const savedNote = winter.storage.get("note");
+const savedButtons = winter.storage.get("buttons");
+const state = {
+  count: 0,
+  note: savedNote === null ? "" : savedNote,
+  buttons: savedButtons === "true",
+  tone: "accent",
+  picked: -1,
+};
 
 function tree() {
   const tabs = winter.tabs.list().map((tab) => ({ id: String(tab.index), label: tab.title }));
@@ -82,9 +92,11 @@ function onEvent(event) {
   if (event.kind === "change") {
     if (event.id === "buttons") {
       state.buttons = event.value === "true";
+      winter.storage.set("buttons", event.value);
       draw();
     } else if (event.id === "note") {
       state.note = event.value;
+      winter.storage.set("note", event.value);
       draw();
     } else if (event.id === "tone") {
       state.tone = event.value;

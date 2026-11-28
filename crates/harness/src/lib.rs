@@ -18,7 +18,7 @@
 //! verbs the shells share, and its purpose is the contract, not a toolkit.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use extensions::{CursorInfo, Engine, Event, Host, ModesInfo, PaneInfo, RowInfo, ScrollInfo, TabInfo, ui};
 use settings::Action;
@@ -49,6 +49,11 @@ pub struct Harness {
     panels: BTreeMap<String, ui::Panel>,
     /// The asset bytes each panel's tree names, by panel id.
     panel_assets: BTreeMap<String, ui::Assets>,
+    /// Where the extensions' persistent state lives, when the test named it.
+    data: Option<PathBuf>,
+    /// The directory behind `data` when the harness made it, kept alive for as
+    /// long as the harness is.
+    _data: Option<tempfile::TempDir>,
 }
 
 /// One tab: real panes and the shared split tree.
@@ -118,6 +123,10 @@ impl Harness {
             focused: id,
             title: "harness".to_string(),
         };
+        // Each harness gets a directory of its own, so a storage-capable
+        // extension can run without a case naming one and without writing into
+        // the checkout.
+        let data = tempfile::tempdir().expect("data directory");
         Self {
             tabs: Tabs::new(tab),
             next_pane: 1,
@@ -129,6 +138,8 @@ impl Harness {
             notifications: Vec::new(),
             panels: BTreeMap::new(),
             panel_assets: BTreeMap::new(),
+            data: Some(data.path().to_path_buf()),
+            _data: Some(data),
         }
     }
 
@@ -142,6 +153,16 @@ impl Harness {
         harness
     }
 
+    /// [`start`](Self::start) with a directory for the extensions' persistent
+    /// state, so a later harness sees what an earlier one wrote.
+    pub fn start_with_data(root: &Path, data: &Path, columns: i32, rows: i32) -> Self {
+        let mut harness = Self::new(columns, rows);
+        harness.data = Some(data.to_path_buf());
+        harness._data = None;
+        harness.load(root);
+        harness
+    }
+
     /// Discovers and loads the extensions under `root`, replacing the engine.
     ///
     /// An extension that fails to load is logged and skipped, as it is in a
@@ -151,7 +172,7 @@ impl Harness {
             roots: vec![root.to_path_buf()],
             disabled: Vec::new(),
         });
-        let (engine, failures) = Engine::load_all(&report);
+        let (engine, failures) = Engine::load_all_in(&report, self.data.clone());
         self.logs.extend(failures.iter().map(|failure| failure.to_string()));
         self.engine = Some(engine);
         // A reload drops the old engine, so the panels it owned go with it.

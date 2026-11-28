@@ -87,9 +87,27 @@ pub struct Manifest {
     /// The compiled module, relative to the extension directory.
     #[serde(default)]
     pub module: Option<String>,
+    /// The capabilities the extension asks for beyond reading the shell.
+    #[serde(default)]
+    pub capabilities: Capabilities,
     /// Assets, by the opaque name the extension asks for.
     #[serde(default)]
     pub assets: BTreeMap<String, String>,
+}
+
+/// The capabilities an extension asks for.
+///
+/// A capability is opt-in and named in the manifest, because a script that can
+/// write something persistable is a different trust level from one that only
+/// reads the screen (ADR 090). An unknown key is refused, so a manifest that
+/// asks for a capability this build does not have fails instead of running
+/// without it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capabilities {
+    /// Whether the extension may keep a small amount of state across runs.
+    #[serde(default)]
+    pub storage: bool,
 }
 
 impl Manifest {
@@ -509,6 +527,19 @@ mod tests {
     fn a_load_after_entry_must_itself_be_an_identifier() {
         let text = FULL.replace("[\"com.example.gridkit\"]", "[\"Not An Id\"]");
         assert!(matches!(Manifest::parse(&text), Err(Error::LoadAfter { .. })));
+    }
+
+    #[test]
+    fn storage_is_opt_in_and_an_unknown_capability_is_refused() {
+        let manifest = Manifest::parse(FULL).expect("no capabilities");
+        assert!(!manifest.capabilities.storage);
+
+        let with = format!("{FULL}\n[capabilities]\nstorage = true\n");
+        let manifest = Manifest::parse(&with).expect("storage");
+        assert!(manifest.capabilities.storage);
+
+        let unknown = format!("{FULL}\n[capabilities]\ninput = true\n");
+        assert!(Manifest::parse(&unknown).is_err());
     }
 
     #[test]

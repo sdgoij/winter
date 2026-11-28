@@ -96,6 +96,11 @@ winter.app.openUrl("https://...");
 winter.app.log("...");                 // prefixed with the extension id
 winter.assets.get("icon")              // the opaque name of a declared asset
 winter.assets.bytes("icon")            // its bytes, as a fresh Uint8Array
+
+// Only with `[capabilities] storage = true` in the manifest.
+winter.storage.get("note")             // null, or the value kept from an earlier run
+winter.storage.set("note", "hello")    // committed after this handler returns
+winter.storage.remove("note")
 ```
 
 | Module | Surface |
@@ -110,6 +115,7 @@ winter.assets.bytes("icon")            // its bytes, as a fresh Uint8Array
 | `winter.ui` | `panel(options)` → a `render(tree)` / `close()` handle; theme tokens, DIPs, capped and validated |
 | `winter.app` | notifications, clipboard, URLs and logging |
 | `winter.assets` | a manifest-declared asset's opaque name |
+| `winter.storage` | `get`, `set`, `remove` — the persisted state the manifest opts into, capped |
 | `winter.extension` | this extension's `{ id, name, version }`; `winter.api` |
 
 The names, the shapes and the events are the contract; each module is independent
@@ -212,9 +218,16 @@ load_after = ["com.example.gridkit"]
 entry = "extension.js"
 module = "extension.wasm"
 
+[capabilities]
+storage = true
+
 [assets]
 icon = "assets/icon.png"
 ```
+
+A capability is opt-in and named in `[capabilities]`; an unknown key is an
+error, so a manifest that asks for something this build does not have fails
+instead of running without it. `storage` is the one implemented today.
 
 An extension may have `entry`, `module`, both, or neither (a data-only extension
 of assets). `version` is semver — `major.minor.patch`, with optional prerelease
@@ -492,10 +505,9 @@ copyable enum.
     and resolved OSC 8 hyperlinks; `winter.workspace` lists every pane (not just
     the focused one), focuses one by its id and splits the focused one. A shell
     that cannot answer returns empty or `false`, and the engine logs the
-    refusal. The snapshot also carries the action names the shell will run. UI
-    is not rendered yet: the declarative tree, its validation and the event path
-    are in `extensions::ui` and `winter.ui` (§12), and a shell draws its slots
-    next.
+    refusal. The snapshot also carries the action names the shell will run. The
+    declarative tree, its validation and the event path are in
+    `extensions::ui` and `winter.ui`, and its renderers are §12 below.
 11. A headless shell, `crates/harness` — the contract over a real terminal: a
     `Control` and `View` per pane, a `Queue` as each program, and `Host` over
     them, so a test feeds bytes a program would write and reads the rows, links,
@@ -519,6 +531,16 @@ copyable enum.
     engine hands their bytes over with the tree, so both shells draw it. The
     four read mappings every shell shared — rows, cursor, scroll and modes —
     live in `readout`, the one crate above both `winter` and `extensions`.
+13. Persistent state, `winter.storage` — a manifest opts in with
+    `[capabilities] storage = true`. The engine keeps a capped map (64-byte keys,
+    16 KiB values, 256 entries, 256 KiB total) in
+    `extension-data/<id>/storage.json` beside the settings file, so an extension
+    update keeps it. A read is served from the map loaded with the engine, and a
+    write is queued with the handler's other calls and applied after it returns;
+    the file is replaced in one rename. A call without the capability is a
+    `TypeError`, and a corrupt or oversized file starts empty with a log line.
+    The panel demo persists its note, and the harness reloads it to prove the
+    round trip.
 
 What is not here: a continuation form for a compiled module's history — it reads
 the bounded walk through its typed accessor instead. `cargo test -p extensions

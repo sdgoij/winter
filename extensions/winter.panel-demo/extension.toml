@@ -7,5 +7,8 @@ description = "Opens a card built with the declarative UI: a label, toggle, inpu
 author = "Winter"
 entry = "extension.js"
 
+[capabilities]
+storage = true
+
 [assets]
 icon = "icon.png"

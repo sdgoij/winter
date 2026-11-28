@@ -16,13 +16,18 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use serde::Deserialize;
-use slag::{Context, HostCallbacks, JsError, JsValue, PromiseState};
+use slag::{Context, ErrorKind, HostCallbacks, JsError, JsValue, PromiseState};
 
 use crate::{Host, Loaded, Report, manifest};
+
+mod storage;
+
+use storage::Storage;
 
 /// How many queued command runs (across extensions) one dispatch may perform.
 const HOPS_MAX: usize = 8;
@@ -141,6 +146,8 @@ pub struct Command {
 pub struct Engine {
     extensions: Vec<Running>,
     logs: Vec<String>,
+    /// Where each extension's persistent state goes, when the shell named one.
+    data: Option<PathBuf>,
 }
 
 /// One loaded extension: its realm, its entry points into the bootstrap, and
@@ -184,11 +191,17 @@ enum Call {
     /// A panel id and the tree the extension rendered, as JSON.
     Panel(String, String),
     ClosePanel(String),
+    /// A storage key and the value to commit to it.
+    Store(String, String),
+    /// The storage key to forget.
+    Remove(String),
 }
 
 #[derive(Default)]
 struct State {
     calls: Vec<Call>,
+    /// The entries the extension may persist, read when the engine started.
+    storage: Storage,
 }
 
 impl Engine {
@@ -208,7 +221,17 @@ impl Engine {
 
         let mut context = Context::new().map_err(|error| Error::new(&id, error.to_string()))?;
         let logs = Rc::new(RefCell::new(Vec::new()));
-        let state = Rc::new(RefCell::new(State::default()));
+        let (storage, warning) = match (&self.data, loaded.manifest.capabilities.storage) {
+            (Some(root), true) => Storage::load_for(root, &id),
+            _ => (Storage::disabled(), None),
+        };
+        if let Some(warning) = warning {
+            push_log(&logs, &id, &warning);
+        }
+        let state = Rc::new(RefCell::new(State {
+            calls: Vec::new(),
+            storage,
+        }));
 
         context.set_host_callbacks(host_callbacks(&id, &logs));
         // The engine's name resolution: a relative specifier resolves from the
@@ -419,7 +442,16 @@ impl Engine {
     /// skips that extension and leaves the rest running, which is what a reload
     /// owes a user who broke one file (ADR 088).
     pub fn load_all(report: &Report) -> (Self, Vec<Error>) {
-        let mut engine = Self::default();
+        Self::load_all_in(report, None)
+    }
+
+    /// [`load_all`](Self::load_all) with the directory each extension's
+    /// persistent state lives under.
+    pub fn load_all_in(report: &Report, data: Option<PathBuf>) -> (Self, Vec<Error>) {
+        let mut engine = Self {
+            data,
+            ..Self::default()
+        };
         let mut failures = Vec::new();
         for loaded in &report.loaded {
             if let Err(error) = engine.load(loaded) {
@@ -755,6 +787,28 @@ impl Engine {
                         running.panels.retain(|open| open != &id);
                     }
                     host.close_panel(&id);
+                }
+                Call::Store(key, value) => {
+                    if let Some(running) = self.extensions.get_mut(index) {
+                        let result = {
+                            let mut state = running.state.borrow_mut();
+                            state.storage.set(&key, &value)
+                        };
+                        if let Err(message) = result {
+                            push_log(&running.logs, &running.id, &message);
+                        }
+                    }
+                }
+                Call::Remove(key) => {
+                    if let Some(running) = self.extensions.get_mut(index) {
+                        let result = {
+                            let mut state = running.state.borrow_mut();
+                            state.storage.remove(&key)
+                        };
+                        if let Err(message) = result {
+                            push_log(&running.logs, &running.id, &message);
+                        }
+                    }
                 }
             }
         }
@@ -1115,6 +1169,68 @@ fn install_primitives(
     }
     {
         let state = Rc::clone(state);
+        context.register_fn(
+            "__winter_storage_get",
+            1,
+            Box::new(move |call| {
+                let key = argument(call, 0)?;
+                let state = state.borrow();
+                if !state.storage.enabled() {
+                    return Err(JsError::new(
+                        ErrorKind::TypeError,
+                        "the manifest does not request storage".to_string(),
+                    ));
+                }
+                Ok(match state.storage.get(&key) {
+                    Some(value) => JsValue::string(value),
+                    None => JsValue::null(),
+                })
+            }),
+        )?;
+    }
+    {
+        let state = Rc::clone(state);
+        context.register_fn(
+            "__winter_storage_set",
+            2,
+            Box::new(move |call| {
+                let key = argument(call, 0)?;
+                let value = argument(call, 1)?;
+                {
+                    let state = state.borrow();
+                    state
+                        .storage
+                        .check(&key, &value)
+                        .map_err(|message| JsError::new(ErrorKind::TypeError, message))?;
+                }
+                queue(&state, Call::Store(key, value));
+                Ok(JsValue::undefined())
+            }),
+        )?;
+    }
+    {
+        let state = Rc::clone(state);
+        context.register_fn(
+            "__winter_storage_remove",
+            1,
+            Box::new(move |call| {
+                let key = argument(call, 0)?;
+                {
+                    let state = state.borrow();
+                    if !state.storage.enabled() {
+                        return Err(JsError::new(
+                            ErrorKind::TypeError,
+                            "the manifest does not request storage".to_string(),
+                        ));
+                    }
+                }
+                queue(&state, Call::Remove(key));
+                Ok(JsValue::undefined())
+            }),
+        )?;
+    }
+    {
+        let state = Rc::clone(state);
         let logs = Rc::clone(logs);
         let id = id.to_string();
         context.register_fn(
@@ -1241,6 +1357,9 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
   const focusPane = globalThis.__winter_focus;
   const setPanel = globalThis.__winter_panel;
   const closePanel = globalThis.__winter_panel_close;
+  const storageGet = globalThis.__winter_storage_get;
+  const storageSet = globalThis.__winter_storage_set;
+  const storageRemove = globalThis.__winter_storage_remove;
 
   delete globalThis.__winter_send;
   delete globalThis.__winter_copy;
@@ -1255,6 +1374,9 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
   delete globalThis.__winter_focus;
   delete globalThis.__winter_panel;
   delete globalThis.__winter_panel_close;
+  delete globalThis.__winter_storage_get;
+  delete globalThis.__winter_storage_set;
+  delete globalThis.__winter_storage_remove;
 
   const handlers = new Map();
   const commands = new Map();
@@ -1567,6 +1689,27 @@ const BOOTSTRAP: &str = r##"(function (identity, assetNames) {
           fail("assets.bytes", "`" + name + "` is not declared in the manifest");
         }
         return copyBytes(buffer);
+      },
+    },
+
+    storage: {
+      // Only an extension whose manifest says `[capabilities] storage = true`
+      // can reach these; the host refuses every call otherwise. A read returns
+      // the committed value, and a write is applied after the handler returns
+      // like every other write, so a handler that writes then reads sees the
+      // value from before its own write.
+      get(key) {
+        if (typeof key !== "string") fail("storage.get", "the key must be a string");
+        return storageGet(key);
+      },
+      set(key, value) {
+        if (typeof key !== "string") fail("storage.set", "the key must be a string");
+        if (typeof value !== "string") fail("storage.set", "the value must be a string");
+        storageSet(key, value);
+      },
+      remove(key) {
+        if (typeof key !== "string") fail("storage.remove", "the key must be a string");
+        storageRemove(key);
       },
     },
   };

@@ -62,10 +62,12 @@ Two further constraints already exist:
    `overlay`, because each shell already draws a palette card; `side`, `status`,
    `settings` and a raw `canvas` follow only when an extension needs them.
 7. **Risky capabilities are declared.** `api` stays one integer; additive
-   modules need no bump. `input` (observation, then interception), settings
-   writes and persistent `storage` are opt-in in the manifest when they land.
-   Input interception is the parked Mischief layer (ADR 086), not this surface,
-   and gets its own record.
+   modules need no bump. `input` (observation, then interception) and settings
+   writes are opt-in in the manifest when they land. `storage` has landed:
+   `[capabilities] storage = true` keeps a capped string map in
+   `extension-data/<id>/storage.json` beside the settings file, read when the
+   engine starts and written after the handler returns. Input interception is the
+   parked Mischief layer (ADR 086), not this surface, and gets its own record.
 8. **`api` stays 1.** Every decision here adds a module or a method without
    changing a name; a name that changes meaning is a new major.
 9. **The contract is proven headlessly; a shell only maps it.** `crates/harness`
@@ -121,6 +123,12 @@ Two further constraints already exist:
 - The read side every shell shares — rows, cursor, scroll and modes — is in
   `readout`, the one crate above both `winter` and `extensions`, so a shell keeps
   only finding its focused pane and taking the snapshot.
+- `storage` is the first capability a script can write with, so it is opt-in and
+  bounded in every dimension a file can grow in. Reads come from the map the
+  engine loaded; writes queue with the handler's other calls, so a handler that
+  writes then reads sees the value from before its own write, and the file is
+  replaced in one rename after the handler returns. A corrupt or oversized file
+  starts empty with a log line rather than refusing the extension.
 - Tests: the contract is exercised twice without a window. The loader's suite
   substitutes the shell with a recording `Host` and runs the real `Engine` and
   bootstrap, with a direct eval seam for the cases a scripted event cannot

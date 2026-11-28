@@ -42,6 +42,15 @@ fn eval(harness: &mut Harness, code: &str) -> String {
     harness.eval(code).unwrap_or_else(|error| panic!("{code}: {error}"))
 }
 
+/// The value of the input named `id`, wherever the tree nests it.
+fn input_value(node: &extensions::ui::Node, id: &str) -> Option<String> {
+    match node {
+        extensions::ui::Node::Input(input) if input.id == id => Some(input.value.clone()),
+        extensions::ui::Node::Stack(stack) => stack.children.iter().find_map(|child| input_value(child, id)),
+        _ => None,
+    }
+}
+
 fn json(harness: &mut Harness, code: &str) -> serde_json::Value {
     let text = eval(harness, code);
     serde_json::from_str(&text).unwrap_or_else(|error| panic!("{code} answered {text:?}: {error}"))
@@ -265,4 +274,30 @@ fn the_packaged_panel_demo_opens_and_answers() {
     // The same command closes it.
     assert!(harness.command("winter.panel-demo:panel-demo"));
     assert!(harness.panels().is_empty());
+}
+
+#[test]
+fn the_panel_demo_remembers_its_note() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let data = tempfile::tempdir().expect("data");
+    let mut harness = Harness::start_with_data(&root, data.path(), 40, 10);
+
+    assert!(harness.command("winter.panel-demo:panel-demo"));
+    assert!(harness.panel_event(
+        "winter.panel-demo:panel1",
+        &PanelEvent {
+            kind: EventKind::Change,
+            id: "note".to_string(),
+            value: Some("remember me".to_string()),
+        },
+    ));
+
+    // A new engine on the same data reads the note back into the card.
+    let mut harness = Harness::start_with_data(&root, data.path(), 40, 10);
+    assert!(harness.command("winter.panel-demo:panel-demo"));
+    let panel = harness
+        .panels()
+        .get("winter.panel-demo:panel1")
+        .expect("the demo's card");
+    assert_eq!(input_value(&panel.root, "note").as_deref(), Some("remember me"));
 }

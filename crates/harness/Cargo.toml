@@ -13,12 +13,14 @@ description = "A headless shell that drives Winter's extension contract over a r
 extensions = { workspace = true, features = ["host", "harness"] }
 readout.workspace = true
 settings.workspace = true
+# A harness gives each run its own data directory, so an extension's persisted
+# state never leaks between cases or into the repository.
+tempfile.workspace = true
 # No pty, no notifications, no settings file: a pane's program is a `Queue`.
 winter = { path = "../winter", default-features = false }
 
 [dev-dependencies]
 serde_json.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -22,7 +22,7 @@ pub mod watch;
 pub use discover::{Loaded, Options, Report, Skipped, Source, discover};
 #[cfg(feature = "host")]
 pub use host::{Command, Engine, Event};
-pub use manifest::Manifest;
+pub use manifest::{Capabilities, Manifest};
 pub use watch::Stamps;
 
 /// A tab as an extension sees it.

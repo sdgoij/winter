@@ -9,5 +9,6 @@ mod compiled;
 mod dispatch;
 mod history;
 mod loading;
+mod storage;
 mod support;
 mod ui;
