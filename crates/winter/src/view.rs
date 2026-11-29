@@ -91,9 +91,14 @@ impl Selection {
             min_x: start_column.min(end_column),
             max_x: start_column.max(end_column) + 1,
             block_selection: self.block,
-            trim_trailing_whitespace: false,
+            // A line-wise copy ends at the last character a row holds, so its
+            // padding is discarded. A block copy keeps its columns: trimming
+            // would eat the rectangle's right edge.
+            trim_trailing_whitespace: !self.block,
             include_line_break: true,
-            format_wrapped_rows: true,
+            // A wrapped row continues the row above it unless the selection is
+            // a rectangle, where every row is copied on its own.
+            format_wrapped_rows: self.block,
             buffer_coordinates: true,
         };
         buffer.get_plain_text(&request)
@@ -388,7 +393,41 @@ mod tests {
         view.extend((2, 2));
 
         let selection = view.selection().expect("selection");
-        assert_eq!(selection.text(&buffer), "one   \r\n      \r\ntwo");
+        assert_eq!(selection.text(&buffer), "one\r\n\r\ntwo");
+    }
+
+    #[test]
+    fn a_line_selection_drops_each_rows_padding() {
+        let mut buffer = TextBuffer::with_dimensions(10, 3, 0);
+        buffer.write_string("hi");
+        buffer.cursor_mut().set_position(2, 0);
+        buffer.write_string("there");
+
+        let mut view = View::new();
+        view.select((0, 0), false);
+        view.extend((9, 2));
+
+        let selection = view.selection().expect("selection");
+        assert_eq!(selection.text(&buffer), "hi\r\n\r\nthere");
+    }
+
+    #[test]
+    fn a_line_selection_joins_wrapped_rows() {
+        let mut buffer = TextBuffer::with_dimensions(5, 2, 0);
+        for (row, text, wrap) in [(0, "abcde", true), (1, "fgh", false)] {
+            let row = buffer.get_row_at_screen_line_mut(row).expect("row is within the page");
+            row.set_wrap(wrap);
+            for (column, character) in text.chars().enumerate() {
+                row.write_char(column as i32, character, false);
+            }
+        }
+
+        let mut view = View::new();
+        view.select((0, 0), false);
+        view.extend((2, 1));
+
+        let selection = view.selection().expect("selection");
+        assert_eq!(selection.text(&buffer), "abcdefgh");
     }
 
     #[test]

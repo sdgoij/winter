@@ -13,6 +13,7 @@ directory keeps the record — the *why* and the *when*.
 | [macos-shell-scope.md](macos-shell-scope.md) | The macOS shell's scope, its module map, the AppKit traps that cost time, and the named follow-ups (ADR 072). |
 | [extensions-scope.md](extensions-scope.md) | The extension surface: what exists, how a script and a compiled module reach the shell, and what is still open (ADR 086). |
 | [slag-static-import-resolution.md](slag-static-import-resolution.md) | A proposal to the engine: a host resolver for static import specifiers, so an extension's imports can be relative to the importing file. |
+| [copy-line-padding.md](copy-line-padding.md) | The investigation of a copied line selection keeping its row padding: the hand-built copy request that skipped trimming, and the test that had blessed it. |
 | [../.agents/skills/](../.agents/skills/) | Not part of this record: procedures that have been walked — porting a module, testing, the WinUI, macOS and Linux shells, commit messages. |
 
 The C++ source being ported is Microsoft's Windows Terminal. It is not vendored;
