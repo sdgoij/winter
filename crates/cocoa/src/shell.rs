@@ -205,6 +205,13 @@ pub(crate) struct Shell {
     scrollbar_pane: Option<PaneId>,
     /// The cell the pointer is over, so a wheel can be aimed at a program.
     pointer_cell: Option<(i32, i32)>,
+    /// The pointer is over a link, so the view draws the hand and the chord's
+    /// tooltip.
+    link_pointer: bool,
+    /// The last press was spent on a link, so its release goes to nobody.
+    link_press: bool,
+    /// The URL a link press asked the shell's owner to open.
+    open_requested: Option<String>,
     /// Fractional trackpad scrolling waiting to make a row.
     wheel_pixels: f64,
     /// The menu the view asked for, until the controller takes it.
@@ -303,6 +310,9 @@ impl Shell {
             divider: None,
             scrollbar_pane: None,
             pointer_cell: None,
+            link_pointer: false,
+            link_press: false,
+            open_requested: None,
             wheel_pixels: 0.0,
             menu_requested: false,
             settings_requested: false,
@@ -1654,6 +1664,46 @@ impl Shell {
         }
     }
 
+    /// The link under a pane cell, if one is there.
+    ///
+    /// The cell is a screen cell; a link lives in document coordinates, so the
+    /// view's scroll is added before the buffer is asked.
+    fn link_at_cell(&mut self, pane_id: PaneId, cell: (i32, i32)) -> Option<winter::links::Link> {
+        let (column, row) = cell;
+        let tab = self.tabs.active_mut()?;
+        let pane = tab.pane_mut(pane_id)?;
+        let history = pane.control.max_scroll();
+        let document = input::screen_to_document(history, pane.view.scroll(), row);
+        pane.control.link_at(document, column)
+    }
+
+    /// Whether the pointer is over a link, so the view can show the hand and
+    /// the tooltip that names the chord.
+    pub(crate) fn link_hovered(&self) -> bool {
+        self.link_pointer
+    }
+
+    /// Takes the URL a link press asked the shell's owner to open.
+    pub(crate) fn take_open_request(&mut self) -> Option<String> {
+        self.open_requested.take()
+    }
+
+    /// Records whether the pointer is over a link.
+    fn hover_link(&mut self, point: (f64, f64)) {
+        let cell = {
+            let Some((pane_id, rect)) = self.pane_at(point) else {
+                self.link_pointer = false;
+                return;
+            };
+            let Some(pane) = self.tabs.active().and_then(|tab| tab.pane(pane_id)) else {
+                self.link_pointer = false;
+                return;
+            };
+            self.cell_in(pane, rect, point).map(|cell| (pane_id, cell))
+        };
+        self.link_pointer = cell.is_some_and(|(pane_id, cell)| self.link_at_cell(pane_id, cell).is_some());
+    }
+
     /// Handles a press, returning whether it was consumed.
     ///
     /// `false` from the strip means the view should drag the window; `false`
@@ -1716,6 +1766,24 @@ impl Shell {
         let forward = input::forwards_to_application(tracking, modifiers.shift);
         self.pointer_cell = cell;
 
+        // Command+click on a link opens it and goes no further: the program
+        // does not see the press and no selection starts. The link may be an
+        // OSC 8 hyperlink or a URL the row's text holds. Control is the
+        // platform's secondary click and Option already selects a block, so
+        // Command is the chord macOS reserves for following a link.
+        if button == MouseButton::Left
+            && modifiers.command
+            && let Some(link) = cell.and_then(|cell| self.link_at_cell(pane_id, cell))
+        {
+            self.open_requested = Some(link.url);
+            self.link_press = true;
+            self.press = None;
+            self.press_pane = None;
+            self.last_mouse_cell = None;
+            self.link_pointer = true;
+            return true;
+        }
+
         if button != MouseButton::Left && !forward {
             self.paste_clipboard();
             return true;
@@ -1756,8 +1824,15 @@ impl Shell {
             self.press = None;
             self.press_pane = None;
         } else if count == 2 {
-            let text = pane.control.row_text(position.1);
-            pane.view.select_word(&text, position);
+            // A link is one thing to double-click, even though the delimiters
+            // its text contains are what a word selection stops at.
+            if let Some(link) = pane.control.link_at(position.1, position.0) {
+                pane.view.select((link.start, position.1), false);
+                pane.view.extend((link.end, position.1));
+            } else {
+                let text = pane.control.row_text(position.1);
+                pane.view.select_word(&text, position);
+            }
             self.press = None;
             self.press_pane = None;
         } else {
@@ -1775,6 +1850,7 @@ impl Shell {
         if self.palette.open {
             return;
         }
+        self.link_pointer = false;
         if let Some(from) = self.tab_drag {
             if !buttons.left {
                 self.tab_drag = None;
@@ -1822,6 +1898,16 @@ impl Shell {
         }
 
         self.hover(point);
+        self.hover_link(point);
+        // A press spent on a link withheld itself from the program, so the
+        // moves while its button is held are withheld too. A move with the
+        // button already up means its release was missed, so the press ends.
+        if self.link_press {
+            if !buttons.left {
+                self.link_press = false;
+            }
+            return;
+        }
         if point.1 < STRIP_HEIGHT {
             return;
         }
@@ -1932,6 +2018,15 @@ impl Shell {
         if self.palette.open {
             return;
         }
+        // A press spent on a link is spent entirely: the program never saw it,
+        // so it must not see the release either.
+        if self.link_press {
+            self.link_press = false;
+            self.press = None;
+            self.press_pane = None;
+            self.last_mouse_cell = None;
+            return;
+        }
         if self.tab_drag.take().is_some() {
             return;
         }
@@ -2018,6 +2113,7 @@ impl Shell {
         self.hover = None;
         self.hovered_tab = None;
         self.hovered_close = None;
+        self.link_pointer = false;
     }
 
     /// Whether the pointer is over the new-tab button.

@@ -13,12 +13,12 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibilityRole, NSAccessibilityTextAreaRole, NSEvent, NSEventModifierFlags, NSTextInputClient, NSTrackingArea,
-    NSTrackingAreaOptions, NSView,
+    NSAccessibilityRole, NSAccessibilityTextAreaRole, NSCursor, NSEvent, NSEventModifierFlags, NSTextInputClient,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString,
-    NSUInteger,
+    NSUInteger, NSURL,
 };
 
 use term::input::Key;
@@ -27,6 +27,9 @@ use winter::input::{self, Modifiers};
 use super::chrome::{self, ChromeState, STRIP_HEIGHT};
 use super::keys;
 use super::shell::{INITIAL_GRID, Shell};
+
+/// What the pointer's tooltip says over a link.
+const LINK_TOOLTIP: &str = "Command-click to follow the link";
 
 /// The view's instance state.
 pub struct Ivars {
@@ -44,6 +47,9 @@ pub struct Ivars {
     /// `WINTER_SCREENSHOT` is capturing, so the content is painted here even
     /// when the layers would otherwise have it.
     capturing: Cell<bool>,
+    /// The pointer is drawn as a hand, so a motion that does not change it does
+    /// not set the cursor again.
+    link_cursor: Cell<bool>,
 }
 
 define_class!(
@@ -293,6 +299,7 @@ define_class!(
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
+            self.show_link_pointer(false);
             self.ivars().shell.borrow_mut().pointer_left();
             self.setNeedsDisplay(true);
         }
@@ -516,6 +523,7 @@ impl TerminalView {
             committed: Cell::new(false),
             layered: Cell::new(false),
             capturing: Cell::new(false),
+            link_cursor: Cell::new(false),
         });
         // SAFETY: NSView's designated initializer, called on the main thread
         // with an allocated instance of this subclass.
@@ -576,6 +584,11 @@ impl TerminalView {
             .shell
             .borrow_mut()
             .pointer_pressed(point, button, buttons, modifiers);
+        // A press spent on a link raises the open request; the shell does not
+        // call AppKit itself.
+        if let Some(url) = self.ivars().shell.borrow_mut().take_open_request() {
+            open_url(&url);
+        }
         if !handled {
             // Empty strip: the title bar's own drag, so the window still moves
             // where there is no tab.
@@ -608,8 +621,25 @@ impl TerminalView {
         let buttons = event_buttons();
         let mut shell = self.ivars().shell.borrow_mut();
         shell.pointer_moved(point, buttons, modifiers);
+        let over = shell.link_hovered();
         drop(shell);
+        self.show_link_pointer(over);
         self.setNeedsDisplay(true);
+    }
+
+    /// Draws the pointer as a hand over a link, naming the chord that follows
+    /// it in the tooltip.
+    fn show_link_pointer(&self, over: bool) {
+        if self.ivars().link_cursor.replace(over) == over {
+            return;
+        }
+        if over {
+            NSCursor::pointingHandCursor().set();
+            self.setToolTip(Some(&NSString::from_str(LINK_TOOLTIP)));
+        } else {
+            NSCursor::arrowCursor().set();
+            self.setToolTip(None);
+        }
     }
 
     fn release(&self, event: &NSEvent, button: isize) {
@@ -625,6 +655,14 @@ impl TerminalView {
         drop(shell);
         self.setNeedsDisplay(true);
     }
+}
+
+/// Opens `url` with the system handler, the same opener the About menu uses.
+fn open_url(url: &str) -> bool {
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else {
+        return false;
+    };
+    NSWorkspace::sharedWorkspace().openURL(&url)
 }
 
 fn mouse_button(number: isize) -> term::input::MouseButton {

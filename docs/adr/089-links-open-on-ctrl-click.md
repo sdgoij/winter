@@ -5,7 +5,8 @@ Status: Accepted.
 - Date: 2026-11-28
 - Related: `crates/winter/src/links.rs`, `crates/winter/src/term_control.rs`,
   `crates/buffer/src/hyperlinks.rs`, `crates/gtk4/src/lib.rs`,
-  `crates/winui/src/app.rs`; ADRs 014, 086, 087
+  `crates/winui/src/app.rs`, `crates/cocoa/src/shell.rs`,
+  `crates/cocoa/src/view.rs`; ADRs 014, 086, 087
 
 ## Context
 
@@ -37,7 +38,7 @@ path, so it belongs to the core.
    kept only when it is balanced inside the URL.
 2. **A bare domain is not detected.** `example.com` is indistinguishable from a
    filename, a package name or a ratio in a terminal, and a wrong guess turns
-   an ordinary ctrl+click into a browser tab. A user who wants it can print
+   an ordinary modified click into a browser tab. A user who wants it can print
    the scheme, or a future setting can opt in.
 3. **`Control::link_at(document_row, column)`** answers the link a shell cell
    names. An OSC 8 id wins over text detection, because the program said
@@ -45,24 +46,24 @@ path, so it belongs to the core.
    widened across every contiguous cell that carries the same id. Otherwise the
    row's text is searched. The row is a document row, so a link in the
    scrollback is found the same way as one on the screen.
-4. **The shells check Ctrl at the press**, after the divider and scrollbar have
-   had their say and before a mouse-tracking program or a selection sees it. A
-   press that names a link opens it and is consumed; no selection starts, and
-   neither the press nor its release reaches the program. The opener is the one
-   the shell already uses for an extension's `app.openUrl` (`gio::AppInfo` on
-   GTK, the permitted `ShellExecuteW` module on WinUI, `NSWorkspace` when macOS
-   is wired).
+4. **The shells check the platform's chord at the press** — Ctrl on GTK and
+   WinUI, Command on macOS — after the divider and scrollbar have had their
+   say and before a mouse-tracking program or a selection sees it. A press that
+   names a link opens it and is consumed; no selection starts, and neither the
+   press nor its release reaches the program. The opener is the one the shell
+   already uses for an extension's `app.openUrl` (`gio::AppInfo` on GTK, the
+   permitted `ShellExecuteW` module on WinUI, `NSWorkspace` on macOS).
 5. **The pointer says the link is clickable.** GTK shows a hand cursor and the
    tooltip `Ctrl+click to follow the link` whenever a link is under the pointer,
-   not only while Ctrl is held. WinUI draws the same tooltip as a window-level
-   overlay, placed with the pointer's window coordinates, because
-   `ToolTipService` does not surface over the swap chain. It does not change the
-   cursor: `windows-reactor-pre` 0.108 exposes no cursor property, and WinUI 3's
-   input stack ignores `SetCursor` — a trace showed the call succeeding on the
-   XAML thread every tick while the screen kept drawing the arrow. The supported
-   override is `UIElement.ProtectedCursor`, which needs a binding that projects
-   it or a WinRT shim; that is its own change. macOS has the core API and no
-   pointer path yet.
+   not only while the chord is held. macOS does the same with the pointing-hand
+   cursor and `Command-click to follow the link`. WinUI draws the same tooltip
+   as a window-level overlay, placed with the pointer's window coordinates,
+   because `ToolTipService` does not surface over the swap chain. It does not
+   change the cursor: `windows-reactor-pre` 0.108 exposes no cursor property,
+   and WinUI 3's input stack ignores `SetCursor` — a trace showed the call
+   succeeding on the XAML thread every tick while the screen kept drawing the
+   arrow. The supported override is `UIElement.ProtectedCursor`, which needs a
+   binding that projects it or a WinRT shim; that is its own change.
 6. **A detected URL is painted as a link.** `TerminalData::refresh` styles the
    frame's copy — never the terminal's buffer — with the palette's bright blue
    and a single underline, before the renderer reads it. The colour is an
@@ -77,11 +78,14 @@ path, so it belongs to the core.
 
 ## Rationale
 
-- **Ctrl in both shells.** It is the Windows Terminal and GNOME Terminal chord,
-  and both shells also bind Ctrl combinations for their own actions, which the
-  press path does not consult. macOS is expected to choose Command when its
-  pointer path is wired; the core API takes a decision from the shell, not a
-  key.
+- **Ctrl on GTK and WinUI, Command on macOS.** Ctrl is the Windows Terminal and
+  GNOME Terminal chord, and both shells also bind Ctrl combinations for their
+  own actions, which the press path does not consult. macOS reserves
+  Control+click for the system's secondary click, and Winter already spends
+  Option+click on block selection, so Command+click is the chord that follows a
+  link without taking a platform gesture; it is also what Terminal.app, iTerm2
+  and the common editors use. The core API takes a decision from the shell, not
+  a key.
 - **Ctrl+click wins over a mouse-tracking program.** A program that tracks the
   mouse already loses Shift+press to the shell's own forwarding rule (ADR 048);
   a chord the terminal reserves for itself is the same trade. The alternative —
@@ -96,17 +100,18 @@ path, so it belongs to the core.
 
 ## Consequences
 
-- A Ctrl+click that opens a link is not delivered to a tracking program, and
-  its release is withheld too, and it does not start a selection. A Ctrl+click
+- A chord+click that opens a link is not delivered to a tracking program, and
+  its release is withheld too, and it does not start a selection. A chord+click
   that misses a link behaves exactly as before.
 - A URL that wraps onto the next row is found on neither row. Joining rows needs
   the buffer's wrap flags, which a row of text does not carry.
 - The detected span is the units the pointer compares against, so a wide
   character inside a URL (technically invalid, but printable) occupies two
   columns and the click target matches what is drawn.
-- Only WinUI and GTK have the pointer path wired in this slice. macOS has the
-  core API, the painting and the double-click selection for free through
-  `TerminalData` and `Surface`, and no pointer change yet.
+- All three shells open a link on their chord: Ctrl+click on GTK and WinUI,
+  Command+click on macOS. macOS draws the pointing-hand cursor and the native
+  tooltip over a link, and leaves Control+click (the secondary click) and
+  Option+click (block selection) alone.
 - WinUI has the tooltip but not the hand pointer. A trace of the window, XAML
   content and input-site windows showed them all on the shell's thread, with
   `SetCursor` reporting the hand and the screen still showing the arrow: WinUI
@@ -129,9 +134,11 @@ path, so it belongs to the core.
 |---|---|
 | An extension that opens URLs from the palette | No pointer event and no cell decoration in the extension API (ADR 086); it would guess at the link |
 | A regex crate for URL shapes | One more dependency for a scan that fits in a page, and the shapes a terminal should accept are deliberately narrower than RFC 3986 |
-| Detect bare domains (`example.com`, `1.2.3.4`) | False positives in logs, filenames and ratios; the cost of a wrong ctrl+click is a browser tab |
+| Detect bare domains (`example.com`, `1.2.3.4`) | False positives in logs, filenames and ratios; the cost of a wrong modified click is a browser tab |
 | Underline the link under the pointer in this slice | Needs a renderer field and a member on the Direct2D, OpenGL, Metal and software backends; a permanent link style and the hand pointer say "clickable" without one |
 | Show the hand only while Ctrl is held | A link would look like ordinary text until the chord is pressed, and the tooltip could not teach the chord |
+| Control+click on macOS | It is the system's secondary click; spending it on links would take that gesture from the platform and from any future context menu |
+| Option+click on macOS | Winter already spends Option at the press on block selection |
 | Set the link attributes on the terminal's buffer | A copy or a search would carry a colour the program never wrote, and the program's own re-rendering would fight it |
 | Reuse the renderer's `HyperlinkUnderline` for a detected URL | That dash means "the program declared an OSC 8 link"; a detected URL is the terminal's guess and should not look identical |
 | Open on release instead of press | A press that starts a drag would still have to reserve the release, and every shell's press path is where the other chords are decided |

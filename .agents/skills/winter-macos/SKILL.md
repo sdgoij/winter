@@ -130,8 +130,10 @@ pane** row closes a pane, ⌘⌥arrows move
 focus and a divider drags; Escape closes the find field; ⌘⇧P opens the palette,
 typing narrows it, the arrows move and Enter runs; ⇧wheel scrolls history
 while a tracking program still gets the wheel; ⌘C copies a selection and plain
-⌃C interrupts; a saved `settings.toml` reaches the scheme and font within a
-second.
+⌃C interrupts; ⌘-click a URL or an OSC 8 hyperlink opens it, with a
+pointing-hand cursor and a `Command-click to follow the link` tooltip, while
+⌃-click stays the secondary click and ⌥-drag still selects a block; a saved
+`settings.toml` reaches the scheme and font within a second.
 
 ## Traps
 
@@ -231,6 +233,11 @@ second.
   field.
 - **The find field needs `NSSearchFieldDelegate`.** Escape arrives in
   `control:textView:doCommandBySelector:` as `cancelOperation:`.
+- **The link hand and tooltip are the view's.** `Shell` records
+  `link_hovered`; `TerminalView::mouseMoved` sets `NSCursor.pointingHandCursor`
+  and the view's `toolTip`, and `mouseExited:` clears both. Do not set a cursor
+  from `shell.rs`, and do not spend Control or Option on the link: Control is
+  the secondary click and Option is block selection (ADR 089).
 - **The shell raises requests; it does not call AppKit.** The menu and the
   settings window are opened from the controller on the next tick, because the
   view holds the same `Rc<RefCell<Shell>>` and a callback would re-enter it.
