@@ -3,8 +3,8 @@
 //
 //   WINTER_EXT=1 WINTER_EXTENSIONS=extensions cargo run -p app
 //
-// then run "Panel demo: toggle the card". macOS has no overlay renderer yet, so
-// it refuses the panel and logs the refusal.
+// then run "Panel demo: toggle the card". macOS draws the card too, and the
+// live check opens it with `WINTER_OPEN_PANEL=1` (ADR 090).
 //
 // Nothing here changes the terminal except `winter.tabs.select`, which the list
 // asks for explicitly; the card is an observation with controls.

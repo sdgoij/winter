@@ -5,7 +5,7 @@
 - Related: `crates/extensions` (`lib.rs`, `host.rs`, `host/tests`), `crates/harness`,
   `crates/settings/src/actions.rs`,
   `crates/winter/src/{grid,term_control}.rs`, `crates/winui/src/{app,extension}.rs`,
-  `crates/gtk4/src/{lib,extension}.rs`, `crates/cocoa/src/{shell,extension}.rs`;
+  `crates/gtk4/src/{lib,extension}.rs`, `crates/cocoa/src/{shell,extension,panels}.rs`;
   ADRs 086, 088, 089; `docs/extensions-scope.md`
 
 ## Context
@@ -112,15 +112,19 @@ Two further constraints already exist:
   the window runs, and a refused call is logged.
 - The UI's shared half is in: `extensions::ui` holds the nodes, the caps and
   the validation, `winter.ui.panel()` queues a tree, and `Engine::panel_event`
-  returns an interaction to the handler that asked. WinUI and GTK draw it: the
-  WinUI shell keeps the panels and rebuilds each card into the pane's grid on
-  every view, and GTK adds a card to its overlay, both replacing a panel by id
-  and dropping an extension's panels when its engine is rebuilt. Focus inside a
-  WinUI card is reported to the shell, so the pane's preview key handler does
-  not also send the key to the terminal behind it. macOS is the renderer still
-  missing. An `image` node is validated against the manifest's declared assets,
-  and the engine hands their bytes over with the tree, so both shells draw it:
-  WinUI through an encoded `Image` source and GTK through a `gdk::Texture`.
+  returns an interaction to the handler that asked. All three shells draw it:
+  WinUI keeps the panels and rebuilds each card into the pane's grid on every
+  view, GTK adds a card to its overlay, and macOS builds AppKit controls into a
+  card the controller rebuilds when the shell's panel revision changes. Every
+  shell replaces a panel by id and drops an extension's panels when its engine
+  is rebuilt. Focus inside a WinUI card is reported to the shell, so the pane's
+  preview key handler does not also send the key to the terminal behind it; on
+  macOS the controls are in the responder chain, and a card rebuild hands the
+  keyboard back to the terminal unless the palette or the find bar is open. An
+  `image` node is validated against the manifest's declared assets, and the
+  engine hands their bytes over with the tree, so all three shells draw it:
+  WinUI through an encoded `Image` source, GTK through a `gdk::Texture`, and
+  macOS through an `NSImage`.
 - The read side every shell shares — rows, cursor, scroll and modes — is in
   `readout`, the one crate above both `winter` and `extensions`, so a shell keeps
   only finding its focused pane and taking the snapshot.
@@ -133,10 +137,12 @@ Two further constraints already exist:
 - A `side` panel is a widget beside the pane, not a card over it: the pane
   area shrinks by the column's width and the grid re-fits. A shell caps the
   column at the panel's width and wraps its text, so a long unbroken path
-  cannot widen the dock. The tab strip stays as wide as the window, so `right`
-  is the default edge: it is the edge where the first tab still sits above the
-  first cell. A `left` dock offsets the pane from the strip's origin, which a
-  shell may match up later rather than today.
+  cannot widen the dock. All three shells draw the dock as a column beside the
+  panes, which shrink and re-fit the grid; macOS takes the column out of its
+  pane area before a pane's cell count is computed. The tab strip stays as wide
+  as the window, so `right` is the default edge: it is the edge where the first
+  tab still sits above the first cell. A `left` dock offsets the pane from the
+  strip's origin, which a shell may match up later rather than today.
 - Tests: the contract is exercised twice without a window. The loader's suite
   substitutes the shell with a recording `Host` and runs the real `Engine` and
   bootstrap, with a direct eval seam for the cases a scripted event cannot

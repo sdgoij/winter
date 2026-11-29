@@ -6,6 +6,7 @@
 //! into AppKit work. That keeps the rules the WinUI and GTK shells share in the
 //! same shape, and leaves a headless test able to exercise the geometry.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -20,6 +21,8 @@ use server::pty::{PtyCommand, PtySize};
 use term::input::{Key, MouseButton, MouseButtons, MouseEvent, MouseEventKind, WHEEL_DELTA, WheelAxis};
 use types::text_color::ColorType;
 use utils::Size;
+
+use extensions::ui;
 
 use winter::find::FindBar;
 use winter::input;
@@ -152,6 +155,13 @@ pub(crate) struct Tick {
     pub(crate) redraw: bool,
 }
 
+/// One extension panel the view draws: the tree and the bytes of the assets it
+/// names, kept together so a rebuild is one lookup (ADR 090).
+pub(crate) struct OpenPanel {
+    pub(crate) panel: ui::Panel,
+    pub(crate) assets: ui::Assets,
+}
+
 /// The shell's state.
 pub(crate) struct Shell {
     pub(crate) tabs: Tabs<Tab>,
@@ -205,6 +215,11 @@ pub(crate) struct Shell {
     scrollbar_pane: Option<PaneId>,
     /// The cell the pointer is over, so a wheel can be aimed at a program.
     pointer_cell: Option<(i32, i32)>,
+    /// The extension panels the view draws, by the id the engine assigned.
+    pub(crate) panels: BTreeMap<String, OpenPanel>,
+    /// Bumped when a panel is shown, replaced or closed, so the view rebuilds
+    /// its cards on the next tick.
+    panels_revision: u64,
     /// The pointer is over a link, so the view draws the hand and the chord's
     /// tooltip.
     link_pointer: bool,
@@ -310,6 +325,8 @@ impl Shell {
             divider: None,
             scrollbar_pane: None,
             pointer_cell: None,
+            panels: BTreeMap::new(),
+            panels_revision: 0,
             link_pointer: false,
             link_press: false,
             open_requested: None,
@@ -453,12 +470,89 @@ impl Shell {
             .collect()
     }
 
-    /// The window's content area, below the strip.
-    fn pane_area(&self) -> NSRect {
-        chrome::pane_rect(NSRect::new(
+    /// The window's content area, below the strip, after the side panels have
+    /// taken their columns.
+    pub(crate) fn pane_area(&self) -> NSRect {
+        let area = chrome::pane_rect(NSRect::new(
             NSPoint::new(0.0, 0.0),
             NSSize::new(self.size.0, self.size.1),
-        ))
+        ));
+        let left = self.side_width(ui::Edge::Left);
+        let right = self.side_width(ui::Edge::Right);
+        NSRect::new(
+            NSPoint::new(area.origin.x + left, area.origin.y),
+            NSSize::new((area.size.width - left - right).max(1.0), area.size.height),
+        )
+    }
+
+    /// The width a side panel takes on `edge`, or zero when none docks there.
+    ///
+    /// Panels on one edge share the column, so its width is the widest one.
+    pub(crate) fn side_width(&self, edge: ui::Edge) -> f64 {
+        self.panels
+            .values()
+            .filter(|open| open.panel.slot == ui::Slot::Side && open.panel.edge == edge)
+            .map(|open| f64::from(open.panel.width.unwrap_or(ui::SIDE_WIDTH)))
+            .fold(0.0, f64::max)
+    }
+
+    /// The window's content size in points.
+    pub(crate) fn size(&self) -> (f64, f64) {
+        self.size
+    }
+
+    /// Every open panel, in identifier order, with the assets its tree names.
+    pub(crate) fn panels(&self) -> &BTreeMap<String, OpenPanel> {
+        &self.panels
+    }
+
+    /// A counter that changes whenever a panel is shown, replaced or closed.
+    pub(crate) fn panels_revision(&self) -> u64 {
+        self.panels_revision
+    }
+
+    /// Stores a panel the engine validated, replacing one with the same id.
+    pub(crate) fn show_panel(&mut self, id: &str, panel: ui::Panel, assets: ui::Assets) {
+        let side = panel.slot == ui::Slot::Side;
+        let existed = self
+            .panels
+            .insert(id.to_string(), OpenPanel { panel, assets })
+            .is_some();
+        self.panels_revision = self.panels_revision.wrapping_add(1);
+        if side || existed {
+            self.refit_panes();
+        }
+    }
+
+    /// Drops the panel `id`, answering whether it was open.
+    pub(crate) fn close_panel(&mut self, id: &str) -> bool {
+        let Some(open) = self.panels.remove(id) else {
+            return false;
+        };
+        self.panels_revision = self.panels_revision.wrapping_add(1);
+        if open.panel.slot == ui::Slot::Side {
+            self.refit_panes();
+        }
+        true
+    }
+
+    /// Drops every panel, for an engine rebuild that invalidates them (ADR 090).
+    pub(crate) fn close_all_panels(&mut self) {
+        if self.panels.is_empty() {
+            return;
+        }
+        let side = self.panels.values().any(|open| open.panel.slot == ui::Slot::Side);
+        self.panels.clear();
+        self.panels_revision = self.panels_revision.wrapping_add(1);
+        if side {
+            self.refit_panes();
+        }
+    }
+
+    /// Re-fits every pane after a dock took or gave back its column.
+    fn refit_panes(&mut self) {
+        let scale = f64::from(finite_scale(self.scale));
+        self.apply_grid(chrome::pane_grid(self.pane_area(), scale, self.cell));
     }
 
     /// The focused pane's terminal pixels, when the view blits them.
@@ -607,8 +701,10 @@ impl Shell {
             self.rebuild_face();
         }
 
-        let bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size.0, size.1));
-        self.apply_grid(chrome::grid_for(bounds, f64::from(scale), self.cell));
+        let scale = f64::from(finite_scale(self.scale));
+        // The panes share what a side panel has not taken, so the whole-content
+        // grid a new tab opens at follows the docks too.
+        self.apply_grid(chrome::pane_grid(self.pane_area(), scale, self.cell));
     }
 
     /// Replaces every pane's renderer with one whose face is `scale` times the

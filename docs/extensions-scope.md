@@ -526,20 +526,21 @@ copyable enum.
     `close` handle, the engine queues the tree as `Panel`/`ClosePanel`, refuses
     the invalid and the fifth panel with a log line, and `Engine::panel_event`
     delivers `{ kind, id, value }` back to the handler that asked. The harness
-    records panels so the path is proven. WinUI and GTK draw them: a panel is a
-    card in the pane's overlay, replaced by id, and dropped when the owning
-    extension's engine is rebuilt; a WinUI card reports focus so its fields keep
-    the keys from the terminal behind it. macOS is the remaining renderer. An
-    `image` node is validated against the manifest's declared assets, and the
-    engine hands their bytes over with the tree, so both shells draw it. The
+    records panels so the path is proven. All three shells draw them: a panel is
+    a card in the pane's overlay, replaced by id, and dropped when the owning
+    extension's engine is rebuilt. WinUI reports a card's focus so its fields
+    keep the keys from the terminal behind it; macOS puts AppKit controls in the
+    responder chain and hands the keyboard back to the terminal after a rebuild.
+    An `image` node is validated against the manifest's declared assets, and the
+    engine hands their bytes over with the tree, so every shell draws it. The
     four read mappings every shell shared — rows, cursor, scroll and modes —
     live in `readout`, the one crate above both `winter` and `extensions`. A
-    panel is an `overlay` card or a `side` dock: WinUI and GTK draw the dock as
-    a column beside the panes, which shrink and re-fit the grid, and cap the
+    panel is an `overlay` card or a `side` dock: all three shells draw the dock
+    as a column beside the panes, which shrink and re-fit the grid, and cap the
     column at the panel's width so a long path wraps instead of widening it.
     The tab strip spans the window, so a dock defaults to the right edge, where
     the first tab stays aligned with the first cell; a left dock sits outside
-    the strip's origin. macOS is the remaining renderer for both slots.
+    the strip's origin.
 13. Persistent state, `winter.storage` — a manifest opts in with
     `[capabilities] storage = true`. The engine keeps a capped map (64-byte keys,
     16 KiB values, 256 entries, 256 KiB total) in

@@ -219,6 +219,9 @@ impl Shell {
     /// saved, and by a screen that installed or removed a directory (ADR 088).
     pub(crate) fn reload_extensions(&mut self) {
         let settings = self.settings().extensions.clone();
+        // The old engine owns every panel's handler, so its cards cannot
+        // survive the rebuild (ADR 090).
+        self.close_all_panels();
         if !enabled(settings.enabled) {
             self.extensions = None;
             return;
@@ -308,6 +311,25 @@ impl Shell {
         };
         let mut engine = std::mem::take(&mut holder.engine);
         engine.run(self, key);
+        let logs = engine.take_logs();
+        holder.engine = engine;
+        self.extensions = Some(holder);
+        for line in logs {
+            eprintln!("winter: {line}");
+        }
+    }
+
+    /// Delivers a panel interaction to the extension that owns the panel.
+    ///
+    /// The engine applies whatever the handler queued before returning, so a
+    /// re-render lands in the shell's panel store and the next tick rebuilds the
+    /// card (ADR 090).
+    pub(crate) fn deliver_panel_event(&mut self, panel: &str, event: extensions::ui::Event) {
+        let Some(mut holder) = self.extensions.take() else {
+            return;
+        };
+        let mut engine = std::mem::take(&mut holder.engine);
+        engine.panel_event(self, panel, &event);
         let logs = engine.take_logs();
         holder.engine = engine;
         self.extensions = Some(holder);
@@ -486,6 +508,15 @@ impl extensions::Host for Shell {
             return false;
         };
         NSWorkspace::sharedWorkspace().openURL(&url)
+    }
+
+    fn set_panel(&mut self, id: &str, panel: &extensions::ui::Panel, assets: &extensions::ui::Assets) -> bool {
+        self.show_panel(id, panel.clone(), assets.clone());
+        true
+    }
+
+    fn close_panel(&mut self, id: &str) -> bool {
+        Shell::close_panel(self, id)
     }
 }
 

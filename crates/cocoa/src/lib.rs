@@ -31,8 +31,8 @@ use objc2_app_kit::{
     NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSBeep, NSBezelStyle,
     NSBitmapImageFileType, NSBitmapImageRepPropertyKey, NSButton, NSColor, NSControlTextEditingDelegate,
     NSEventModifierFlags, NSFont, NSMenu, NSMenuItem, NSScreen, NSSearchField, NSSearchFieldDelegate, NSTextAlignment,
-    NSTextField, NSTextFieldDelegate, NSTextView, NSTitlebarSeparatorStyle, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSTextField, NSTextFieldDelegate, NSTextView, NSTitlebarSeparatorStyle, NSView, NSWindow, NSWindowDelegate,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_foundation::{
     NSDictionary, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString,
@@ -51,6 +51,7 @@ pub(crate) mod frame;
 pub(crate) mod icon;
 pub(crate) mod keys;
 pub(crate) mod metal;
+pub(crate) mod panels;
 pub(crate) mod settings;
 pub(crate) mod shell;
 pub(crate) mod view;
@@ -243,6 +244,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os("WINTER_SPLIT").is_some() {
         shell.borrow_mut().split_pane(winter::layout::Axis::Horizontal);
         controller.sync_panes();
+    }
+    if let Ok(which) = std::env::var("WINTER_OPEN_PANEL") {
+        let key = if which == "side" {
+            "winter.panel-demo:side-demo"
+        } else {
+            "winter.panel-demo:panel-demo"
+        };
+        shell.borrow_mut().run_extension(key);
     }
     app.run();
 
@@ -463,6 +472,10 @@ struct ControllerIvars {
     palette: Retained<PaletteView>,
     palette_field: Retained<NSSearchField>,
     palette_shown: Cell<bool>,
+    /// The extension panels drawn over the view, and the revision they were
+    /// built from (ADR 090).
+    panels: RefCell<Vec<panels::Open>>,
+    panels_built: Cell<u64>,
     settings_window: RefCell<Option<Retained<settings::SettingsWindow>>>,
     extensions_window: RefCell<Option<Retained<extension_window::ExtensionsWindow>>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
@@ -543,6 +556,7 @@ define_class!(
 
             self.sync_find();
             self.sync_palette();
+            self.sync_panels(mtm);
             if tick.redraw {
                 self.ivars().view.setNeedsDisplay(true);
             }
@@ -841,6 +855,8 @@ impl Controller {
             palette,
             palette_field,
             palette_shown: Cell::new(false),
+            panels: RefCell::new(Vec::new()),
+            panels_built: Cell::new(0),
             settings_window: RefCell::new(None),
             extensions_window: RefCell::new(None),
             timer: RefCell::new(None),
@@ -943,6 +959,104 @@ impl Controller {
         let card = chrome::palette_rect(self.ivars().view.bounds(), rows);
         self.ivars().palette.setFrame(card);
         self.ivars().palette_field.setFrame(chrome::palette_field_rect(card));
+    }
+
+    /// Rebuilds the panel cards when the shell's store changed, then fits them
+    /// to the window.
+    fn sync_panels(&self, mtm: MainThreadMarker) {
+        let revision = self.ivars().shell.borrow().panels_revision();
+        if revision != self.ivars().panels_built.get() {
+            self.rebuild_panels(mtm);
+            self.ivars().panels_built.set(revision);
+        }
+        self.layout_panels();
+    }
+
+    /// Replaces every card with one built from the shell's current panels.
+    fn rebuild_panels(&self, mtm: MainThreadMarker) {
+        let old = std::mem::take(&mut *self.ivars().panels.borrow_mut());
+        for open in &old {
+            open.view().removeFromSuperview();
+        }
+        drop(old);
+
+        let shell = Rc::clone(&self.ivars().shell);
+        let entries: Vec<(String, extensions::ui::Panel, extensions::ui::Assets)> = {
+            let borrowed = shell.borrow();
+            borrowed
+                .panels()
+                .iter()
+                .map(|(id, open)| (id.clone(), open.panel.clone(), open.assets.clone()))
+                .collect()
+        };
+        let mut opens = Vec::with_capacity(entries.len());
+        // Below the find controls and the palette, above the grid's layers.
+        let anchor: &NSView = &self.ivars().search;
+        for (id, panel, assets) in entries {
+            let width = panels::width(&panel);
+            let open = panels::open(Rc::clone(&shell), &id, &panel, &assets, width, mtm);
+            self.ivars()
+                .view
+                .addSubview_positioned_relativeTo(open.view(), NSWindowOrderingMode::Below, Some(anchor));
+            opens.push(open);
+        }
+        *self.ivars().panels.borrow_mut() = opens;
+
+        // A rebuilt card is a fresh view, so a control that had the keyboard is
+        // gone. Give it back to the terminal unless the user is in a field this
+        // tick reopened.
+        let (palette, find) = {
+            let borrowed = shell.borrow();
+            (borrowed.palette_open(), borrowed.find_open())
+        };
+        if !palette && !find {
+            self.ivars().window.makeFirstResponder(Some(&self.ivars().view));
+        }
+    }
+
+    /// Fits a side panel to its dock band and an overlay to its anchor.
+    fn layout_panels(&self) {
+        let opens = self.ivars().panels.borrow();
+        if opens.is_empty() {
+            return;
+        }
+        let (area, size) = {
+            let shell = self.ivars().shell.borrow();
+            (shell.pane_area(), shell.size())
+        };
+        let left = opens
+            .iter()
+            .filter(|open| open.slot == extensions::ui::Slot::Side && open.edge == extensions::ui::Edge::Left)
+            .count();
+        let right = opens
+            .iter()
+            .filter(|open| open.slot == extensions::ui::Slot::Side && open.edge == extensions::ui::Edge::Right)
+            .count();
+        let (mut left_index, mut right_index) = (0, 0);
+        for open in opens.iter() {
+            match open.slot {
+                extensions::ui::Slot::Overlay => {
+                    open.card.setFrame(panels::anchor_rect(area, open.desired, open.anchor));
+                }
+                extensions::ui::Slot::Side => {
+                    let (x, index, count) = if open.edge == extensions::ui::Edge::Left {
+                        let index = left_index;
+                        left_index += 1;
+                        (0.0, index, left)
+                    } else {
+                        let index = right_index;
+                        right_index += 1;
+                        (size.0 - open.width, index, right)
+                    };
+                    let dock = NSRect::new(
+                        NSPoint::new(x, STRIP_HEIGHT),
+                        NSSize::new(open.width, (size.1 - STRIP_HEIGHT).max(1.0)),
+                    );
+                    let band = panels::band(dock, index, count);
+                    open.card.setFrame(band);
+                }
+            }
+        }
     }
 
     /// Closes the palette and gives the keyboard back to the pane.

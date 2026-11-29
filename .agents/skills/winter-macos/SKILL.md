@@ -26,8 +26,9 @@ belongs there.
 | `metal.rs` | The Metal content backend: drawable presentation, its glyph atlas and the offscreen readback |
 | `icon.rs` | A tab's program icon from `NSWorkspace`, and the drawn app mark, both cached |
 | `settings.rs` | Native settings window over the whole TOML document |
-| `extension.rs` | The `Host` the extension engine calls, the event pump, the discovery list the extensions window shows, and the load gate |
+| `extension.rs` | The `Host` the extension engine calls, the event pump, the discovery list the extensions window shows, and the load gate. |
 | `extension_window.rs` | The extensions window: a switch per extension, the master switch, and why a row is not running |
+| `panels.rs` | Extension panels: a native control per declarative node, the card and dock layout, and the action that returns an interaction to the shell |
 | `keys.rs` | Virtual-key codes and layout-character selection |
 
 The module declares the workspace's `unsafe` exemption for the AppKit and Metal
@@ -121,8 +122,10 @@ window (`winter-shot-extensions.png`; `=search` opens it on the Search tab,
 which is the one that fetches), `WINTER_OPEN_FIND=1` opens the find bar
 over the pane and `WINTER_OPEN_PALETTE=1` opens the command palette. `WINTER_SPLIT=1`
 splits the first tab, so a frame shows two panes, their prompts, the divider and
-the focused pane's border. A crash before the capture is the construction
-failure. Do not leave the PNGs in the tree.
+the focused pane's border. With `WINTER_EXT=1 WINTER_EXTENSIONS=extensions`,
+`WINTER_OPEN_PANEL=1` runs the panel demo's card command and `=side` runs its
+dock, so a frame shows the native controls and the shrunken pane. A crash before
+the capture is the construction failure. Do not leave the PNGs in the tree.
 
 On a machine with a display, check: click focuses the pane and typing reaches the
 shell; ⌘T/⌘W/⌘F/⌘,/⌘Q; ⌘D and ⇧⌘D split, ⇧⌘W or the palette's **Close
@@ -133,7 +136,10 @@ while a tracking program still gets the wheel; ⌘C copies a selection and plain
 ⌃C interrupts; ⌘-click a URL or an OSC 8 hyperlink opens it, with a
 pointing-hand cursor and a `Command-click to follow the link` tooltip, while
 ⌃-click stays the secondary click and ⌥-drag still selects a block; a saved
-`settings.toml` reaches the scheme and font within a second.
+`settings.toml` reaches the scheme and font within a second. With the panel
+demo open, Count increments and redraws, the toggle adds the button row, Enter
+in the note or a select change redraws, a tab row selects that tab, the link
+opens the browser, and Close closes the card or the dock (the pane grows back).
 
 ## Traps
 
@@ -238,6 +244,17 @@ pointing-hand cursor and a `Command-click to follow the link` tooltip, while
   and the view's `toolTip`, and `mouseExited:` clears both. Do not set a cursor
   from `shell.rs`, and do not spend Control or Option on the link: Control is
   the secondary click and Option is block selection (ADR 089).
+- **A panel's stack lays a child out in the stack's own coordinates.**
+  `panels.rs` measures each node once and writes frames with no Auto Layout; the
+  origin a stack gives a child is parent-relative. Adding the parent's origin
+  again pushes deep nodes (the list and the link) out of the card. A side
+  panel's dock column comes out of `Shell::pane_area`, so the grid re-fits when
+  it opens or closes.
+- **A panel card is rebuilt on a revision bump, not every tick.**
+  `Shell::panels_revision` changes when the engine renders, replaces or closes a
+  panel, and the controller rebuilds the AppKit controls only then; it lays the
+  cards out every tick. A rebuild gives the keyboard back to the terminal unless
+  the palette or the find bar is open.
 - **The shell raises requests; it does not call AppKit.** The menu and the
   settings window are opened from the controller on the next tick, because the
   view holds the same `Rc<RefCell<Shell>>` and a callback would re-enter it.
