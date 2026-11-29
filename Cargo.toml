@@ -96,7 +96,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 # The engine the extension host runs on. `docs/extensions-scope.md` records the
 # choice; the revision is pinned and `Cargo.lock` is the lock, as for any git
 # dependency.
-slag = { git = "https://github.com/sdgoij/slag", rev = "1c916dd24bf3ee45683cc9522d5213ffce9f0cc4" }
+slag = { git = "https://github.com/sdgoij/slag", rev = "08088b70781a81b96c322226c84d79bc77ab49f3" }
 tempfile = "3"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
