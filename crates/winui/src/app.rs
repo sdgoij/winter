@@ -97,10 +97,20 @@ const LINK_TOOLTIP: &str = "Ctrl+click to follow the link";
 /// A little taller than upstream's 24, so it fills most of the 28-DIP row it is
 /// centred in.
 const BUTTON_GROUP_HEIGHT: f64 = 26.0;
+/// The height the `TitleBar` template gives its root as soon as a header is
+/// set, in DIPs. The control's expanded height is not something the binding
+/// lets the shell read.
+const TITLEBAR_TEMPLATE_HEIGHT: f64 = 48.0;
+/// The title bar's height in DIPs.
+///
+/// A few DIPs taller than the new-tab group (26), and the system's standard
+/// caption height, so the caption buttons sit inside the row instead of
+/// reaching into the pane.
+const TITLEBAR_HEIGHT: f64 = 32.0;
 /// The tab row's height in DIPs.
 ///
-/// Four DIPs of the title bar's slot stay above it, which is the gap a tab
-/// leaves under the window's top edge.
+/// Four DIPs of the title bar stay around it, which is the gap a tab leaves
+/// under the window's top edge and above the pane.
 const TAB_ROW_HEIGHT: f64 = 28.0;
 /// How far a tab paints past its slot.
 ///
@@ -1309,27 +1319,35 @@ impl Component for Shell {
         // The Grid wrapping the header is only there so its width can be
         // measured, which is how the menu finds the buttons' left edge (ADR
         // 052), and so the row can sit at the bottom of the title bar's slot
-        // whatever height that turns out to be.
+        // whatever height that turns out to be. The bottom margin centres the
+        // header lower than the template's 48-DIP root would on its own: the
+        // root is centred in the shorter control, and the margin puts the row
+        // back at the pane (ADRs 069, 091).
         let header = Grid::new()
             .element_ref(&self.header)
             .vertical_alignment(VerticalAlignment::Bottom)
+            .margin(Thickness::new(
+                0.0,
+                0.0,
+                0.0,
+                TITLEBAR_TEMPLATE_HEIGHT - TITLEBAR_HEIGHT,
+            ))
             .children(vec![header_panel]);
 
         // The tab strip is the title bar, as in Windows Terminal: the TitleBar
         // control extends the client area and hands the system the drag region,
         // leaving room for the caption buttons on its right.
-        let title_bar = Border::new()
-            .background(row)
-            // This snapshot leaves an 8-DIP strip of the system caption title
-            // above the control's content; pulling the row up covers it
-            // (ADR 051).
-            .margin(Thickness::new(0.0, -8.0, 0.0, 0.0))
-            .content(
-                TitleBar::new()
-                    .is_back_button_visible(false)
-                    .is_pane_toggle_button_visible(false)
-                    .left_header(header),
-            );
+        let title_bar = Border::new().background(row).height(TITLEBAR_HEIGHT).content(
+            // The control's template sizes itself to the 48-DIP expanded
+            // height as soon as any header is set; an explicit height on
+            // the control is what keeps the row short, and the template
+            // centres its slots in that height (ADR 051).
+            TitleBar::new()
+                .height(TITLEBAR_HEIGHT)
+                .is_back_button_visible(false)
+                .is_pane_toggle_button_visible(false)
+                .left_header(header),
+        );
 
         // The pane takes the rest; the panel stays mounted, so switching tabs
         // never rebuilds the surface.

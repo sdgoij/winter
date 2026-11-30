@@ -192,6 +192,16 @@ and its `+` cannot be grouped with the drop-down.
   and a tab fills it (ADRs 067, 068). Do not go back to letting the slot stretch
   the tab: it does not, and the tab then leaves a band of title-bar colour above
   the pane.
+- The title bar is `TITLEBAR_HEIGHT` (32 DIP), set on the wrapping `Border` and
+  on the `TitleBar` control itself (ADR 091): the template gives its root a fixed
+  48-DIP expanded height as soon as a header is set, and an explicit height on
+  the control is the only thing that shortens the row. Because the template
+  centres its root in that height, the header `Grid` carries a
+  `TITLEBAR_TEMPLATE_HEIGHT - TITLEBAR_HEIGHT` bottom margin to bring the strip
+  back to the pane. Remove the height and the strip floats 10 DIP above the
+  pane; set only the height and the strip is clipped by the pane.
+- The 32 DIP is the system's standard caption height, so the caption buttons
+  stay inside the row instead of reaching into the pane.
 - Tabs are **equal width**, and each has an explicit `width` (ADR 068).
   `tab_room` is the pane less the new-tab group and the caption buttons;
   `MAX_TAB_WIDTH` is upstream's 240 cap and `MIN_TAB_WIDTH` is a tab's icon,
@@ -242,10 +252,10 @@ and its `+` cannot be grouped with the drop-down.
 - Drag-reorder is **not implemented** (ADR 064). `Tabs::reorder` is still there
   for when it is.
 
-The row carries a solid background and a `-8` DIP top margin: this snapshot
-leaves a strip of the system caption title above the control's content. Tabs and
-the button group stay interactive; the rest of the row drags the window. The
-window title remains the active tab's title for the taskbar.
+The row carries a solid background and is `TITLEBAR_HEIGHT` tall (there is no
+negative top margin: the explicit height replaced it). Tabs and the button
+group stay interactive; the rest of the row drags the window. The window title
+remains the active tab's title for the taskbar.
 
 ## Profiles and the drop-down
 

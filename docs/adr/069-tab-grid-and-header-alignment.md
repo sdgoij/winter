@@ -1,6 +1,6 @@
 # ADR 069 — A tab's parts are grid columns, and the header sits at the bottom
 
-- Status: Accepted
+- Status: Amended by 091 (the bar is pinned to 32 DIP)
 - Date: 2026-11-24
 - Related: `crates/winui/src/app.rs`, ADR 067, ADR 068
 
