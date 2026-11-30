@@ -1,6 +1,6 @@
 # ADR 054 — Kitty graphics ride APC, and the pty host decides
 
-- Status: Accepted
+- Status: Accepted; amended by 095 (query replies and the ConPTY input path)
 - Date: 2026-11-22
 - Related: `crates/vt/src/state_machine.rs`, `crates/term/src/output_engine.rs`, `crates/adapter/src/kitty_graphics.rs`, `crates/server/src/pty.rs`, ADR 005, ADR 016
 
@@ -51,14 +51,13 @@ into the frame, so the image path below the protocol existed and was unused.
   passthrough flag (`0x8`, which the SDK defines as a glyph-width flag) changes
   that. Windows Terminal 1.25 displays sixel because it does not use the system
   ConPTY: it launches the `OpenConsole.exe` bundled in its own package as the
-  console host. Until this port does the same, a Windows client cannot deliver
-  an image to it, so `reverie-amidst-ruins` cannot render here yet.
+  console host. ADR 055 added that host for output, and ADR 095 added the input
+  path a query reply needs.
 - The protocol support is not a stub: every layer is unit-tested, and the
   adapter and term tests paint a real RGBA payload into the buffer's bands.
 - Only the listed subset is implemented. PNG payloads, z-index, unicode
-  placeholders, animations, and kitty's query/reply handshake are ignored, and
-  a program that waits for an `OK` reply will wait forever (the game asks for
-  silence with `q=1`).
+  placeholders, animations, `a=t` and `a=p` are ignored. The query/reply
+  handshake was added by ADR 095.
 - The images occupy the same row bands as sixel, so text and images interact
   exactly as they already do for sixel: an image band is painted after the
   cell text for its row.

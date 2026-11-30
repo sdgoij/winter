@@ -88,7 +88,7 @@ Rules:
 | [051](051-tabs-in-the-title-bar.md) | The WinUI tab strip is the title bar: a `TitleBar` with the `TabView` in its left header | Amended by 064 (the strip is hand-built) |
 | [052](052-profile-menu-overlay.md) | The WinUI profile menu is a custom overlay: the binding has no flyout; rows come from `winui::menu` | Accepted |
 | [053](053-ctrl-c-declines-without-selection.md) | `ctrl+c` is bound to copy; copy declines when nothing is selected, so `^C` still reaches the program | Accepted |
-| [054](054-kitty-graphics-over-apc.md) | Kitty graphics ride APC; the parser delivers them and the adapter paints the subset; the Windows pty host must forward them | Accepted |
+| [054](054-kitty-graphics-over-apc.md) | Kitty graphics ride APC; the parser delivers them and the adapter paints the subset; the Windows pty host must forward them | Accepted; amended by 095 |
 | [055](055-headless-openconsole.md) | The Windows pty launches a headless `OpenConsole.exe` when one is found, so image sequences reach the terminal; the inbox pseudoconsole is the fallback | Accepted |
 | [056](056-win32-input-records.md) | The WinUI shell sends Win32 input records so a key-down and its key-up are separate events; Space is handled and carries its own character | Accepted |
 | [057](057-batched-kitty-images.md) | A completed kitty image is deferred and painted at the end of the batch; a retransmission of the same id replaces it | Accepted |
@@ -130,3 +130,4 @@ Rules:
 | [092](092-winui-palette-window.md) | The WinUI command palette draws a window of rows that follows the selection, because the binding cannot move a `ScrollViewer`; the rule matches the macOS card | Accepted |
 | [093](093-overlays-own-the-wheel-and-pointer.md) | While the palette is open the wheel moves its selection; an extension panel owns the pointer events over it and the wheel, so neither reaches the terminal behind | Accepted |
 | [094](094-tab-sharing.md) | Sharing a tab replicates the pty's ordered byte stream through the `Connection` seam; a late joiner gets a `term::rehydrate` keyframe at a parser boundary plus the live tail; the host owns the size and answers queries; roles and rotatable token tickets; `crates/share` sits above `winter` | Accepted |
+| [095](095-kitty-query-replies.md) | The kitty support and feature queries are answered, and the Windows pty spells an APC reply as Win32 input records because ConPTY discards input APCs | Accepted |

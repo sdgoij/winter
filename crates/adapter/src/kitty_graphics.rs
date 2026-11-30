@@ -2,8 +2,9 @@
 //!
 //! Ported from <https://sw.kovidgoyal.net/kitty/graphics-protocol/>, as the
 //! subset a full-screen program uses: RGBA or RGB pixels, optionally zlib
-//! compressed, transmitted in chunks, displayed at a cell rectangle, and
-//! deleted by image id (ADR 054).
+//! compressed, transmitted in chunks, displayed at a cell rectangle, deleted
+//! by image id, and discovered with the support and feature queries (ADR 054,
+//! ADR 095).
 //!
 //! Windows Terminal has no counterpart: it consumes APC strings. This module
 //! only runs when ConPTY was created in passthrough mode, so the child's APC
@@ -39,6 +40,10 @@ struct Control {
     id: u32,
     /// `d`: the delete target.
     delete: Option<u8>,
+    /// `q`: how much of a reply to suppress (0 normal, 1 no OK, 2 nothing).
+    quiet: u8,
+    /// `e`: the action a feature query asks about.
+    extension: Option<u8>,
 }
 
 impl Control {
@@ -53,6 +58,8 @@ impl Control {
             more: false,
             id: 0,
             delete: None,
+            quiet: 0,
+            extension: None,
         };
 
         for pair in bytes.split(|&byte| byte == b',') {
@@ -76,6 +83,8 @@ impl Control {
                 b"m" => control.more = number() == Some(1),
                 b"i" => control.id = number().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
                 b"d" => control.delete = value.first().copied(),
+                b"q" => control.quiet = number().and_then(|n| u8::try_from(n).ok()).unwrap_or(0),
+                b"e" => control.extension = value.first().copied(),
                 _ => {}
             }
         }
@@ -170,22 +179,30 @@ impl KittyGraphics {
     }
 
     /// Handles one APC string, whose first byte must be `G`.
-    pub(crate) fn apply(&mut self, apc: &[u8], buffer: &mut TextBuffer) {
-        let Some(rest) = apc.strip_prefix(b"G") else {
-            return;
-        };
+    ///
+    /// Returns the reply an `a=q` query owes the program, if any. The caller
+    /// writes it back to the pty; the spec puts it before the device-attributes
+    /// reply, which is what a capability probe keys on (ADR 095).
+    pub(crate) fn apply(&mut self, apc: &[u8], buffer: &mut TextBuffer) -> Option<String> {
+        let rest = apc.strip_prefix(b"G")?;
         let (control_bytes, payload) = match rest.iter().position(|&byte| byte == b';') {
             Some(index) => (&rest[..index], &rest[index + 1..]),
             None => (rest, &[][..]),
         };
         let control = Control::parse(control_bytes);
 
+        // A query names an action in `a` and, for a feature query, the action
+        // it asks about in `e`. It carries pixels only to prove the transport.
+        if control.action == Some(b'q') {
+            return query_reply(&control);
+        }
+
         if control.action == Some(b'd') {
             // The images this batch already carries are visible before the
             // delete, so they are painted first.
             self.flush(buffer);
             self.delete(&control, buffer);
-            return;
+            return None;
         }
 
         match &mut self.pending {
@@ -195,9 +212,7 @@ impl KittyGraphics {
             }
             // A new image, or the previous chunked transmit was abandoned.
             _ => {
-                if control.action.is_none() {
-                    return;
-                }
+                control.action?;
                 self.pending = Some(Transmit {
                     control: control.clone(),
                     payload: Vec::new(),
@@ -205,17 +220,13 @@ impl KittyGraphics {
             }
         }
 
-        let Some(pending) = self.pending.as_mut() else {
-            return;
-        };
+        let pending = self.pending.as_mut()?;
         pending.payload.extend_from_slice(payload);
         if pending.control.more {
-            return;
+            return None;
         }
 
-        let Some(pending) = self.pending.take() else {
-            return;
-        };
+        let pending = self.pending.take()?;
         if pending.control.action == Some(b'T') {
             let cursor = buffer.cursor().position();
             // A retransmission of the same id replaces the one already waiting;
@@ -228,6 +239,7 @@ impl KittyGraphics {
                 cursor,
             });
         }
+        None
     }
 
     /// Paints `image` at `start` and records the rectangle.
@@ -341,6 +353,56 @@ impl KittyGraphics {
     fn cell_size() -> (i32, i32) {
         SixelParser::cell_size_for_level(SIXEL_DEFAULT_CONFORMANCE)
     }
+}
+
+/// The APC body a query is answered with, or `None` when `q` suppresses it.
+///
+/// The support query (`a=q` without `e`) is the one that decides whether a
+/// program may use the protocol at all; a feature query names its action in
+/// `e` and the reply echoes the keys this port honours. Animation is the one
+/// family it does not implement, so those queries report `ENOTSUP`.
+fn query_reply(control: &Control) -> Option<String> {
+    if control.quiet >= 2 {
+        return None;
+    }
+
+    let mut reply = String::new();
+    if control.id != 0 {
+        reply.push_str(&format!("i={}", control.id));
+    }
+
+    let supported = match control.extension {
+        // The support query asks whether the protocol exists, not about a
+        // particular action.
+        None => true,
+        // Transmit-and-display is implemented. `C=1` is honoured by leaving
+        // the cursor where it was; Unicode placeholders are not implemented.
+        Some(b'T') => {
+            push_control(&mut reply, "e", "T");
+            push_control(&mut reply, "C", "1");
+            true
+        }
+        Some(_) => false,
+    };
+
+    if !supported {
+        return Some(format!("{reply};ENOTSUP:unsupported extension"));
+    }
+
+    if control.quiet == 1 {
+        return None;
+    }
+    Some(format!("{reply};OK"))
+}
+
+/// Appends one `key=value` pair to a reply's control data.
+fn push_control(reply: &mut String, key: &str, value: &str) {
+    if !reply.is_empty() {
+        reply.push(',');
+    }
+    reply.push_str(key);
+    reply.push('=');
+    reply.push_str(value);
 }
 
 /// Clears the pixels an image covered.
@@ -544,5 +606,73 @@ mod tests {
     #[test]
     fn a_short_payload_is_refused() {
         assert!(decode(&Control::parse(b"s=4,v=4,f=32"), b"AAAA").is_none());
+    }
+
+    // tmplay's probe writes this exact support query and needs the answer
+    // before the device-attributes reply (ADR 095).
+    #[test]
+    fn the_support_query_is_answered_with_its_id() {
+        let mut buffer = TextBuffer::with_dimensions(80, 30, 0);
+        let mut kitty = KittyGraphics::new();
+
+        let reply = kitty.apply(b"Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA", &mut buffer);
+
+        assert_eq!(reply.as_deref(), Some("i=31;OK"));
+        assert!(buffer.get_row_at_screen_line(0).unwrap().image_slice().is_none());
+    }
+
+    #[test]
+    fn a_feature_query_reports_the_keys_this_port_honours() {
+        let mut buffer = TextBuffer::with_dimensions(80, 30, 0);
+        let mut kitty = KittyGraphics::new();
+
+        let reply = kitty.apply(b"Ga=q,i=32,e=T,U=1,C=1", &mut buffer);
+
+        // Cursor anchoring is what `C=1` asks for; Unicode placeholders are
+        // not implemented, so `U` is absent from the reply.
+        assert_eq!(reply.as_deref(), Some("i=32,e=T,C=1;OK"));
+    }
+
+    #[test]
+    fn an_unsupported_feature_query_reports_an_error() {
+        let mut buffer = TextBuffer::with_dimensions(80, 30, 0);
+        let mut kitty = KittyGraphics::new();
+
+        let reply = kitty.apply(b"Ga=q,i=33,e=f", &mut buffer);
+
+        assert_eq!(reply.as_deref(), Some("i=33;ENOTSUP:unsupported extension"));
+    }
+
+    #[test]
+    fn quiet_suppresses_the_reply_it_names() {
+        let mut buffer = TextBuffer::with_dimensions(80, 30, 0);
+        let mut kitty = KittyGraphics::new();
+
+        // `q=1` suppresses OK, `q=2` suppresses everything.
+        assert_eq!(kitty.apply(b"Ga=q,i=31,q=1", &mut buffer), None);
+        assert_eq!(kitty.apply(b"Ga=q,i=31,q=2", &mut buffer), None);
+        assert_eq!(
+            kitty.apply(b"Ga=q,i=33,e=f,q=1", &mut buffer).as_deref(),
+            Some("i=33;ENOTSUP:unsupported extension"),
+            "an error is still reported"
+        );
+        assert_eq!(kitty.apply(b"Ga=q,i=33,e=f,q=2", &mut buffer), None);
+    }
+
+    #[test]
+    fn a_query_does_not_swallow_the_next_transmit() {
+        let mut buffer = TextBuffer::with_dimensions(80, 30, 0);
+        let mut kitty = KittyGraphics::new();
+
+        assert!(kitty.apply(b"Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA", &mut buffer).is_some());
+
+        let payload = encode(&[(255, 0, 0, 255)]);
+        let mut transmit = b"Ga=T,f=32,s=1,v=1,c=1,r=1,i=7;".to_vec();
+        transmit.extend_from_slice(&payload);
+        kitty.apply(&transmit, &mut buffer);
+        kitty.flush(&mut buffer);
+
+        let image = buffer.get_row_at_screen_line(0).unwrap().image_slice();
+        assert!(image.is_some(), "the transmit after a query still paints");
     }
 }

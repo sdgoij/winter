@@ -14,6 +14,7 @@ mod dcs;
 mod escape;
 mod generate;
 mod hyperlink;
+mod kitty_graphics;
 mod kitty_keyboard;
 mod mouse;
 mod osc;

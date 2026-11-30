@@ -772,6 +772,11 @@ impl AdaptDispatch {
         self.pending_responses.push(format!("\x1bP{}\x1b\\", body));
     }
 
+    /// Appends an APC response to the queue the host drains.
+    fn push_apc(&mut self, body: &str) {
+        self.pending_responses.push(format!("\x1b_G{body}\x1b\\"));
+    }
+
     /// Appends an OSC response to the queue the host drains.
     fn push_osc(&mut self, body: &str) {
         self.pending_responses.push(format!("\x1b]{}\x1b\\", body));
@@ -2907,7 +2912,11 @@ impl ITermDispatch for AdaptDispatch {
         }
         let buffer = self.page_manager.active_page().buffer();
         let mut buffer = buffer.write().unwrap_or_else(|error| error.into_inner());
-        self.kitty.apply(apc, &mut buffer);
+        let reply = self.kitty.apply(apc, &mut buffer);
+        drop(buffer);
+        if let Some(reply) = reply {
+            self.push_apc(&reply);
+        }
     }
 
     fn define_sixel_image(
@@ -5433,6 +5442,32 @@ mod tests {
         assert!(
             buffer.get_row_at_screen_line(0).unwrap().image_slice().is_none(),
             "the delete clears the band"
+        );
+    }
+
+    // tmplay refuses to start unless a kitty reply arrives before the
+    // device-attributes reply, so the order is part of the contract (ADR 095).
+    #[test]
+    fn kitty_queries_are_answered_before_device_attributes() {
+        let mut dispatch = AdaptDispatch::new();
+
+        dispatch.apc(b"Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA");
+        dispatch.apc(b"Ga=q,i=32,e=T,U=1,C=1");
+        dispatch.apc(b"Ga=q,i=33,e=f");
+        dispatch.apc(b"Ga=q,i=34,e=a");
+        dispatch.apc(b"Ga=q,i=35,e=c");
+        dispatch.device_attributes();
+
+        assert_eq!(
+            dispatch.take_responses(),
+            vec![
+                "\x1b_Gi=31;OK\x1b\\".to_string(),
+                "\x1b_Gi=32,e=T,C=1;OK\x1b\\".to_string(),
+                "\x1b_Gi=33;ENOTSUP:unsupported extension\x1b\\".to_string(),
+                "\x1b_Gi=34;ENOTSUP:unsupported extension\x1b\\".to_string(),
+                "\x1b_Gi=35;ENOTSUP:unsupported extension\x1b\\".to_string(),
+                "\x1b[?61;4;6;7;14;21;22;23;24;28;32;42c".to_string(),
+            ]
         );
     }
 

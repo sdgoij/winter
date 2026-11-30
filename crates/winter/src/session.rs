@@ -82,6 +82,15 @@ impl Session {
         self.pty.write_all(bytes)
     }
 
+    /// Sends one reply the terminal owes the client.
+    ///
+    /// A query answer is not typed input: on Windows the pty spells a kitty
+    /// APC as Win32 input records so it reaches the client (ADR 095), while
+    /// ordinary input stays verbatim.
+    pub fn write_reply(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.pty.write_reply(bytes)
+    }
+
     /// Resizes the terminal the client sees.
     pub fn resize(&mut self, size: PtySize) -> io::Result<()> {
         self.pty.resize(size)

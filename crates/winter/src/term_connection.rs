@@ -29,6 +29,15 @@ pub trait Connection {
     /// Sends input to the backend, as if the user had typed it.
     fn write(&mut self, bytes: &[u8]) -> io::Result<()>;
 
+    /// Sends one reply the terminal owes the program.
+    ///
+    /// The default is [`write`](Self::write). A backend whose transport cannot
+    /// carry an APC overrides it: ConPTY discards input APCs, so the Windows pty
+    /// re-encodes a kitty reply as Win32 input records (ADR 095).
+    fn write_reply(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.write(bytes)
+    }
+
     /// Tells the backend how large the terminal it drives is.
     ///
     /// The size is in cells, not a `server::PtySize`: a host that owns no pty —
@@ -54,6 +63,10 @@ impl Connection for Session {
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         Session::write(self, bytes)
+    }
+
+    fn write_reply(&mut self, bytes: &[u8]) -> io::Result<()> {
+        Session::write_reply(self, bytes)
     }
 
     fn resize(&mut self, columns: i32, rows: i32) -> io::Result<()> {

@@ -168,6 +168,14 @@ impl Pty {
         Ok(())
     }
 
+    /// Writes one reply the terminal owes the program.
+    ///
+    /// A Unix pty passes an APC unchanged; only the Windows console host needs
+    /// the reply re-encoded (ADR 095).
+    pub fn write_reply(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.master.write_all(buf)
+    }
+
     /// Returns the client's exit status once it has exited, without blocking.
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         let status = self.child.try_wait()?;

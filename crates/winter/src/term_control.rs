@@ -143,7 +143,7 @@ impl Control {
         let responses = self.terminal.take_responses();
         if self.answer_queries {
             for response in responses {
-                self.write(&response);
+                self.write_reply(&response);
             }
         }
 
@@ -163,6 +163,20 @@ impl Control {
         }
         crate::trace::text("out", text);
         if self.connection.write(text.as_bytes()).is_err() {
+            self.exited = true;
+        }
+    }
+
+    /// Sends one answer the program asked for.
+    ///
+    /// The reply goes through the backend's reply path, not its typing path:
+    /// a ConPTY needs a kitty APC re-encoded to reach the program (ADR 095).
+    fn write_reply(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        crate::trace::text("out", text);
+        if self.connection.write_reply(text.as_bytes()).is_err() {
             self.exited = true;
         }
     }
@@ -677,6 +691,92 @@ mod tests {
         let written = connection.written();
         assert!(written.starts_with(b"\x1b["), "{written:?}");
         assert!(written.ends_with(b"c"), "{written:?}");
+    }
+
+    /// A connection that keeps the program's answers apart from typed input.
+    #[derive(Default)]
+    struct SplitChannels {
+        output: Vec<u8>,
+        typed: Vec<u8>,
+        replied: Vec<u8>,
+    }
+
+    #[derive(Clone, Default)]
+    struct Split(Arc<std::sync::Mutex<SplitChannels>>);
+
+    impl Split {
+        fn with_output(output: &[u8]) -> Self {
+            let split = Self::default();
+            split.0.lock().unwrap().output = output.to_vec();
+            split
+        }
+    }
+
+    impl crate::term_connection::Connection for Split {
+        fn drain_into(&mut self, out: &mut Vec<u8>) -> bool {
+            let mut channels = self.0.lock().unwrap();
+            out.extend_from_slice(&std::mem::take(&mut channels.output));
+            false
+        }
+
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().typed.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn write_reply(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().replied.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn resize(&mut self, _columns: i32, _rows: i32) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn exited(&mut self) -> bool {
+            false
+        }
+
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn query_answers_take_the_reply_path_not_the_typing_path() {
+        let connection = Split::with_output(b"\x1b[c\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+        let mut control = Control::new(Box::new(connection.clone()), (80, 24));
+        control.pump();
+
+        let channels = connection.0.lock().unwrap();
+        assert!(channels.typed.is_empty(), "nothing was typed: {:?}", channels.typed);
+        let replied = String::from_utf8_lossy(&channels.replied);
+        assert!(replied.contains("\x1b_Gi=31;OK\x1b\\"), "{replied:?}");
+        assert!(
+            replied.contains("\x1b[?"),
+            "the device attributes answer is a reply too: {replied:?}"
+        );
+    }
+
+    #[test]
+    fn a_kitty_probe_is_answered_in_the_order_tmplay_requires() {
+        // The exact conversation tmplay's probe writes: the support query, the
+        // feature queries, the three size queries, and device attributes. The
+        // protocol is confirmed only if a kitty reply precedes the DA reply.
+        let probe = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\
+                      \x1b_Ga=q,i=32,e=T,U=1,C=1\x1b\\\
+                      \x1b[14t\x1b[16t\x1b[18t\x1b[c";
+        let (mut control, connection) = control_with(probe);
+        control.pump();
+
+        let written = String::from_utf8_lossy(&connection.written()).into_owned();
+        let support = written
+            .find("\x1b_Gi=31;OK\x1b\\")
+            .expect("the support query is answered");
+        let device_attributes = written.find("\x1b[?61;").expect("device attributes are answered");
+        assert!(support < device_attributes, "{written:?}");
+        assert!(written.contains("\x1b_Gi=32,e=T,C=1;OK\x1b\\"), "{written:?}");
+        assert!(written.contains("\x1b[4;480;800t"), "{written:?}");
+        assert!(written.contains("\x1b[6;20;10t"), "{written:?}");
+        assert!(written.contains("\x1b[8;24;80t"), "{written:?}");
     }
 
     #[test]

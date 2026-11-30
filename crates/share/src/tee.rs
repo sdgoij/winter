@@ -103,6 +103,10 @@ impl Connection for Tee {
         self.inner.write(bytes)
     }
 
+    fn write_reply(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.inner.write_reply(bytes)
+    }
+
     fn resize(&mut self, columns: i32, rows: i32) -> io::Result<()> {
         self.inner.resize(columns, rows)
     }

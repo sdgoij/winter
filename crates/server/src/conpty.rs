@@ -247,6 +247,22 @@ impl Pty {
         Ok(())
     }
 
+    /// Writes one reply the terminal owes the program.
+    ///
+    /// ConPTY's input parser ignores every SOS/PM/APC string, so a kitty query
+    /// reply written as bytes never reaches the client. It does turn Win32
+    /// input-mode records into key events, and a client reading its input
+    /// receives the `UnicodeChar` those records carry, so a kitty APC is
+    /// encoded one record per byte (ADR 095). Every other reply is written
+    /// unchanged.
+    pub fn write_reply(&mut self, buf: &[u8]) -> io::Result<()> {
+        if kitty_apc(buf) {
+            self.input.write_all(&win32_input_records(buf))
+        } else {
+            self.input.write_all(buf)
+        }
+    }
+
     /// Returns the client's exit status once it has exited, without blocking.
     ///
     /// The pseudoconsole keeps its output pipe open after the client exits, so
@@ -298,6 +314,25 @@ impl Write for Pty {
     fn flush(&mut self) -> io::Result<()> {
         self.input.flush()
     }
+}
+
+/// Whether `bytes` is one complete kitty graphics APC string.
+fn kitty_apc(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x1b_G") && bytes.ends_with(b"\x1b\\")
+}
+
+/// Encodes `bytes` as Win32 input-mode records, one key-down per byte.
+///
+/// The record is `Csi Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`; a zero virtual key and
+/// scan code leave the console to derive them, and `Uc` is the byte itself.
+fn win32_input_records(bytes: &[u8]) -> Vec<u8> {
+    use std::fmt::Write as _;
+
+    let mut records = String::with_capacity(bytes.len() * 18);
+    for &byte in bytes {
+        let _ = write!(records, "\x1b[0;0;{byte};1;0;1_");
+    }
+    records.into_bytes()
 }
 
 impl DeviceComm for Pty {
@@ -1075,5 +1110,20 @@ $s.Flush()
         pty.close();
         let mut output = Vec::new();
         pty.read_to_end(&mut output).expect("read");
+    }
+
+    #[test]
+    fn a_complete_kitty_apc_is_recognised() {
+        assert!(kitty_apc(b"\x1b_Gi=31;OK\x1b\\"));
+        assert!(!kitty_apc(b"\x1b_Gi=31;OK"), "an unterminated string is not one");
+        assert!(!kitty_apc(b"\x1b[?1;2c"), "a CSI response is not an APC");
+        assert!(!kitty_apc(b"typed text"));
+    }
+
+    #[test]
+    fn a_kitty_reply_becomes_one_key_record_per_byte() {
+        // `ESC _ G ; O K ESC \` spelled as six Win32 input records. Uc is the
+        // byte, Kd is 1 (key down), and the repeat count is 1.
+        assert_eq!(win32_input_records(b"\x1b_G;OK\x1b\\").as_slice(), b"\x1b[0;0;27;1;0;1_\x1b[0;0;95;1;0;1_\x1b[0;0;71;1;0;1_\x1b[0;0;59;1;0;1_\x1b[0;0;79;1;0;1_\x1b[0;0;75;1;0;1_\x1b[0;0;27;1;0;1_\x1b[0;0;92;1;0;1_".as_slice());
     }
 }
