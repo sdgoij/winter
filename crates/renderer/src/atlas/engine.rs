@@ -133,6 +133,12 @@ impl AtlasEngine {
 
     fn mark_all_dirty(&mut self) {
         self.payload.mark_all_as_dirty();
+        // The whole viewport is dirty, so this supersedes any region queued
+        // before it. Keeping them would paint each row once per region, and a
+        // row's glyphs are appended by every paint: a resize queues two (the
+        // old target and the new viewport) and the shell queues a third, which
+        // is how a resized frame grew repeated text across its rows.
+        self.dirty.clear();
         let screen = self.screen_rect();
         if screen.right() > 0 && screen.bottom() > 0 {
             self.dirty.push(screen);
@@ -655,6 +661,25 @@ mod tests {
         assert_eq!(log.borrow().renders, 1);
         assert_eq!(log.borrow().last_rows, 1);
         assert!(engine.dirty_area().is_empty());
+    }
+
+    #[test]
+    fn a_full_invalidation_supersedes_the_earlier_ones() {
+        let (mut engine, _log) = engine();
+        engine.present(&AtomicBool::new(false)).expect("present");
+        assert!(engine.dirty_area().is_empty());
+
+        // A resize queues the old target and the new viewport; the shell then
+        // queues the whole screen before the frame. One region must remain, or
+        // the painter appends every row's glyphs once per region.
+        engine.update_target_size((64, 32)).expect("target size");
+        engine
+            .update_viewport(InclusiveRect::new(0, 0, 3, 0))
+            .expect("viewport");
+        engine.invalidate_all().expect("invalidate");
+
+        assert_eq!(engine.dirty_area().len(), 1);
+        assert_eq!(engine.dirty_area()[0], Rect::new(0, 0, 4, 1));
     }
 
     #[test]
