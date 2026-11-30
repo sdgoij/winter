@@ -2,7 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-11-30
-- Related: `crates/winui/src/app.rs`, `crates/winui/src/panels.rs`, `crates/winter/src/palette.rs`, ADR 047, ADR 090, ADR 092
+- Related: `crates/winui/src/app.rs`, `crates/winui/src/panels.rs`,
+  `crates/cocoa/src/{shell,view,panels}.rs`, `crates/winter/src/palette.rs`,
+  ADR 047, ADR 090, ADR 092
 
 ## Context
 
@@ -31,6 +33,15 @@ column's events never reach the pane, but its wheel was still the terminal's.
   terminal does not scroll. A pane pointer event ends the hover.
 - A side column reports its whole area, not only the cards, because its scroller
   covers the gaps between them too.
+- macOS gets the same ownership from AppKit's hit testing: a panel card swallows
+  the wheel, the press, its drag and release, and the right and other buttons.
+  The terminal's tracking area still fires over a card, so a pointer move is
+  dropped when `hitTest` finds a subview. A wheel or press in a side column's
+  gap (where a narrower card leaves part of the dock uncovered) is dropped by
+  the shell, which knows the column's width.
+- The palette's own view and the terminal both route the wheel to
+  `Palette::scroll` while the palette is open, so the event's hit target cannot
+  decide whether the list moves.
 - The palette card is declared after every extension card, so a panel opened
   later paints under it. The palette owns the keyboard and has to stay readable.
 
@@ -43,8 +54,12 @@ pointer callbacks no way to mark a routed event handled.
 
 ## Consequences
 
-- A wheel over an overlay card with no scroller does nothing, as before, but no
-  longer scrolls the terminal behind it.
+- A wheel over a side column's gap or an overlay card with no scroller does
+  nothing, but no longer scrolls the terminal behind it. A press there does not
+  start a selection.
+- On macOS the palette's card and the terminal are different hit targets, so a
+  wheel over either one has to reach the same `Palette::scroll`; the card's
+  selection is what moves, not its scroll offset.
 - A click on a panel's own background no longer starts a terminal selection; the
   panel's controls keep their presses.
 - An open palette covers the part of a card it overlaps; a press on that covered

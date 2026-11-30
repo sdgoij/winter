@@ -258,10 +258,6 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
-            // The palette's list owns the wheel while it shows.
-            if self.palette_open() {
-                return;
-            }
             let point = self.point(event);
             let modifiers = modifiers(event.modifierFlags());
             let mut shell = self.ivars().shell.borrow_mut();
@@ -500,6 +496,24 @@ define_class!(
                 .palette_clicked((point.x, point.y));
             self.setNeedsDisplay(true);
         }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            // The pointer is over the card, so the terminal never sees this
+            // event; the card's selection is the window the wheel moves
+            // (ADR 093).
+            let mut shell = self.ivars().shell.borrow_mut();
+            if shell.palette_open() {
+                shell.wheel(
+                    (0.0, 0.0),
+                    event.scrollingDeltaY(),
+                    event.hasPreciseScrollingDeltas(),
+                    false,
+                );
+            }
+            drop(shell);
+            self.setNeedsDisplay(true);
+        }
     }
 );
 
@@ -617,6 +631,17 @@ impl TerminalView {
             return;
         }
         let point = self.point(event);
+        // A subview under the pointer owns the move: an extension card or a find
+        // control must not hover a link in the pane behind it or report the move
+        // to a tracking program (ADR 093).
+        if self.subview_at(point) {
+            let mut shell = self.ivars().shell.borrow_mut();
+            shell.pointer_left();
+            drop(shell);
+            self.show_link_pointer(false);
+            self.setNeedsDisplay(true);
+            return;
+        }
         let modifiers = modifiers(event.modifierFlags());
         let buttons = event_buttons();
         let mut shell = self.ivars().shell.borrow_mut();
@@ -625,6 +650,15 @@ impl TerminalView {
         drop(shell);
         self.show_link_pointer(over);
         self.setNeedsDisplay(true);
+    }
+
+    /// Whether a subview, rather than the terminal, holds `point`.
+    fn subview_at(&self, point: (f64, f64)) -> bool {
+        self.hitTest(NSPoint::new(point.0, point.1)).is_some_and(|hit| {
+            let hit = Retained::as_ptr(&hit) as *const ();
+            let own = self as *const Self as *const ();
+            hit != own
+        })
     }
 
     /// Draws the pointer as a hand over a link, naming the chord that follows

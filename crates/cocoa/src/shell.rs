@@ -1826,6 +1826,12 @@ impl Shell {
             return self.strip_pressed(point);
         }
 
+        // A side panel's column owns its presses; a click in a gap between its
+        // cards must not start a selection behind it (ADR 093).
+        if self.over_dock(point) {
+            return true;
+        }
+
         // A divider is grabbed before the panes it separates.
         if button == MouseButton::Left {
             let bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(self.size.0, self.size.1));
@@ -1990,6 +1996,14 @@ impl Shell {
                 self.scrollbar_pane = None;
                 self.scrollbar.release();
             }
+            return;
+        }
+
+        // A side panel's column owns the pointer: no link hover or mouse report
+        // reaches the terminal behind it (ADR 093). A selection that began in a
+        // pane still follows the pointer into the column.
+        if self.press_pane.is_none() && self.over_dock(point) {
+            self.pointer_left();
             return;
         }
 
@@ -2235,26 +2249,28 @@ impl Shell {
     /// Turns a wheel or trackpad scroll into history rows or a mouse report in
     /// the pane under the pointer.
     pub(crate) fn wheel(&mut self, point: (f64, f64), delta: f64, precise: bool, shift: bool) {
-        // The palette's list owns the wheel while it shows; the pane behind it
-        // must not move.
-        if self.palette.open || delta == 0.0 {
+        // The palette's list owns the wheel while it shows (ADR 093); the pane
+        // behind it must not move.
+        if delta == 0.0 {
+            return;
+        }
+        if self.palette.open {
+            let rows = self.notches(delta, precise);
+            if rows != 0 {
+                let len = self.palette_rows().len();
+                self.palette.scroll(len, rows);
+            }
             return;
         }
 
-        let rows = if precise {
-            let height = f64::from(self.cell.1) / f64::from(finite_scale(self.scale));
-            self.wheel_pixels += delta;
-            let rows = if height > 0.0 {
-                (self.wheel_pixels / height).trunc() as i32
-            } else {
-                0
-            };
-            self.wheel_pixels -= f64::from(rows) * height;
-            rows
-        } else {
-            delta.round() as i32
-        };
+        let rows = self.notches(delta, precise);
         if rows == 0 {
+            return;
+        }
+
+        // A side panel's column owns its wheel; the terminal behind it must not
+        // move (ADR 093).
+        if self.over_dock(point) {
             return;
         }
 
@@ -2295,6 +2311,33 @@ impl Shell {
 
         let max = pane.control.max_scroll();
         pane.view.scroll_by(rows, max);
+    }
+
+    /// The rows one wheel event is worth: a precise trackpad's pixels become
+    /// rows through the cell height, a line wheel already names rows.
+    fn notches(&mut self, delta: f64, precise: bool) -> i32 {
+        if precise {
+            let height = f64::from(self.cell.1) / f64::from(finite_scale(self.scale));
+            self.wheel_pixels += delta;
+            let rows = if height > 0.0 {
+                (self.wheel_pixels / height).trunc() as i32
+            } else {
+                0
+            };
+            self.wheel_pixels -= f64::from(rows) * height;
+            rows
+        } else {
+            delta.round() as i32
+        }
+    }
+
+    /// Whether `point` is in a side panel's column rather than a pane.
+    fn over_dock(&self, point: (f64, f64)) -> bool {
+        if point.1 < STRIP_HEIGHT {
+            return false;
+        }
+        let area = self.pane_area();
+        point.0 < area.origin.x || point.0 >= area.origin.x + area.size.width
     }
 
     /// The pane's scrollbar press, if `y` is on its track.

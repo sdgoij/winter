@@ -472,6 +472,9 @@ struct ControllerIvars {
     palette: Retained<PaletteView>,
     palette_field: Retained<NSSearchField>,
     palette_shown: Cell<bool>,
+    /// The palette row the card last painted, so a wheel that moved the
+    /// selection redraws it on the next tick (ADR 093).
+    palette_row: Cell<usize>,
     /// The extension panels drawn over the view, and the revision they were
     /// built from (ADR 090).
     panels: RefCell<Vec<panels::Open>>,
@@ -855,6 +858,7 @@ impl Controller {
             palette,
             palette_field,
             palette_shown: Cell::new(false),
+            palette_row: Cell::new(0),
             panels: RefCell::new(Vec::new()),
             panels_built: Cell::new(0),
             settings_window: RefCell::new(None),
@@ -941,6 +945,10 @@ impl Controller {
         if open {
             if !ivars.palette_shown.replace(true) {
                 ivars.palette.setHidden(false);
+            }
+            let selected = self.ivars().shell.borrow().palette_selected();
+            if ivars.palette_row.replace(selected) != selected {
+                ivars.palette.setNeedsDisplay(true);
             }
             self.layout_palette();
             if focus {

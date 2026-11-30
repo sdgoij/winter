@@ -200,10 +200,11 @@ impl ActionTarget {
     }
 }
 
-/// A flipped, transparent container: the card and every stack and list inside
-/// it. A click on the background goes no further, so it cannot start a
-/// selection in the terminal behind the panel.
-pub(crate) struct Empty;
+/// The shell a panel's views call back into: a background press dismisses the
+/// palette that covers the card (ADR 093).
+pub(crate) struct TreeIvars {
+    shell: Rc<RefCell<Shell>>,
+}
 
 define_class!(
     // SAFETY: NSView has no subclassing requirements this view does not meet,
@@ -211,7 +212,7 @@ define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "WinterPanelView"]
-    #[ivars = Empty]
+    #[ivars = TreeIvars]
     pub(crate) struct PanelView;
 
     impl PanelView {
@@ -222,14 +223,45 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
-            // The card owns this click; the pane behind must not select.
+            // The card owns the press; the pane behind must not select. A press
+            // on the part of a card the palette covers dismisses the palette,
+            // like a press outside its card (ADR 093).
+            let mut shell = self.ivars().shell.borrow_mut();
+            if shell.palette_open() {
+                shell.close_palette();
+            }
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, _event: &NSEvent) {
+            // A panel card has no scroller, and a side dock's card is drawn at
+            // its column's width; either way the wheel is the panel's and must
+            // not scroll the terminal behind it (ADR 093).
         }
     }
 );
 
 impl PanelView {
-    fn new(frame: NSRect, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(Empty);
+    fn new(frame: NSRect, shell: Rc<RefCell<Shell>>, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TreeIvars { shell });
         // SAFETY: NSView's designated initializer, on the main thread with an
         // allocated instance of this subclass.
         unsafe { msg_send![super(this), initWithFrame: frame] }
@@ -311,7 +343,11 @@ pub(crate) fn open(
 ) -> Open {
     let colors = Colors::new(&shell.borrow());
     let extension = id.split_once(":panel").map_or(id, |(extension, _)| extension);
-    let card = PanelView::new(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, 1.0)), mtm);
+    let card = PanelView::new(
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, 1.0)),
+        Rc::clone(&shell),
+        mtm,
+    );
     paint_card(&card, &colors);
 
     let mut targets = Vec::new();
@@ -414,7 +450,11 @@ impl Build<'_> {
     fn node(&mut self, node: &ui::Node, available: f64) -> Item {
         match node {
             ui::Node::Stack(stack) => {
-                let view = PanelView::new(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)), self.mtm);
+                let view = PanelView::new(
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
+                    Rc::clone(&self.shell),
+                    self.mtm,
+                );
                 let inner = (available - 2.0 * f64::from(stack.padding)).max(1.0);
                 let children: Vec<Item> = stack.children.iter().map(|child| self.node(child, inner)).collect();
                 for child in &children {
@@ -569,7 +609,11 @@ impl Build<'_> {
                 }
             }
             ui::Node::List(list) => {
-                let view = PanelView::new(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)), self.mtm);
+                let view = PanelView::new(
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
+                    Rc::clone(&self.shell),
+                    self.mtm,
+                );
                 let mut children = Vec::with_capacity(list.items.len());
                 for (index, item) in list.items.iter().enumerate() {
                     let row = NSButton::initWithFrame(
@@ -611,7 +655,11 @@ impl Build<'_> {
                 }
             }
             ui::Node::Divider(_) => {
-                let view = PanelView::new(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0)), self.mtm);
+                let view = PanelView::new(
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0)),
+                    Rc::clone(&self.shell),
+                    self.mtm,
+                );
                 paint_rule(&view, self.colors);
                 Item {
                     view: ns_view(view),
@@ -622,6 +670,7 @@ impl Build<'_> {
             ui::Node::Spacer(_) => Item {
                 view: ns_view(PanelView::new(
                     NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, SPACER)),
+                    Rc::clone(&self.shell),
                     self.mtm,
                 )),
                 kind: Kind::Spacer,

@@ -140,6 +140,7 @@ pointing-hand cursor and a `Command-click to follow the link` tooltip, while
 demo open, Count increments and redraws, the toggle adds the button row, Enter
 in the note or a select change redraws, a tab row selects that tab, the link
 opens the browser, and Close closes the card or the dock (the pane grows back).
+With the palette open, the wheel moves its selected row and nothing behind it.
 
 ## Traps
 
@@ -255,6 +256,12 @@ opens the browser, and Close closes the card or the dock (the pane grows back).
   panel, and the controller rebuilds the AppKit controls only then; it lays the
   cards out every tick. A rebuild gives the keyboard back to the terminal unless
   the palette or the find bar is open.
+- **A panel card owns the wheel and the pointer.** `PanelView` swallows
+  `mouseDown:`/`mouseDragged:`/`mouseUp:`, the right and other buttons, and
+  `scrollWheel:`; `TerminalView::move_pointer` drops a move when `hitTest`
+  finds a subview, because the tracking area still fires over the card. The
+  palette's wheel moves its selection through `Palette::scroll`, and
+  `Shell::over_dock` drops a wheel or press in a side column's gap (ADR 093).
 - **The shell raises requests; it does not call AppKit.** The menu and the
   settings window are opened from the controller on the next tick, because the
   view holds the same `Rc<RefCell<Shell>>` and a callback would re-enter it.
