@@ -858,16 +858,28 @@ impl TextBuffer {
         }
 
         if amount < height {
+            // A full-width scroll moves whole rows, so the wrap flag and the
+            // line rendition travel with the text. A narrower rectangle leaves
+            // the row's identity alone and moves only the cells inside it.
+            let full_width = left == 0 && right == self.screen_width - 1;
             if delta > 0 {
                 // Content moves down: start at the bottom so a destination row
                 // is never a later source.
                 for dest in (top + amount..=bottom).rev() {
-                    self.copy_rect_row(dest, dest - amount, left, right);
+                    if full_width {
+                        self.copy_row(dest, dest - amount);
+                    } else {
+                        self.copy_rect_row(dest, dest - amount, left, right);
+                    }
                 }
             } else {
                 // Content moves up: sources are below their destinations.
                 for dest in top..=bottom - amount {
-                    self.copy_rect_row(dest, dest + amount, left, right);
+                    if full_width {
+                        self.copy_row(dest, dest + amount);
+                    } else {
+                        self.copy_rect_row(dest, dest + amount, left, right);
+                    }
                 }
             }
         }
@@ -1593,8 +1605,17 @@ fn rewrap_lines(lines: &[LogicalLine], width: i32) -> (Vec<Row>, Option<(i32, i3
         let mut first_row = true;
         let mut cells: Vec<OutputCell> = Vec::with_capacity(width_usize);
         for (offset, cell) in line.cells.iter().enumerate() {
-            if cells.len() == width_usize {
+            // A wide glyph occupies two columns. Writing its lead in the last
+            // column would split the glyph across the row boundary, so the row
+            // breaks before it and the whole glyph starts the next row. An
+            // empty row still takes the glyph, because it fits nowhere else.
+            let slots = usize::from(cell.column_width().max(1));
+            if !cells.is_empty() && cells.len() + slots > width_usize {
+                // A break before the row is full leaves the last column as
+                // padding, which reflow must not read back as content.
+                let padded = cells.len() < width_usize;
                 let mut row = Row::from_cells(width, std::mem::take(&mut cells), true);
+                row.set_double_byte_padded(padded);
                 if first_row {
                     row.set_image_slice(line.image.clone());
                     first_row = false;
@@ -2508,6 +2529,74 @@ mod tests {
         assert_eq!(lines[1].cursor_offset(), None);
 
         assert!(lines[2].is_blank());
+    }
+
+    #[test]
+    fn scrolling_carries_the_wrap_flag_with_the_row() {
+        let mut buffer = buffer_with_rows(6, 3, &[("abcdef", true), ("gh    ", false), ("$     ", false)], (2, 0));
+
+        buffer.scroll_region_up(0, 2);
+
+        // Row 0 kept the wrapped row's text slot, but the row it took came from
+        // row 1, which is an explicit line ending.
+        let row = buffer.get_row_at_screen_line(0).expect("row");
+        assert_eq!(row.get_text().trim_end(), "gh");
+        assert!(!row.is_wrap(), "the moved row kept the old wrap flag");
+    }
+
+    #[test]
+    fn a_full_width_rectangle_scroll_carries_the_wrap_flag() {
+        // Insert/delete line scroll through this path at the default margins.
+        let mut buffer = buffer_with_rows(4, 3, &[("abcd", true), ("ef  ", false), ("    ", false)], (2, 0));
+        let blank = OutputCell::from_char(' ');
+
+        buffer.scroll_rect_vertically(0, 2, 0, 3, -1, &blank);
+
+        let row = buffer.get_row_at_screen_line(0).expect("row");
+        assert_eq!(row.get_text().trim_end(), "ef");
+        assert!(!row.is_wrap(), "the moved row kept the old wrap flag");
+    }
+
+    #[test]
+    fn reflow_after_a_scroll_does_not_join_unwrapped_lines() {
+        // A wrapped line and two explicit lines. Scrolling moves the explicit
+        // lines into slots that held the wrapped row's flags.
+        let mut buffer = buffer_with_rows(6, 3, &[("abcdef", true), ("gh    ", false), ("$     ", false)], (2, 0));
+        buffer.scroll_region_up(0, 2);
+
+        buffer.resize(3, 3);
+
+        // Each explicit line stays on its own row; a stale wrap flag would have
+        // pulled the prompt onto the line above it, with the padding in between.
+        assert_rows(&buffer, &[("gh ", false), ("$  ", false), ("   ", false)]);
+    }
+
+    #[test]
+    fn reflow_wraps_before_a_wide_glyph_that_would_not_fit() {
+        let mut buffer = buffer_with_rows(8, 4, &[("ab中", false), ("", false)], (1, 0));
+
+        buffer.resize(3, 4);
+
+        // The glyph keeps both of its columns: the row breaks before it instead
+        // of leaving its lead in the last column and its tail on the next row.
+        assert_rows(
+            &buffer,
+            &[("ab ", true), ("中  ", false), ("   ", false), ("   ", false)],
+        );
+        assert!(buffer.get_row_at_screen_line(0).expect("row").is_double_byte_padded());
+
+        // The blank the break left in the last column is padding, not a space
+        // the user wrote, so widening joins the glyph back to the text.
+        buffer.resize(8, 4);
+        assert_rows(
+            &buffer,
+            &[
+                ("ab中     ", false),
+                ("        ", false),
+                ("        ", false),
+                ("        ", false),
+            ],
+        );
     }
 
     // Ported from `ut_textbuffer/ReflowTests.cpp`: "No reflow required".

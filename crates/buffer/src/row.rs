@@ -24,6 +24,12 @@ pub struct Row {
     contains_text: bool,
     /// Track if the row was wrapped (last character caused a line wrap).
     wrap: bool,
+    /// Whether the last column is padding a wide glyph could not fill.
+    ///
+    /// Ported from `ROW::_doubleBytePadded`. Reflow breaks before a wide glyph
+    /// that would be split and pads the row with a blank, so the blank must not
+    /// be read back as content when the line is joined and rewrapped again.
+    double_byte_padded: bool,
     /// Number of display columns occupied by the last character (for wrapping).
     trailing_width: u8,
     /// Data used for scrollback scrollbar position.
@@ -62,6 +68,7 @@ impl Row {
             width,
             contains_text: false,
             wrap: false,
+            double_byte_padded: false,
             trailing_width: 0,
             scrollbar_data: ScrollbarData::default(),
             line_rendition: LineRendition::SingleWidth,
@@ -84,6 +91,7 @@ impl Row {
             width,
             contains_text,
             wrap,
+            double_byte_padded: false,
             trailing_width: 0,
             scrollbar_data: ScrollbarData::default(),
             line_rendition: LineRendition::SingleWidth,
@@ -255,12 +263,21 @@ impl Row {
     }
 
     /// Copies the entire content from another row.
+    ///
+    /// Ported from `ROW::CopyFrom`: the wrap flag and line rendition travel
+    /// with the cells, because a row that is scrolled into another slot must
+    /// keep what it says about which line it belongs to. Reflow joins rows by
+    /// the wrap flag, so a stale one fuses lines that were never wrapped.
+    /// The image band is not copied; a caller that moves a row calls
+    /// [`Row::copy_image_from`] too.
     pub fn copy_from(&mut self, source: &Row) {
-        for (i, cell) in source.cells.iter().enumerate() {
-            if i < self.cells.len() {
-                self.cells[i] = cell.clone();
-            }
-        }
+        let count = source.cells.len().min(self.cells.len());
+        self.cells[..count].clone_from_slice(&source.cells[..count]);
+        self.wrap = source.wrap;
+        self.double_byte_padded = source.double_byte_padded;
+        self.trailing_width = source.trailing_width;
+        self.scrollbar_data = source.scrollbar_data;
+        self.line_rendition = source.line_rendition;
         self.update_contains_text();
     }
 
@@ -406,13 +423,29 @@ impl Row {
         0
     }
 
+    /// Returns whether the last column is padding rather than content.
+    ///
+    /// Ported from `ROW::IsDoubleBytePadded`: a wrapped row whose last column
+    /// holds the blank that kept a wide glyph from being split. Reflow skips
+    /// that column when it joins the line again.
+    pub const fn is_double_byte_padded(&self) -> bool {
+        self.double_byte_padded
+    }
+
+    /// Marks the last column as padding rather than content.
+    pub fn set_double_byte_padded(&mut self, padded: bool) {
+        self.double_byte_padded = padded;
+    }
+
     /// Gets the column one past the row's readable content.
     ///
     /// Ported from `ROW::MeasureRight`: a wrapped row is read to its full width
-    /// and an explicit line ends after its last non-space column.
+    /// and an explicit line ends after its last non-space column. A wrapped row
+    /// whose last column pads a wide glyph is read one column short, because the
+    /// user did not write that blank.
     pub fn measure_right(&self) -> i32 {
         if self.wrap {
-            self.width
+            self.width - i32::from(self.double_byte_padded)
         } else {
             self.get_last_non_space_column()
         }
@@ -422,11 +455,12 @@ impl Row {
     ///
     /// Ported from `ROW::GetLastNonSpaceColumn`: the result is a column
     /// measurement, so a wide glyph contributes both of its columns, and an
-    /// all-space row reports 0.
+    /// all-space row reports 0. A wide glyph in the last column still reports
+    /// the row's width, not one past it.
     pub fn get_last_non_space_column(&self) -> i32 {
         for (index, cell) in self.cells.iter().enumerate().rev() {
             if !cell.is_whitespace() {
-                return index as i32 + i32::from(cell.column_width().max(1));
+                return (index as i32 + i32::from(cell.column_width().max(1))).min(self.width);
             }
         }
         0
@@ -725,6 +759,24 @@ mod tests {
         row.force_wrap(1);
         assert!(row.is_wrap());
         assert_eq!(row.get_trailing_width(), 1);
+    }
+
+    #[test]
+    fn copying_a_row_carries_its_wrap_and_rendition() {
+        let mut source = Row::new(6);
+        source.write_char(0, 'x', false);
+        source.force_wrap(1);
+        source.set_line_rendition(LineRendition::DoubleWidth);
+
+        // The destination's own flags differ, so a copy that keeps them shows.
+        let mut destination = Row::new(6);
+        destination.set_wrap(false);
+        destination.copy_from(&source);
+
+        assert_eq!(destination.get_text().trim_end(), "x");
+        assert!(destination.is_wrap());
+        assert_eq!(destination.get_trailing_width(), 1);
+        assert_eq!(destination.line_rendition(), LineRendition::DoubleWidth);
     }
 
     fn image_band(columns: i32) -> ImageSlice {
