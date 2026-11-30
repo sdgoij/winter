@@ -587,7 +587,21 @@ mod tests {
     fn the_default_settings_bind_the_window_chords() {
         let settings = Settings::default();
         assert_eq!(settings.keybindings, DEFAULT_KEYBINDINGS);
-        assert_eq!(settings.keybindings.len(), 27);
+        assert_eq!(settings.keybindings.len(), 29);
+    }
+
+    #[test]
+    fn the_defaults_bind_sharing_and_attaching() {
+        let action = |text: &str| {
+            let chord = Chord::parse(text).expect("chord");
+            DEFAULT_KEYBINDINGS
+                .iter()
+                .find(|binding| binding.keys == chord)
+                .map(|binding| binding.action)
+        };
+
+        assert_eq!(action("ctrl+shift+s"), Some(Action::SharePane));
+        assert_eq!(action("ctrl+shift+a"), Some(Action::AttachSession));
     }
 
     #[test]

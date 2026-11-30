@@ -52,7 +52,11 @@ use super::settings::{SettingsCommand, SettingsMessage, SettingsWindow};
 use super::surface::Surface;
 use super::wheel::{self, Wheel};
 use super::wsl;
+#[cfg(feature = "share")]
+use crate::share as sharing_ui;
 use winter::trace;
+#[cfg(feature = "share")]
+use winter_share::{Reach, Role, TeeHandle};
 
 /// The size the window opens at, before the panel reports its own.
 const INITIAL_COLUMNS: i32 = 120;
@@ -171,6 +175,23 @@ pub(super) struct Pane {
     offset: Rc<Cell<(i32, i32)>>,
     /// The pane's grid in cells.
     pub(super) grid: (i32, i32),
+    /// Whether the pane renders a shared session. Its size belongs to the host,
+    /// so the shell never resizes it (ADR 094).
+    pub(super) remote: bool,
+    /// The pane's tee: inert until a host starts on it, then the handle the
+    /// frame loop serves keyframes through (ADR 094).
+    #[cfg(feature = "share")]
+    pub(super) tee: Option<TeeHandle>,
+    /// This pane's host, while it is shared.
+    #[cfg(feature = "share")]
+    pub(super) hosting: Option<sharing_ui::Hosting>,
+    /// The client task behind a remote pane; dropping it detaches.
+    #[cfg(feature = "share")]
+    #[allow(dead_code)] // Held for its `Drop`, which closes the client.
+    pub(super) viewer: Option<sharing_ui::Viewer>,
+    /// Joins waiting for a parser boundary, so each gets an exact keyframe.
+    #[cfg(feature = "share")]
+    pub(super) pending_joins: Vec<winter_share::JoinId>,
 }
 
 /// One tab: a pane tree, its focused pane and a title.
@@ -358,6 +379,24 @@ pub(super) struct Shell {
     commands: Palette,
     /// Whether the About dialog is showing.
     about_open: bool,
+    /// The sharing runtime and the attachments it reports.
+    #[cfg(feature = "share")]
+    sharing: Option<sharing_ui::Sharing>,
+    /// Whether the share panel is showing.
+    #[cfg(feature = "share")]
+    share_open: bool,
+    /// Whether the attach dialog is showing.
+    #[cfg(feature = "share")]
+    attach_open: bool,
+    /// The ticket field's text, so the Join button reads what was typed.
+    #[cfg(feature = "share")]
+    attach_text: Rc<RefCell<String>>,
+    /// A line under the attach field: connecting, or why it failed.
+    #[cfg(feature = "share")]
+    attach_status: Option<String>,
+    /// Whether a join is in flight, so Join is not fired twice.
+    #[cfg(feature = "share")]
+    attaching: bool,
     /// The extension engine, when the settings or the environment asked for it.
     pub(super) extensions: Option<Extensions>,
     /// Whether the extensions dialog is showing.
@@ -576,6 +615,27 @@ pub(super) enum Message {
     MenuAbout,
     /// The About dialog closed.
     AboutClose,
+    /// Puts the session ticket on the clipboard.
+    #[cfg(feature = "share")]
+    ShareCopy,
+    /// Grants a viewer the driver role.
+    #[cfg(feature = "share")]
+    ShareGrant(String),
+    /// Takes the driver role away from a viewer.
+    #[cfg(feature = "share")]
+    ShareRevoke(String),
+    /// Ends the shared session; the pane keeps running.
+    #[cfg(feature = "share")]
+    ShareStop,
+    /// Closes the share panel.
+    #[cfg(feature = "share")]
+    ShareClose,
+    /// Dials the ticket in the attach field.
+    #[cfg(feature = "share")]
+    AttachJoin(String),
+    /// Closes the attach dialog.
+    #[cfg(feature = "share")]
+    AttachClose,
     /// The title bar header's width in DIPs changed.
     HeaderWidth(f64),
 }
@@ -688,6 +748,18 @@ impl Component for Shell {
             menu_open: false,
             commands: Palette::default(),
             about_open: false,
+            #[cfg(feature = "share")]
+            sharing: sharing_ui::Sharing::new(),
+            #[cfg(feature = "share")]
+            share_open: false,
+            #[cfg(feature = "share")]
+            attach_open: false,
+            #[cfg(feature = "share")]
+            attach_text: Rc::new(RefCell::new(String::new())),
+            #[cfg(feature = "share")]
+            attach_status: None,
+            #[cfg(feature = "share")]
+            attaching: false,
             extensions: None,
             extensions_open: false,
             extensions_enabled: false,
@@ -756,6 +828,10 @@ impl Component for Shell {
         }
         if std::env::var_os("WINTER_SPLIT").is_some() {
             shell.split_pane(Axis::Horizontal);
+        }
+        #[cfg(feature = "share")]
+        if std::env::var_os("WINTER_OPEN_SHARE").is_some() {
+            shell.toggle_share();
         }
         shell
     }
@@ -1434,6 +1510,25 @@ impl Component for Shell {
         } else if self.about_open {
             root.content_dialog(about_dialog(&dialog))
         } else {
+            #[cfg(feature = "share")]
+            {
+                let pane = self.tabs.active().and_then(|tab| tab.focused_pane());
+                if self.share_open {
+                    return root.content_dialog(share_panel(
+                        pane.and_then(|pane| pane.hosting.as_ref()),
+                        pane.is_some_and(|pane| pane.remote),
+                        &dialog,
+                    ));
+                }
+                if self.attach_open {
+                    return root.content_dialog(attach_panel(
+                        &self.attach_text,
+                        self.attach_status.as_deref(),
+                        self.attaching,
+                        &dialog,
+                    ));
+                }
+            }
             root
         }
     }
@@ -1552,6 +1647,28 @@ impl Component for Shell {
                 self.about_open = false;
                 let _ = self.focus.request_focus();
             }
+            #[cfg(feature = "share")]
+            Message::ShareCopy => self.copy_ticket(),
+            #[cfg(feature = "share")]
+            Message::ShareGrant(name) => self.share_role(&name, Role::Driver),
+            #[cfg(feature = "share")]
+            Message::ShareRevoke(name) => self.share_role(&name, Role::Viewer),
+            #[cfg(feature = "share")]
+            Message::ShareStop => self.stop_sharing(),
+            #[cfg(feature = "share")]
+            Message::ShareClose => {
+                self.share_open = false;
+                let _ = self.focus.request_focus();
+            }
+            #[cfg(feature = "share")]
+            Message::AttachJoin(ticket) => self.attach_join(&ticket),
+            #[cfg(feature = "share")]
+            Message::AttachClose => {
+                self.attach_open = false;
+                self.attaching = false;
+                self.attach_status = None;
+                let _ = self.focus.request_focus();
+            }
             Message::HeaderWidth(width) => self.header_width = width,
         }
     }
@@ -1609,15 +1726,25 @@ impl Shell {
                 }
 
                 if done {
-                    exited.push((index, pane.id));
+                    exited.push((index, pane.id, pane.remote));
                 }
             }
         }
 
         // Closing from the end keeps the earlier indices valid.
-        for (index, pane) in exited.into_iter().rev() {
+        for (index, pane, remote) in exited.into_iter().rev() {
             if self.tabs.get(index).is_some_and(|tab| tab.layout.is_single()) {
-                if !self.tabs.close(index) {
+                if remote {
+                    // A remote tab's exit is a detach, not a close: the last
+                    // screen stays readable until the user closes it, and a
+                    // window whose only tab was remote opens a local one
+                    // instead of ending (ADR 094, ADR 036).
+                    let was_last = self.tabs.len() == 1;
+                    let _ = self.tabs.close(index);
+                    if was_last {
+                        self.add_tab(self.template.clone());
+                    }
+                } else if !self.tabs.close(index) {
                     let _ = context.close_window();
                     return;
                 }
@@ -1625,6 +1752,9 @@ impl Shell {
                 self.remove_pane(index, pane);
             }
         }
+
+        #[cfg(feature = "share")]
+        self.pump_share();
 
         if now.duration_since(self.blink_at) >= Duration::from_millis(500) {
             self.blink_on = !self.blink_on;
@@ -1875,6 +2005,11 @@ impl Shell {
                 let Some(pane) = tab.pane_mut(id) else {
                     continue;
                 };
+                // A remote pane is sized to the host's session, not its part of
+                // the window (ADR 094).
+                if pane.remote {
+                    continue;
+                }
                 let cells = pane_grid(fraction_rect(area, fraction), cell, scale_x, scale_y);
                 if cells == pane.grid {
                     continue;
@@ -2389,6 +2524,10 @@ impl Shell {
             let Some(pane) = tab.pane_mut(id) else {
                 continue;
             };
+            // A remote pane keeps the host's grid whatever the window does.
+            if pane.remote {
+                continue;
+            }
             let cells = pane_grid(fraction_rect(area, fraction), cell, scale_x, scale_y);
             if cells == pane.grid {
                 continue;
@@ -2741,6 +2880,10 @@ impl Shell {
             settings::Action::OpenSettings => self.toggle_settings(),
             settings::Action::Find => self.toggle_find(),
             settings::Action::CommandPalette => self.toggle_palette(),
+            #[cfg(feature = "share")]
+            settings::Action::SharePane => self.toggle_share(),
+            #[cfg(feature = "share")]
+            settings::Action::AttachSession => self.open_attach(),
             _ => {}
         }
         true
@@ -2779,6 +2922,253 @@ impl Shell {
         if let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut()) {
             pane.control.paste(&text);
         }
+    }
+
+    /// Starts sharing the focused pane, or shows the panel once it is shared.
+    #[cfg(feature = "share")]
+    fn toggle_share(&mut self) {
+        let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut()) else {
+            return;
+        };
+        // A remote pane is already someone else's pty; re-sharing it is not in
+        // this milestone.
+        if pane.remote {
+            return;
+        }
+        if pane.hosting.is_none() {
+            let Some(handle) = pane.tee.take() else {
+                return;
+            };
+            let Some(sharing) = self.sharing.as_ref() else {
+                pane.tee = Some(handle);
+                return;
+            };
+            let (columns, rows) = pane.control.size();
+            sharing.start_host(
+                pane.id,
+                handle,
+                Reach::Wan,
+                "host",
+                u16::try_from(columns).unwrap_or(80),
+                u16::try_from(rows).unwrap_or(24),
+            );
+            pane.hosting = Some(sharing_ui::Hosting::starting());
+        }
+        self.share_open = true;
+    }
+
+    /// Puts the session's ticket on the clipboard.
+    #[cfg(feature = "share")]
+    fn copy_ticket(&mut self) {
+        let ticket = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.focused_pane())
+            .and_then(|pane| pane.hosting.as_ref())
+            .and_then(|hosting| hosting.ticket.clone());
+        let Some(ticket) = ticket else {
+            return;
+        };
+        let _ = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(ticket));
+    }
+
+    /// Grants or revokes one viewer's driver role.
+    #[cfg(feature = "share")]
+    fn share_role(&mut self, name: &str, role: Role) {
+        let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut()) else {
+            return;
+        };
+        if let Some(hosting) = pane.hosting.as_mut() {
+            hosting.roster.set_role(name, role);
+        }
+        if let Some(tee) = pane.tee.as_ref() {
+            tee.set_role(name, role);
+        }
+    }
+
+    /// Ends the focused pane's session; the pty keeps running.
+    #[cfg(feature = "share")]
+    fn stop_sharing(&mut self) {
+        let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut()) else {
+            return;
+        };
+        if let Some(tee) = pane.tee.as_ref() {
+            tee.stop();
+        }
+        if let Some(hosting) = pane.hosting.as_mut() {
+            hosting.stop();
+        }
+    }
+
+    /// Opens the attach dialog with the clipboard's text as a starting point.
+    #[cfg(feature = "share")]
+    fn open_attach(&mut self) {
+        let from_clipboard = arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.get_text())
+            .unwrap_or_default();
+        *self.attach_text.borrow_mut() = from_clipboard.trim().to_string();
+        self.attach_status = None;
+        self.attaching = false;
+        self.attach_open = true;
+    }
+
+    /// Dials a ticket in the background; the outcome arrives on the tick.
+    #[cfg(feature = "share")]
+    fn attach_join(&mut self, ticket: &str) {
+        if self.attaching {
+            return;
+        }
+        let ticket = ticket.trim();
+        if ticket.is_empty() {
+            self.attach_status = Some("Paste a ticket first.".to_string());
+            return;
+        }
+        let Some(sharing) = self.sharing.as_ref() else {
+            self.attach_status = Some("The sharing runtime did not start.".to_string());
+            return;
+        };
+        self.attaching = true;
+        self.attach_status = Some("Connecting\u{2026}".to_string());
+        sharing.attach(ticket, "viewer");
+    }
+
+    /// Drains host and attachment news, and serves keyframes at a boundary.
+    #[cfg(feature = "share")]
+    fn pump_share(&mut self) {
+        let mut events = Vec::new();
+        if let Some(sharing) = self.sharing.as_mut() {
+            while let Some(event) = sharing.try_event() {
+                events.push(event);
+            }
+        }
+        for event in events {
+            match event {
+                sharing_ui::ShareEvent::HostStarted { pane, handle, result } => {
+                    self.host_started(pane, handle, result);
+                }
+                sharing_ui::ShareEvent::Attached(join) => {
+                    self.attaching = false;
+                    self.attach_status = None;
+                    self.attach_open = false;
+                    self.add_remote_tab(join);
+                }
+                sharing_ui::ShareEvent::AttachFailed(reason) => {
+                    self.attaching = false;
+                    self.attach_status = Some(reason);
+                }
+                sharing_ui::ShareEvent::Notice(text) => trace::line(format_args!("share: {text}")),
+            }
+        }
+
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            for pane in &mut tab.panes {
+                let Some(hosting) = pane.hosting.as_mut() else {
+                    continue;
+                };
+                let Some(tee) = pane.tee.as_mut() else {
+                    continue;
+                };
+                while let Some(event) = tee.try_event() {
+                    match event {
+                        winter_share::Event::Join { id, name, .. } => {
+                            hosting.roster.joined(&name);
+                            pane.pending_joins.push(id);
+                        }
+                        winter_share::Event::Left { name } => hosting.roster.left(&name),
+                        winter_share::Event::Failed(reason) => hosting.error = Some(reason),
+                    }
+                }
+                // A keyframe may only be taken at a parser boundary, so a join
+                // that lands mid-sequence waits for a later tick (ADR 094).
+                if !pane.pending_joins.is_empty() && pane.control.is_at_boundary() {
+                    let keyframe = pane.control.rehydration();
+                    for join in pane.pending_joins.drain(..) {
+                        tee.serve_keyframe(join, &keyframe);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes a pane's tee back once its host has bound, or records the failure.
+    #[cfg(feature = "share")]
+    fn host_started(&mut self, id: PaneId, handle: TeeHandle, result: Result<String, String>) {
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            let Some(pane) = tab.pane_mut(id) else {
+                continue;
+            };
+            let Some(hosting) = pane.hosting.as_mut() else {
+                // The pane stopped being a host while the endpoint was binding;
+                // dropping the handle closes it.
+                return;
+            };
+            hosting.started = true;
+            match result {
+                Ok(_) if hosting.stopped => handle.stop(),
+                Ok(ticket) => {
+                    hosting.ticket = Some(ticket);
+                    pane.tee = Some(handle);
+                }
+                Err(error) => hosting.error = Some(error),
+            }
+            return;
+        }
+    }
+
+    /// Opens a tab over a joined session, sized to the host's grid.
+    #[cfg(feature = "share")]
+    fn add_remote_tab(&mut self, attached: sharing_ui::Attached) {
+        let sharing_ui::Attached {
+            remote,
+            size,
+            host,
+            viewer,
+        } = attached;
+        let cells = remote_cells(size);
+        let id = PaneId(self.next_pane);
+        let mut control = Control::new(Box::new(remote), cells);
+        // Only the host answers the program; a viewer's reply would be a second
+        // answer (ADR 094).
+        control.set_answer_queries(false);
+
+        let fonts = font_setup(&self.face, self.font_size, self.scale, cells);
+        let offset = Rc::new(Cell::new((0, 0)));
+        let (renderer, shared) = renderer_for(fonts, cells, Rc::clone(&self.surface), &self.face, Rc::clone(&offset));
+        self.next_pane += 1;
+
+        let tab_id = self.next_tab;
+        self.next_tab += 1;
+        self.tabs.add(Tab {
+            id: tab_id,
+            panes: vec![Pane {
+                id,
+                control,
+                view: ViewState::new(),
+                title: Some(host.clone()),
+                program: "winter".to_string(),
+                find: FindBar::default(),
+                renderer,
+                shared,
+                offset,
+                grid: cells,
+                remote: true,
+                tee: None,
+                hosting: None,
+                viewer: Some(viewer),
+                pending_joins: Vec::new(),
+            }],
+            layout: Layout::leaf(id),
+            focused: id,
+            terminal: self.template.clone(),
+            title: host,
+        });
+        let _ = self.focus.request_focus();
     }
 
     /// Scrolls the focused viewport by `rows`; positive is towards the history.
@@ -3352,6 +3742,12 @@ impl Shell {
 fn palette_supports(action: settings::Action) -> bool {
     use settings::Action;
 
+    // Sharing actions exist in the settings vocabulary in every build; only one
+    // compiled with the feature can run them (ADR 094).
+    if matches!(action, Action::SharePane | Action::AttachSession) {
+        return cfg!(feature = "share");
+    }
+
     matches!(
         action,
         Action::NewTab
@@ -3392,6 +3788,15 @@ fn spawn_shell(command: &PtyCommand, size: PtySize) -> std::io::Result<Session> 
 fn pty_size(grid: (i32, i32)) -> PtySize {
     let side = |cells: i32| u16::try_from(cells.max(1)).unwrap_or(u16::MAX);
     PtySize::new(side(grid.0), side(grid.1))
+}
+
+/// The grid a joined session is rendered at, in cells.
+///
+/// The host owns the size, so this is the welcome's `(cols, rows)` and never the
+/// pane's rectangle (ADR 094). A zero from a broken peer still yields a grid.
+#[cfg(any(feature = "share", test))]
+fn remote_cells(size: (u16, u16)) -> (i32, i32) {
+    (i32::from(size.0).max(1), i32::from(size.1).max(1))
 }
 
 /// The key a tab's element is declared with.
@@ -3486,7 +3891,11 @@ fn spawn_pane(
     surface: &Rc<RefCell<Option<Surface>>>,
 ) -> Option<Pane> {
     let session = spawn_shell(&terminal.command, pty_size(cells)).ok()?;
-    let mut control = Control::new(Box::new(session), cells);
+    #[cfg(feature = "share")]
+    let (connection, tee) = sharing_ui::tee_session(Box::new(session));
+    #[cfg(not(feature = "share"))]
+    let connection: Box<dyn winter::term_connection::Connection> = Box::new(session);
+    let mut control = Control::new(connection, cells);
     control.apply_scheme(terminal.scheme.as_ref());
 
     let fonts = font_setup(face, font_size, scale, cells);
@@ -3503,6 +3912,15 @@ fn spawn_pane(
         shared,
         offset,
         grid: cells,
+        remote: false,
+        #[cfg(feature = "share")]
+        tee: Some(tee),
+        #[cfg(feature = "share")]
+        hosting: None,
+        #[cfg(feature = "share")]
+        viewer: None,
+        #[cfg(feature = "share")]
+        pending_joins: Vec::new(),
     })
 }
 
@@ -4303,6 +4721,204 @@ fn about_dialog(sender: &LocalSender<Message>) -> ContentDialog {
         })
 }
 
+/// The share panel: the ticket, who is attached, and who may type.
+#[cfg(feature = "share")]
+fn share_panel(hosting: Option<&sharing_ui::Hosting>, remote: bool, sender: &LocalSender<Message>) -> ContentDialog {
+    let mut children: Vec<View> = Vec::new();
+
+    match hosting {
+        None if remote => children.push(
+            TextBlock::new()
+                .text("This tab is someone else's session, so there is nothing on this side to share.")
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        ),
+        None => children.push(
+            TextBlock::new()
+                .text("This pane cannot be shared in this session.")
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        ),
+        Some(hosting) if hosting.stopped => children.push(
+            TextBlock::new()
+                .text(
+                    "Sharing has ended. The shell kept running; a pane is shared once per run, \
+                     so a new session needs a new tab.",
+                )
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        ),
+        Some(hosting) => {
+            children.push(
+                TextBlock::new()
+                    .text(
+                        "Anyone with this ticket can watch this tab. Granting typing lets them run \
+                         commands as you.",
+                    )
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+            if let Some(error) = &hosting.error {
+                children.push(
+                    TextBlock::new()
+                        .text(error.as_str())
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                );
+            }
+
+            match &hosting.ticket {
+                Some(ticket) => {
+                    children.push(
+                        TextBox::new()
+                            .text(ticket.as_str())
+                            .is_read_only(true)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into(),
+                    );
+                    let copy = sender.clone();
+                    children.push(
+                        dialog_row(vec![
+                            Button::new()
+                                .content("Copy ticket")
+                                .on_click(move || {
+                                    let _ = copy.send(Message::ShareCopy);
+                                })
+                                .into(),
+                        ])
+                        .into(),
+                    );
+                }
+                None if hosting.error.is_none() => {
+                    children.push(TextBlock::new().text("Starting\u{2026}").into());
+                }
+                None => {}
+            }
+
+            let mut rows: Vec<View> = Vec::new();
+            for person in &hosting.roster.people {
+                let role = match person.role {
+                    Role::Host => "host",
+                    Role::Driver => "can type",
+                    Role::Viewer => "watching",
+                };
+                let mut row: Vec<View> = vec![TextBlock::new().text(format!("{}  ({role})", person.name)).into()];
+                if person.role != Role::Host && !hosting.stopped {
+                    let name = person.name.clone();
+                    if person.role == Role::Driver {
+                        let revoke = sender.clone();
+                        row.push(
+                            Button::new()
+                                .content("Revoke typing")
+                                .on_click(move || {
+                                    let _ = revoke.send(Message::ShareRevoke(name.clone()));
+                                })
+                                .into(),
+                        );
+                    } else {
+                        let grant = sender.clone();
+                        row.push(
+                            Button::new()
+                                .content("Allow typing")
+                                .on_click(move || {
+                                    let _ = grant.send(Message::ShareGrant(name.clone()));
+                                })
+                                .into(),
+                        );
+                    }
+                }
+                rows.push(dialog_row(row).into());
+            }
+            children.push(StackPanel::new().spacing(6.0).children(rows).into());
+
+            if hosting.started && !hosting.stopped {
+                let stop = sender.clone();
+                children.push(
+                    dialog_row(vec![
+                        Button::new()
+                            .content("Stop sharing")
+                            .on_click(move || {
+                                let _ = stop.send(Message::ShareStop);
+                            })
+                            .into(),
+                    ])
+                    .into(),
+                );
+            }
+        }
+    }
+
+    ContentDialog::new()
+        .title("Share this tab")
+        .close_button_text("Close")
+        .is_open(true)
+        .content(StackPanel::new().spacing(10.0).children(children))
+        .on_closed({
+            let sender = sender.clone();
+            move |_: ContentDialogResult| {
+                let _ = sender.send(Message::ShareClose);
+            }
+        })
+}
+
+/// The attach dialog: a ticket field, a Join button and what the join said.
+#[cfg(feature = "share")]
+fn attach_panel(
+    text: &Rc<RefCell<String>>,
+    status: Option<&str>,
+    attaching: bool,
+    sender: &LocalSender<Message>,
+) -> ContentDialog {
+    let field = {
+        let edited = Rc::clone(text);
+        TextBox::new()
+            .text(text.borrow().as_str())
+            .placeholder_text("Paste a ticket")
+            .accepts_return(false)
+            .on_text_changed(move |value: Rc<str>| {
+                *edited.borrow_mut() = value.to_string();
+            })
+    };
+
+    let mut children: Vec<View> = vec![
+        TextBlock::new()
+            .text(
+                "Paste the ticket the host copied. Attaching opens the session in a new tab; you \
+                 watch until the host lets you type.",
+            )
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+        field.into(),
+    ];
+    if let Some(status) = status {
+        children.push(TextBlock::new().text(status).text_wrapping(TextWrapping::Wrap).into());
+    }
+
+    let join_sender = sender.clone();
+    let typed = Rc::clone(text);
+    let join = Button::new().content("Join").is_enabled(!attaching).on_click(move || {
+        let _ = join_sender.send(Message::AttachJoin(typed.borrow().clone()));
+    });
+
+    let cancel_sender = sender.clone();
+    let cancel = Button::new().content("Cancel").on_click(move || {
+        let _ = cancel_sender.send(Message::AttachClose);
+    });
+
+    children.push(dialog_row(vec![join.into(), cancel.into()]).into());
+
+    ContentDialog::new()
+        .title("Attach to a shared tab")
+        .is_open(true)
+        .content(StackPanel::new().spacing(10.0).children(children))
+        .on_closed({
+            let sender = sender.clone();
+            move |_: ContentDialogResult| {
+                let _ = sender.send(Message::AttachClose);
+            }
+        })
+}
+
 /// Maps a Windows virtual-key code to the terminal's key identity.
 pub(super) fn key_of(key: VirtualKey) -> Option<Key> {
     Some(match key.0 {
@@ -4827,5 +5443,25 @@ mod tests {
         assert_eq!(physical_size(800.0, 600.0, 1.0, 1.0), (800, 600));
         assert_eq!(physical_size(800.0, 600.0, 1.5, 1.5), (1200, 900));
         assert_eq!(physical_size(0.0, 0.0, 1.0, 1.0), (1, 1));
+    }
+
+    #[test]
+    fn sharing_actions_are_offered_only_by_a_build_that_has_the_feature() {
+        // The names live in `settings` either way; the palette must not offer a
+        // row a build cannot run (ADR 094).
+        assert_eq!(palette_supports(settings::Action::SharePane), cfg!(feature = "share"));
+        assert_eq!(
+            palette_supports(settings::Action::AttachSession),
+            cfg!(feature = "share")
+        );
+        // The palette never offers itself.
+        assert!(!palette_supports(settings::Action::CommandPalette));
+    }
+
+    #[test]
+    fn a_joined_session_is_rendered_at_the_hosts_grid() {
+        assert_eq!(remote_cells((120, 30)), (120, 30));
+        // A broken peer cannot make a pane of no cells.
+        assert_eq!(remote_cells((0, 0)), (1, 1));
     }
 }

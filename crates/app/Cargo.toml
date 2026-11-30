@@ -20,6 +20,12 @@ winter-gtk4 = { path = "../gtk4" }
 winter-cocoa = { path = "../cocoa" }
 winter-winui = { path = "../winui" }
 
+[features]
+default = []
+# Tab sharing in the shell (ADR 094). A release build that wants it turns this
+# on; the default build stays free of iroh and tokio.
+share = ["winter-winui/share"]
+
 [target.'cfg(windows)'.build-dependencies]
 embed-resource.workspace = true
 # The drawn icon (ADR 058), the same pixels the app itself shows.

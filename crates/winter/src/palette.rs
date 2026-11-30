@@ -188,6 +188,8 @@ fn action_label(action: Action) -> &'static str {
         Action::OpenSettings => "Settings",
         Action::CommandPalette => "Command palette",
         Action::Find => "Find",
+        Action::SharePane => "Share this tab",
+        Action::AttachSession => "Attach to a shared tab",
         Action::Unbound => "Unbound",
     }
 }

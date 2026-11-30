@@ -224,10 +224,14 @@ impl Host {
         }
     }
 
-    /// Sends the keyframe a joining viewer is waiting for, then its tail.
+    /// Sends the keyframe a joining viewer is waiting for, then its live tail.
     ///
-    /// The bytes must describe the terminal at the sequence in the matching
-    /// [`Event::Join`]; take them with `Control::rehydration` at that moment.
+    /// The keyframe must describe the terminal as of this call, not as of the
+    /// join: the frame loop drains the pty first, so every chunk published
+    /// while the viewer was pending is already in the keyframe. Those chunks
+    /// are dropped, and only what is published after this call is streamed.
+    /// This call and [`publish`](Self::publish) share one command channel, so
+    /// the order the frame loop sends them is the viewer's cut.
     pub fn serve_keyframe(&self, join: JoinId, bytes: &[u8]) -> Result<(), Error> {
         if bytes.len() > protocol::MAX_KEYFRAME {
             return Err(Error::KeyframeTooLarge);
@@ -239,10 +243,8 @@ impl Host {
         for chunk in bytes.chunks(protocol::MAX_OUTPUT_CHUNK) {
             let _ = viewer.output.send(chunk.to_vec());
         }
-        let pending = std::mem::take(&mut viewer.pending);
-        for chunk in pending {
-            let _ = viewer.output.send(chunk);
-        }
+        // Already applied by the keyframe; replaying it would duplicate output.
+        viewer.pending.clear();
         viewer.ready = true;
         Ok(())
     }
@@ -611,6 +613,58 @@ mod tests {
 
         pump_until(&mut viewer, "before after").await;
         assert_eq!(screen(&mut host_control), screen(&mut viewer));
+    }
+
+    #[tokio::test]
+    async fn a_keyframe_taken_after_the_join_does_not_replay_bytes_it_covers() {
+        let mut host = Host::start_on(Reach::Direct, "host", 20, 5).await.expect("a host");
+        let queue = Queue::default();
+        let mut host_control = Control::new(Box::new(queue.clone()), (20, 5));
+
+        let ticket = host.ticket();
+        let joining = tokio::spawn(async move { Client::join_on(Reach::Direct, &ticket, "viewer").await });
+        let event = tokio::time::timeout(Duration::from_secs(10), host.next_event())
+            .await
+            .expect("a join event")
+            .expect("an event");
+        let Event::Join { id, .. } = event else {
+            panic!("expected a join, got {event:?}");
+        };
+
+        // The frame loop drained this output after the join was accepted but
+        // before it took the keyframe, so the bytes are both buffered for the
+        // viewer and part of the keyframe.
+        queue.feed(b"one");
+        host_control.pump();
+        host.publish(b"one");
+        let keyframe = host_control.rehydration();
+        host.serve_keyframe(id, &keyframe).expect("a keyframe");
+
+        let mut client = tokio::time::timeout(Duration::from_secs(10), joining)
+            .await
+            .expect("the join future")
+            .expect("the join task")
+            .expect("the join");
+        let remote = client.take_connection().expect("a connection");
+        let mut viewer = Control::new(Box::new(remote), (20, 5));
+        pump_until(&mut viewer, "one").await;
+        // Let anything the host queued arrive before comparing, so a replayed
+        // chunk cannot slip in after the first screen check.
+        for _ in 0..50 {
+            viewer.pump();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(
+            screen(&mut viewer),
+            screen(&mut host_control),
+            "the keyframe's own bytes must not be replayed"
+        );
+
+        queue.feed(b" two");
+        host_control.pump();
+        host.publish(b" two");
+        pump_until(&mut viewer, "one two").await;
+        assert_eq!(screen(&mut viewer), screen(&mut host_control));
     }
 
     #[tokio::test]

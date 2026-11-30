@@ -368,19 +368,20 @@ tokio or sockets; the network crate must not be depended on by it.
 | `crates/winter/src/term_control.rs` | `Control::rehydration`, `Control::set_answer_queries`. |
 | `crates/share/` (package `winter-share`) | Above `winter`: `node` (the endpoint), `ticket` (address plus token), `protocol` (frames, messages, names), `host` (accept, roster, keyframe plus tail), `client` (handshake and `RemoteConnection`), `error`. The `transport` feature carries iroh, `iroh-tickets`, `tokio`, `serde` and `serde_json`; the default build is empty. |
 | `Cargo.toml` | Workspace member and dependency declarations. |
-| `crates/settings/src/actions.rs` | `Action::SharePane` and `Action::AttachSession`; `ctrl+shift+s` defaults to the first (free; `ctrl+shift+t/w/d/e/p/f` are taken). |
-| `crates/settings/src/keybindings.rs` | The default binding and its test. |
+| `crates/settings/src/actions.rs` | `Action::SharePane` and `Action::AttachSession`; `ctrl+shift+s` and `ctrl+shift+a` default to them (both free; `ctrl+shift+t/w/d/e/p/f` are taken). |
+| `crates/settings/src/keybindings.rs` | The default bindings and their test. |
 | `crates/winui/src/app.rs`, `crates/cocoa/src/shell.rs`, `crates/gtk4/src/lib.rs` | A share handle on `Pane`; the action; the ticket/roster panel; the remote tab; the disconnect policy. |
-| `crates/app` | Enable the `share` feature for desktop builds. |
+| `crates/app` | A `share` feature that turns on `winter-winui/share`; off by default. |
 | `deny.toml`, `licenses/` | iroh's dependency tree is new; audit it before the first commit. |
 | `docs/adr/094-...` | This proposal's decisions, once accepted. |
 | `docs/plan.md` | Replace the `remoting.rs — WebSocket terminal` row with this plan's milestones. |
 
-`share` is a feature of the shells and `app`, on for desktop release builds and
-off for `demo`, `napi`, `harness`, `embed` and wasm, so the default `cargo
-build` does not pay iroh's build time. The `rehydrate` feature's corpus is `just
-test-rehydrate` and the transport's is `just test-share`, both of which the gate
-runs; the shell `share` feature joins the gate when a shell consumes it.
+`share` is a feature of the shells and `app`, off by default so the workspace
+build and `demo`, `napi`, `harness`, `embed` and wasm never pay iroh's build
+time; `cargo build -p app --features share` is the desktop build that has it.
+The `rehydrate` feature's corpus is `just test-rehydrate`, the transport's is
+`just test-share`, and now that the WinUI shell consumes it, `just clippy` and
+`just test-share` build `winter-winui` with its `share` feature too.
 
 The `Action` lives in `settings` because it is just a name; the *behaviour* is
 in each shell, which is how every other action works (ADR 023).
@@ -449,10 +450,11 @@ skill). The shape:
   `RemoteConnection`. Assert handshake, name assignment, roster, welcome,
   keyframe-then-tail equality, read-only refusal, driver input reaching the
   queue, rate limits, oversize frames, version mismatch, token rotation,
-  disconnect. Fifteen transport cases have landed: the five attach, tail, name
+  disconnect. Sixteen transport cases have landed: the five attach, tail, name
   a second viewer, refuse a wrong token, and notice a leave; two more drive the
   tee, one granting the driver role and typing into the host pty, one proving a
-  viewer without it stays silent.
+  viewer without it stays silent; and one proving a keyframe taken after the
+  join does not replay the output it already covers.
 - **Host tee.** With a `Queue` inside: output is stamped and teed; remote input
   and resize are flushed on `drain_into`; a full viewer channel disconnects
   that viewer without disturbing the local drain.
@@ -460,8 +462,9 @@ skill). The shape:
   viewer that prints the screen, driven by the same harness the shells use.
 - **Gate.** `just gate`, whose `test-rehydrate` and `test-share` recipes run the
   keyframe and transport corpora with their features on; the Windows host is
-  native (`windows-native-first`). The shell `share` feature joins the gate when
-  M4 lands.
+  native (`windows-native-first`). The WinUI shell's `share` feature is in the
+  gate now that M4 has landed: `just clippy` and `just test-share` build
+  `winter-winui --features share`.
 
 ## Milestones
 
@@ -492,8 +495,18 @@ output on the frame-loop thread, the driver role with one holder and host
 grant/revocation, the per-driver input budget, and `Control::set_answer_queries`
 so only the host answers the program. The tee tests drive a driver's typing into
 the host pty and prove a viewer without the role stays silent. Per-viewer output
-backpressure (bounded channels and disconnect) is still open. M4 (the first
-shell's UI) is next.
+backpressure (bounded channels and disconnect) is still open.
+
+M4 landed in `winui` on 2026-11-30: `ctrl+shift+s` shares the focused pane and
+`ctrl+shift+a` opens the attach dialog, the share panel shows the ticket, the
+roster and each viewer's role, a remote tab is a `Control` over
+`RemoteConnection` sized to the host's welcome, and a remote tab's exit detaches
+instead of closing the window. The shell's sharing runtime lives on a
+background tokio thread and the UI polls it in `tick`; keyframes are taken at a
+parser boundary. Two limits are named rather than hidden: stopping is final for
+a pane because starting consumes the tee's command receiver, and the host's size
+is fixed at start because `Tee::resize` does not reach the `Host`. `cocoa` and
+`gtk4` are next.
 
 ## Open questions
 

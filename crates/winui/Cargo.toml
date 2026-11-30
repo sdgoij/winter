@@ -7,8 +7,16 @@ authors.workspace = true
 publish.workspace = true
 description = "The WinUI 3 shell of the Winter terminal"
 
+[features]
+default = []
+# Tab sharing (ADR 094). Off by default so an ordinary build does not carry
+# iroh and tokio; a desktop build that wants the feature turns it on.
+share = ["dep:winter-share", "dep:tokio", "winter-share/transport"]
+
 [dependencies]
 winter = { path = "../winter" }
+winter-share = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "sync", "time", "net"] }
 renderer.workspace = true
 server.workspace = true
 settings.workspace = true

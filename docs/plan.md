@@ -1396,7 +1396,9 @@ profile by name. The rest of `src/cascadia` remains.
   serializer), M2 (the transport: ticket, handshake, read-only attach, keyframe
   plus tail, roster, disconnect) and M3 (the tee, remote input, driver role and
   input budget, `set_answer_queries`) landed behind the `rehydrate` and
-  `transport` features; M4 is the first shell's UI.
+  `transport` features. M4 landed in `winui` behind the shell's `share`
+  feature: the share/attach actions, the ticket-and-roster panel, the remote tab
+  sized to the host, and the detach-on-exit rule. `cocoa` and `gtk4` remain.
 
 ### Terminal Control
 

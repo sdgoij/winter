@@ -33,6 +33,7 @@ clippy:
     cargo clippy -p term --all-targets --features rehydrate -- -D warnings
     cargo clippy -p winter --all-targets --features rehydrate -- -D warnings
     cargo clippy -p winter-share --all-targets --features transport -- -D warnings
+    cargo clippy -p winter-winui --all-targets --features share -- -D warnings
 
 # Licences, advisories, yanked crates and sources (needs `cargo-deny`).
 deny:
@@ -45,9 +46,11 @@ test-rehydrate:
     cargo test -p winter --features rehydrate
 
 # The sharing transport: iroh and the loopback attach tests, behind a feature so
-# the default workspace build is empty (ADR 094).
+# the default workspace build is empty (ADR 094). The WinUI shell's integration
+# joins it now that M4 has landed.
 test-share:
     cargo test -p winter-share --features transport
+    cargo test -p winter-winui --features share
 
 # The workspace suite.
 test:

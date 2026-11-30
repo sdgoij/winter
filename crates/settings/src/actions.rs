@@ -62,6 +62,10 @@ pub enum Action {
     CommandPalette,
     /// Show or hide the find bar.
     Find,
+    /// Share the focused pane as a tab another person can attach to.
+    SharePane,
+    /// Attach to a shared tab from a ticket.
+    AttachSession,
     /// Remove the chord named beside it. Resolved away at load; it never
     /// reaches the binding list the window searches.
     Unbound,
@@ -98,6 +102,8 @@ impl Action {
         Self::OpenSettings,
         Self::CommandPalette,
         Self::Find,
+        Self::SharePane,
+        Self::AttachSession,
     ];
 
     /// The name the file writes, which is also the window's label.
@@ -128,6 +134,8 @@ impl Action {
             Self::OpenSettings => "openSettings",
             Self::CommandPalette => "commandPalette",
             Self::Find => "find",
+            Self::SharePane => "sharePane",
+            Self::AttachSession => "attachSession",
             Self::Unbound => "unbound",
         }
     }

@@ -253,6 +253,16 @@ pub const DEFAULT_KEYBINDINGS: &[Keybinding] = &[
         keys: chord(Key::Char('f'), true, true, false),
         action: Action::Find,
     },
+    // Sharing a tab (ADR 094). A build without the shell's `share` feature
+    // still parses both chords; the action is inert there.
+    Keybinding {
+        keys: chord(Key::Char('s'), true, true, false),
+        action: Action::SharePane,
+    },
+    Keybinding {
+        keys: chord(Key::Char('a'), true, true, false),
+        action: Action::AttachSession,
+    },
     Keybinding {
         keys: chord(Key::Left, false, false, true),
         action: Action::FocusLeft,

@@ -2689,9 +2689,13 @@ mod tests {
         use settings::Action;
 
         // Every action in the vocabulary is performed except the palette's own
-        // row, which would recurse, and `Unbound`, which never reaches a list.
+        // row, which would recurse, the sharing actions this shell has not
+        // integrated yet (ADR 094), and `Unbound`, which never reaches a list.
         for action in Action::ALL {
-            let expected = !matches!(action, Action::CommandPalette);
+            let expected = !matches!(
+                action,
+                Action::CommandPalette | Action::SharePane | Action::AttachSession
+            );
             assert_eq!(palette_supports(*action), expected, "{action:?}");
         }
         assert!(!palette_supports(Action::Unbound));

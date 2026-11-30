@@ -6127,6 +6127,7 @@ dependencies = [
  "settings",
  "tempfile",
  "term",
+ "tokio",
  "types",
  "utils",
  "windows",
@@ -6135,6 +6136,7 @@ dependencies = [
  "windows-reactor-pre",
  "windows-sys 0.61.2",
  "winter",
+ "winter-share",
 ]
 
 [[package]]

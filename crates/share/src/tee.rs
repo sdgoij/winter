@@ -261,6 +261,9 @@ mod tests {
 
         let ticket = handle.start(Reach::Direct, "host", 20, 5).await.expect("a ticket");
         let (mut client, _) = attach(&mut handle, &host_control.rehydration(), &ticket).await;
+        // The Welcome carries the host's size, which is what a viewer's pane is
+        // built at (ADR 094).
+        assert_eq!(client.size(), (20, 5));
 
         let remote = client.take_connection().expect("a connection");
         let mut viewer = Control::new(Box::new(remote), (20, 5));

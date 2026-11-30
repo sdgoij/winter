@@ -35,6 +35,7 @@ pub enum ClientEvent {
 pub struct Client {
     endpoint: Endpoint,
     name: String,
+    size: (u16, u16),
     roster: Vec<Person>,
     events: mpsc::UnboundedReceiver<ClientEvent>,
     remote: Option<RemoteConnection>,
@@ -68,14 +69,19 @@ impl Client {
         // The first control stream carries the Welcome (or the refusal).
         let mut control = connection.accept_uni().await.map_err(stream)?;
         let welcome: ServerMessage = protocol::read_frame(&mut control).await?;
-        let (canonical, roster) = match welcome {
+        let (canonical, roster, size) = match welcome {
             ServerMessage::Welcome {
-                version, name, roster, ..
+                version,
+                name,
+                roster,
+                cols,
+                rows,
+                ..
             } => {
                 if version != protocol::PROTOCOL_VERSION {
                     return Err(Error::Refused(format!("protocol version {version} is not supported")));
                 }
-                (name, roster)
+                (name, roster, (cols, rows))
             }
             ServerMessage::Error { message } => return Err(Error::Refused(message)),
             other => return Err(Error::Decode(format!("unexpected reply: {other:?}"))),
@@ -102,6 +108,7 @@ impl Client {
         Ok(Client {
             endpoint,
             name: canonical,
+            size,
             roster,
             events: event_rx,
             remote: Some(RemoteConnection {
@@ -121,6 +128,14 @@ impl Client {
     /// The canonical name the host assigned.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The grid the host shares, in cells.
+    ///
+    /// A viewer's `Control` is sized to this, not to its pane, because the pty
+    /// has one size and the host owns it (ADR 094).
+    pub fn size(&self) -> (u16, u16) {
+        self.size
     }
 
     /// The roster as the Welcome carried it.
