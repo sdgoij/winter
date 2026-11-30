@@ -335,7 +335,7 @@ fn activate(app: &Application) {
     // The pane takes the keyboard and the free space below the find bar, which
     // is how a terminal behaves; a click asks for the keyboard back when a
     // dialog or a menu took it away.
-    area.set_can_focus(true);
+    area.set_focusable(true);
     area.set_vexpand(true);
     area.set_hexpand(true);
 
@@ -441,6 +441,7 @@ fn activate(app: &Application) {
         cell,
         grid: CELLS,
         pointer: (0, 0),
+        pointer_at: (0.0, 0.0),
         link_pointer: false,
         last_mouse_cell: None,
         press: None,
@@ -471,6 +472,17 @@ fn activate(app: &Application) {
     }));
 
     shell.borrow_mut().palette_view.owner = Rc::downgrade(&shell);
+    {
+        // The list's own scroller would consume the wheel first, so the card
+        // captures it and the wheel moves the selection like the arrows do
+        // (ADR 093).
+        let shell = Rc::clone(&shell);
+        let wheel = Rc::clone(&shell);
+        let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        scroll.connect_scroll(move |controller, _x, y| wheel.borrow_mut().palette_wheel(y, controller.unit()));
+        shell.borrow().palette_view.card.add_controller(scroll);
+    }
     shell.borrow_mut().start_extensions();
 
     {
@@ -599,16 +611,17 @@ fn activate(app: &Application) {
     }
 
     {
-        let entry = search_entry.clone();
-        let palette = command_entry.clone();
-        let owner = window.clone();
+        // The pane owns the keyboard while it has the focus: its keys go to the
+        // terminal, and a widget that took the focus (the find field, the
+        // palette's field, a panel's control) keeps its own. The input method
+        // goes first on every key (ADR 075).
         let context = im.clone();
         let keys = EventControllerKey::new();
+        let owner = window.clone();
+        let pressed_area = area.clone();
         let pressed = Rc::clone(&shell);
         keys.connect_key_pressed(move |controller, key, _code, state| {
-            // A text field owns its keys: the find field's text, Enter, Escape
-            // and match shortcuts are the widget's, as are the palette's.
-            if focus_is_within(&owner, &entry) || focus_is_within(&owner, &palette) {
+            if !terminal_has_keys(&owner, &pressed_area) {
                 return glib::Propagation::Proceed;
             }
             if let Some(event) = controller.current_event()
@@ -618,15 +631,40 @@ fn activate(app: &Application) {
             }
             pressed.borrow_mut().key(key, state, true)
         });
-        let entry = search_entry.clone();
-        let palette = command_entry.clone();
         let owner = window.clone();
+        let released_area = area.clone();
         let released = Rc::clone(&shell);
         keys.connect_key_released(move |_controller, key, _code, state| {
-            if focus_is_within(&owner, &entry) || focus_is_within(&owner, &palette) {
+            if !terminal_has_keys(&owner, &released_area) {
                 return;
             }
             released.borrow_mut().key(key, state, false);
+        });
+        window.add_controller(keys);
+    }
+
+    {
+        // Tab is GTK's focus traversal, and the window's bubble controller runs
+        // after it: while the pane owns the keyboard, Tab belongs to the
+        // program, not to the panels' focus chain. Capture on the window is
+        // early enough to beat the traversal. Every other key stays with the
+        // bubble controller, which lets the input method turn Space into text.
+        let owner = window.clone();
+        let area = area.clone();
+        let context = im.clone();
+        let keys = EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let pressed = Rc::clone(&shell);
+        keys.connect_key_pressed(move |controller, key, _code, state| {
+            if !terminal_has_keys(&owner, &area) || !matches!(key_of(key), Some(Key::Tab)) {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(event) = controller.current_event()
+                && context.filter_keypress(&event)
+            {
+                return glib::Propagation::Stop;
+            }
+            pressed.borrow_mut().key(key, state, true)
         });
         window.add_controller(keys);
     }
@@ -1268,6 +1306,20 @@ fn focus_is_within(window: &impl IsA<gtk::Window>, widget: &impl IsA<gtk::Widget
     focus.is_ancestor(widget) || focus == *widget
 }
 
+/// Whether the terminal pane owns the keyboard.
+///
+/// It does while it has the focus. When no widget does, a key lands on the
+/// window itself, and the pane is still the program the user is typing to.
+/// Any other focus -- the find field, the palette's field, a panel's control --
+/// keeps its own keys.
+fn terminal_has_keys(window: &impl IsA<gtk::Window>, area: &impl IsA<gtk::Widget>) -> bool {
+    let Some(focus) = GtkWindowExt::focus(window) else {
+        return true;
+    };
+    let area = area.upcast_ref::<gtk::Widget>();
+    focus.is_ancestor(area) || focus == *area
+}
+
 /// The pty's size, in the units it takes.
 fn pty_size(cells: (i32, i32)) -> PtySize {
     PtySize::new(
@@ -1435,6 +1487,9 @@ struct Shell {
     grid: (i32, i32),
     /// Where the pointer last was, in cells, for a tracking program's wheel.
     pointer: (i32, i32),
+    /// Where the pointer last was in the overlay's points, so the wheel that
+    /// carries no position can still be checked against a panel card.
+    pointer_at: (f64, f64),
     /// Whether the pointer is drawn as a hand over a link, so a motion that does
     /// not change it does not set the cursor again.
     link_pointer: bool,
@@ -1884,8 +1939,21 @@ impl Shell {
         self.palette_view.entry.set_text("");
         self.commands.filter.clear();
         self.rebuild_commands();
+        // Extension cards are added to this overlay after the palette, so a
+        // later add paints on top. Re-adding the card puts it above them
+        // (ADR 093).
+        self.raise_palette();
+        // The first row is selected again, so the list starts at the top.
+        self.palette_view.list.vadjustment().set_value(0.0);
         self.palette_view.card.set_visible(true);
         self.palette_view.entry.grab_focus();
+    }
+
+    /// Puts the palette's card above the extension cards in the overlay.
+    fn raise_palette(&self) {
+        let overlay = &self.palette_view.overlay;
+        overlay.remove_overlay(&self.palette_view.card);
+        overlay.add_overlay(&self.palette_view.card);
     }
 
     /// Closes the palette and gives the keyboard back to the pane.
@@ -1901,6 +1969,8 @@ impl Shell {
         self.commands.filter = filter;
         self.commands.selected = 0;
         self.rebuild_commands();
+        // The selection is the first row, so the rebuilt list starts there.
+        self.palette_view.list.vadjustment().set_value(0.0);
     }
 
     /// The rows the current filter leaves.
@@ -2458,8 +2528,16 @@ impl Shell {
 
     /// Handles a pointer move, extending the selection a press started.
     fn pointer_moved(&mut self, point: (f64, f64), modifiers: Modifiers) {
+        self.pointer_at = point;
         // The palette's list is the only thing the pointer moves while it shows.
         if self.commands.open {
+            return;
+        }
+        // A move over a panel's card belongs to the panel; the terminal behind
+        // it must not receive a mouse report. A drag that started on the pane
+        // keeps reporting, because the button is held.
+        if !(self.held.left || self.held.middle || self.held.right) && self.over_panel() {
+            self.leave_link();
             return;
         }
         if let Some((path, axis, split)) = self.divider.clone() {
@@ -2507,19 +2585,19 @@ impl Shell {
         self.tab_drag = None;
     }
 
+    /// Whether the pointer is over an extension panel's overlay card.
+    ///
+    /// A side dock is outside the overlay and never answers; its own scroller
+    /// owns the pointer there.
+    fn over_panel(&self) -> bool {
+        self.panels
+            .values()
+            .any(|panel| contains(&panel.widget, &self.palette_view.overlay, self.pointer_at))
+    }
+
     /// Handles a press in the pane, returning whether it was consumed.
     fn pointer_pressed(&mut self, point: (f64, f64), button: MouseButton, modifiers: Modifiers) -> bool {
-        /// Whether `widget`'s bounds in `parent` contain `point`.
-        fn contains(widget: &impl IsA<gtk::Widget>, parent: &impl IsA<gtk::Widget>, point: (f64, f64)) -> bool {
-            widget.compute_bounds(parent).is_some_and(|bounds| {
-                let (x, y) = (point.0 as f32, point.1 as f32);
-                x >= bounds.x()
-                    && x <= bounds.x() + bounds.width()
-                    && y >= bounds.y()
-                    && y <= bounds.y() + bounds.height()
-            })
-        }
-
+        self.pointer_at = point;
         // The palette owns the pointer while it shows: a press outside it
         // dismisses it, and one on it belongs to its rows.
         if self.commands.open {
@@ -2536,11 +2614,7 @@ impl Shell {
         // A press on a panel card belongs to the control under it, as the
         // palette's rows own theirs. A panel is not modal, though: a press
         // outside every card is still the pane's.
-        if self
-            .panels
-            .values()
-            .any(|panel| contains(&panel.widget, &self.palette_view.overlay, point))
-        {
+        if self.over_panel() {
             return false;
         }
 
@@ -3084,10 +3158,15 @@ impl Shell {
     /// Scrolls the pane under the pointer, or hands the wheel to a tracking
     /// program.
     fn wheel(&mut self, delta: f64, unit: gdk::ScrollUnit, shift: bool) -> glib::Propagation {
-        // The palette's list owns the wheel while it shows; the pane behind it
-        // must not move.
+        // The palette owns the wheel while it shows: the wheel moves its
+        // selection, and the terminal behind it must not move.
         if self.commands.open {
-            return glib::Propagation::Stop;
+            return self.scroll_palette(delta, unit);
+        }
+        // A wheel over a panel's card belongs to the panel, not the terminal
+        // behind it. A card with a scroller still gets the event from GTK.
+        if self.over_panel() {
+            return glib::Propagation::Proceed;
         }
 
         let rows = wheel_rows(delta, unit, self.dip_cell().1, &mut self.wheel_pixels);
@@ -3120,6 +3199,28 @@ impl Shell {
         }
 
         glib::Propagation::Stop
+    }
+
+    /// Moves the palette's selection by the wheel's rows, so the wheel scrolls
+    /// the card instead of the terminal behind it.
+    fn scroll_palette(&mut self, delta: f64, unit: gdk::ScrollUnit) -> glib::Propagation {
+        let rows = wheel_rows(delta, unit, self.dip_cell().1, &mut self.wheel_pixels);
+        if rows != 0 {
+            let len = self.command_rows().len();
+            self.commands.scroll(len, rows);
+            self.restyle_commands();
+            self.scroll_commands();
+        }
+        glib::Propagation::Stop
+    }
+
+    /// The card's own wheel: GTK would scroll the list's viewport first, so the
+    /// card captures the event and the selection moves instead.
+    fn palette_wheel(&mut self, delta: f64, unit: gdk::ScrollUnit) -> glib::Propagation {
+        if !self.commands.open {
+            return glib::Propagation::Proceed;
+        }
+        self.scroll_palette(delta, unit)
     }
 
     /// Fits the panes to the area and paints one frame.
@@ -4548,6 +4649,14 @@ fn display_scale() -> f32 {
     finite_scale(monitor.scale_factor() as f32)
 }
 
+/// Whether `widget`'s bounds in `parent` contain `point`.
+fn contains(widget: &impl IsA<gtk::Widget>, parent: &impl IsA<gtk::Widget>, point: (f64, f64)) -> bool {
+    widget.compute_bounds(parent).is_some_and(|bounds| {
+        let (x, y) = (point.0 as f32, point.1 as f32);
+        x >= bounds.x() && x <= bounds.x() + bounds.width() && y >= bounds.y() && y <= bounds.y() + bounds.height()
+    })
+}
+
 /// Turns one scroll event into whole rows towards the history.
 ///
 /// A wheel reports detents and a touchpad reports pixels, so the pixels
@@ -4593,7 +4702,7 @@ fn key_of(key: gdk::Key) -> Option<Key> {
         gdk::Key::Return => Key::Enter,
         gdk::Key::KP_Enter => Key::NumpadEnter,
         gdk::Key::BackSpace => Key::Backspace,
-        gdk::Key::Tab => Key::Tab,
+        gdk::Key::Tab | gdk::Key::ISO_Left_Tab => Key::Tab,
         gdk::Key::Escape => Key::Escape,
         gdk::Key::Left => Key::Left,
         gdk::Key::Right => Key::Right,

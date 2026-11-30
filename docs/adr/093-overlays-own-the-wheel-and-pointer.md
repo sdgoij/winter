@@ -64,6 +64,10 @@ pointer callbacks no way to mark a routed event handled.
   panel's controls keep their presses.
 - An open palette covers the part of a card it overlaps; a press on that covered
   part is a press on the card's background, which dismisses the palette.
+- The GTK shell reaches the same result with its own controllers: the palette
+  card captures the wheel and the filter steps the selection, a wheel over a
+  panel card is left to GTK, and the card is re-added to the overlay when it
+  opens so it paints over cards added later.
 - If the binding gains `PointerWheelChanged`, the hook and `panel_hover` can go;
   the pointer ownership is still needed for presses and moves.
 - A synthetic pointer move does not reach WinUI, so the live check establishes

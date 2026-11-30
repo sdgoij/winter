@@ -227,11 +227,18 @@ impl Shell {
         let settings = self.document.extensions.clone();
         if !enabled(settings.enabled) {
             self.extensions = None;
-            return;
+        } else {
+            match &mut self.extensions {
+                Some(holder) => holder.rebuild(&settings),
+                None => self.extensions = Extensions::start(&settings),
+            }
         }
-        match &mut self.extensions {
-            Some(holder) => holder.rebuild(&settings),
-            None => self.extensions = Extensions::start(&settings),
+        // The palette lists extension commands by rebuilding its rows when it
+        // opens; a card that is already open must learn about the new engine
+        // too, or a Save leaves it showing the old list.
+        if self.commands.open {
+            self.rebuild_commands();
+            self.scroll_commands();
         }
     }
 
@@ -758,7 +765,7 @@ fn open_extensions_window(shell: &Rc<RefCell<Shell>>, parent: &gtk::ApplicationW
 
     let installed_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let hint = gtk::Label::new(Some(
-        "Anything under an `extensions` folder is listed here. A switch takes effect at once.",
+        "Anything under an `extensions` folder is listed here. Changes take effect when Save is pressed.",
     ));
     hint.set_xalign(0.0);
     hint.set_wrap(true);
@@ -819,8 +826,21 @@ fn open_extensions_window(shell: &Rc<RefCell<Shell>>, parent: &gtk::ApplicationW
     window.set_child(Some(&root));
 
     let switches: Rc<RefCell<Vec<SwitchRow>>> = Rc::new(RefCell::new(Vec::new()));
-    rebuild_installed(shell, &installed_list, &switches);
+    rebuild_installed(shell, &installed_list, &switches, &master);
     rebuild_search(shell, &search_list, &search_status);
+
+    {
+        // The per-row switches are a draft like the master: until the master is
+        // on and Save is pressed, the engine does not load anything, so a
+        // switch that looks on would be a lie.
+        let switches = Rc::clone(&switches);
+        master.connect_active_notify(move |master| {
+            let active = master.is_active();
+            for row in switches.borrow().iter() {
+                row.switch.set_sensitive(row.switchable && active);
+            }
+        });
+    }
 
     {
         let shell = Rc::clone(shell);
@@ -866,10 +886,14 @@ fn open_extensions_window(shell: &Rc<RefCell<Shell>>, parent: &gtk::ApplicationW
                 .filter(|row| row.switchable && !row.switch.is_active())
                 .map(|row| row.id.clone())
                 .collect();
-            match shell.borrow_mut().save_extensions(master.is_active(), disabled) {
+            // Bound before the match: a `match shell.borrow_mut()…` temporary
+            // lives through the arms, and `rebuild_installed` needs the shell
+            // back by value, so it would panic on the second borrow.
+            let saved = shell.borrow_mut().save_extensions(master.is_active(), disabled);
+            match saved {
                 Ok(()) => {
                     status.set_text("Saved. The engine was rebuilt.");
-                    rebuild_installed(&shell, &installed, &switches);
+                    rebuild_installed(&shell, &installed, &switches, &master);
                 }
                 Err(error) => status.set_text(&error),
             }
@@ -882,6 +906,7 @@ fn open_extensions_window(shell: &Rc<RefCell<Shell>>, parent: &gtk::ApplicationW
         let search = search_list.clone();
         let switches = Rc::clone(&switches);
         let search_status = search_status.clone();
+        let master_state = master.clone();
         gtk::glib::timeout_add_local(Duration::from_millis(200), move || {
             let changed = {
                 let Ok(mut shell) = shell.try_borrow_mut() else {
@@ -900,7 +925,7 @@ fn open_extensions_window(shell: &Rc<RefCell<Shell>>, parent: &gtk::ApplicationW
                 rebuild_search(&shell, &search, &search_status);
             }
             if changed.tree {
-                rebuild_installed(&shell, &installed, &switches);
+                rebuild_installed(&shell, &installed, &switches, &master_state);
             }
             gtk::glib::ControlFlow::Continue
         });
@@ -941,7 +966,12 @@ fn open_extensions_window(shell: &Rc<RefCell<Shell>>, parent: &gtk::ApplicationW
 }
 
 /// Rebuilds the Installed list from what is on disk.
-fn rebuild_installed(shell: &Rc<RefCell<Shell>>, list: &gtk::Box, switches: &Rc<RefCell<Vec<SwitchRow>>>) {
+fn rebuild_installed(
+    shell: &Rc<RefCell<Shell>>,
+    list: &gtk::Box,
+    switches: &Rc<RefCell<Vec<SwitchRow>>>,
+    master: &gtk::Switch,
+) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
@@ -961,7 +991,7 @@ fn rebuild_installed(shell: &Rc<RefCell<Shell>>, list: &gtk::Box, switches: &Rc<
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let switch = gtk::Switch::new();
         switch.set_active(row.enabled);
-        switch.set_sensitive(row.switchable);
+        switch.set_sensitive(row.switchable && master.is_active());
         switch.set_valign(gtk::Align::Start);
         switch.set_tooltip_text(Some(if row.switchable {
             "Load this extension"

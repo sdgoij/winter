@@ -185,6 +185,46 @@ closing the last pane closes the tab. The strip's close box closes the whole
 tab. `closeTab` is the action name, but its rule is the focused pane (the
 shared action's doc says so).
 
+## Command palette
+
+The card is an overlay child of the pane's `GtkOverlay`; its rows are
+`GtkButton`s over `palette::Palette`.
+
+- `command_step` (the arrows) moves the selection and calls `scroll_commands`,
+  which scrolls the list only when the row is outside the viewport. The filter
+  and an open both reset the viewport to the top, where row 0 is selected.
+- The wheel moves the selection, not the viewport: the card has a capture-phase
+  `EventControllerScroll` that calls `scroll_palette`, so the list's own
+  `GtkScrolledWindow` never scrolls it by itself. A wheel over the pane outside
+  the card takes the same path through `Shell::wheel`, which hands it to
+  `scroll_palette` while the palette is open.
+- The card is added to the overlay at startup, and extension cards are added
+  later, so on open `raise_palette` removes and re-adds the card to put it on
+  top of them (ADR 093).
+
+## Keyboard focus
+
+The pane is the keyboard's owner, and whichever widget has the window's focus
+defines who else may take a key.
+
+- `terminal_has_keys` gates the window's key controllers: it is true while the
+  pane has the focus, or while no widget does (a key then lands on the window).
+  Any other focus -- the find field, the palette's field, a panel's `GtkEntry`
+  -- keeps its own keys; the window no longer forwards them to the pane.
+- The pane is focusable through `set_focusable(true)`. The deprecated
+  `set_can_focus(true)` leaves the `focusable` property false on GTK 4.24, so
+  `grab_focus()` silently does nothing, the window's focus stays `None`, and
+  Tab's focus traversal walks into the first panel control instead of staying
+  in the terminal.
+- Tab is claimed in a capture-phase `EventControllerKey` on the window, because
+  GTK's traversal runs before the window's bubble controllers. Space is not
+  claimed there: the input method turns it into text on the way to the bubble
+  controller, while a raw `Key::Space` event carries no codepoint and translates
+  to nothing.
+- A click on a panel's `GtkCheckButton` toggles it without taking focus, so the
+  keyboard stays with the pane; a panel's entry takes focus on click and then
+  receives the typing, as it should.
+
 ## Extensions
 
 `extension.rs` owns `Found`, `installed`, the engine holder, the panel delivery
@@ -210,10 +250,22 @@ and `readout` builds the rows, cursor, scroll and modes the three shells share.
   bindings, via `input::extension_chord`.
 - The window opens from the profile menu (or `WINTER_OPEN_EXTENSIONS=1`) through
   `extensions_requested`, which the timer turns into a window. Save writes the
-  same `[extensions]` table the other shells write; loading changes on the next
-  start. `WINTER_SCREENSHOT` also captures it as `<name>-extensions.png`.
+  same `[extensions]` table the other shells write and reloads the engine at
+  once (ADR 088). `WINTER_SCREENSHOT` also captures it as
+  `<name>-extensions.png`.
+- The switches are a draft, not a loaded state: the master gates the per-row
+  switches (they are insensitive while it is off), and the hint says Save
+  applies. `reload_extensions` rebuilds an open palette's rows so a Save cannot
+  leave the command list stale; the extension rows sit after the actions, so
+  scroll to the end or filter ("panel") to see them.
 - `Host::open_url` uses `gio::AppInfo::launch_default_for_uri`, so an extension
   can hand the user's browser a link without a new dependency.
+- A wheel or a hovering move over an overlay card belongs to the card, not the
+  terminal behind it. `Shell::over_panel` checks the card's bounds against the
+  last motion point; `wheel` leaves the event to the card (a side dock's scroller
+  keeps it) and `pointer_moved` returns before a mouse report while no button is
+  held. A press inside a card is already yielded by `pointer_pressed`, so the
+  card's controls get their presses (ADR 093).
 
 ## Traps
 
@@ -278,6 +330,10 @@ and `readout` builds the rows, cursor, scroll and modes the three shells share.
 - **A GTK call can re-enter a borrowed shell.** A popover grabbing emits `leave`
   on the strip. Widget work happens after the borrow ends; cosmetic handlers use
   `try_borrow_mut` so a re-entrant signal costs a repaint, not the process.
+- **A `match` on a `borrow_mut()` temporary keeps the borrow through its arms.**
+  `match shell.borrow_mut().save_extensions(…) { Ok(…) =>
+  rebuild_installed(&shell, …) }` panics the second time the shell is borrowed;
+  the extensions window's Save did this. Bind the result first, then match it.
 - **Clipboard reads are asynchronous.** `read_text_future` runs on the main
   context; the shell raises `paste_requested` and the tick starts the read, so
   no `RefCell` borrow crosses the await.
