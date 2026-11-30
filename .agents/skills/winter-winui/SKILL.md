@@ -350,6 +350,11 @@ together.
 - The card is an overlay in the pane's `Grid`, declared after the find bar and
   menu so it paints above the terminal. It is centred horizontally with a
   40-DIP top margin.
+- The rows are a window of `VISIBLE_ROWS` (11), not a `ScrollViewer`: the
+  binding has no `ChangeView`, and the scroller cannot be moved from code. The
+  window follows the selection with the same stateless `first_visible` rule the
+  macOS card uses, so an arrow past the fold moves the list (ADR 092). There is
+  no scrollbar, and a wheel over the card does not move the rows.
 - While it is open the pane's preview handler consumes Escape and returns false
   for every other key, so the field types normally; the card's own preview
   handles Enter and the arrows. The pane sends no key or character to the
