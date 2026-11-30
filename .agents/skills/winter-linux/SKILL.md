@@ -33,6 +33,7 @@ One module owns:
 | extensions | `extension.rs`: the `Host`, the event pump and the extensions window (ADR 086) |
 | clipboard | `gdk::Clipboard`; the read is asynchronous |
 | a11y | the visible screen as the pane's accessible description |
+| sharing | `share.rs`: the share and attach windows over `winter_share::bridge` (ADR 094) |
 
 ## Build
 
@@ -116,8 +117,10 @@ XDG_RUNTIME_DIR=/tmp/xdg-w WAYLAND_DISPLAY=winter-test \
 
 `WINTER_OPEN_SETTINGS=1` also writes `/tmp/shot-settings.png` (the sibling of
 the requested path with `-settings`), `WINTER_OPEN_FIND=1` opens the find bar,
-`WINTER_OPEN_PALETTE=1` opens the command palette and `WINTER_SPLIT=1` splits
-the first tab. A correct first frame with a split shows two prompts with a
+`WINTER_OPEN_PALETTE=1` opens the command palette, `WINTER_SPLIT=1` splits the
+first tab, `WINTER_OPEN_SHARE=1` starts a host on the focused pane and writes
+`-share.png`, and `WINTER_OPEN_ATTACH=1` opens the attach window and writes
+`-attach.png` (its field is prefilled from the clipboard). A correct first frame with a split shows two prompts with a
 one-pixel divider, a focus border and one scrollbar gutter per pane.
 
 A HiDPI panel is the same run with `GDK_SCALE=2` in front of the command. The
@@ -266,6 +269,28 @@ and `readout` builds the rows, cursor, scroll and modes the three shells share.
   keeps it) and `pointer_moved` returns before a mouse report while no button is
   held. A press inside a card is already yielded by `pointer_pressed`, so the
   card's controls get their presses (ADR 093).
+
+## Sharing
+
+Tab sharing is the `share` feature and is off by default; a desktop build turns
+it on (`cargo build -p app --features share`), the gate builds it with
+`-p winter-gtk4 --features share`, and `winter_share::bridge` holds the part the
+shells share.
+
+- `ctrl+shift+s` opens a share window for the focused pane and starts its host;
+  `ctrl+shift+a` opens the attach window. The window is bound to the pane it was
+  opened for, not to the focus, and the shell refreshes it once a tick.
+- The pane keeps its `TeeHandle`, so the keyframe the shell takes after draining
+  the pty and the tee's publishes travel on one ordered channel. Take it only at
+  `Control::is_at_boundary`; retry on a later tick otherwise.
+- A remote tab is a `Control` over `RemoteConnection` sized to the welcome, and
+  both resize paths skip it: the host owns the size. Its exit is a detach — the
+  last screen stays, and a window whose only tab was remote opens a local one.
+- A share window's content grows after it is mapped (the ticket arrives once the
+  endpoint binds), so `refresh` raises the default height; GTK does not grow a
+  mapped toplevel by itself, and the first version clipped the buttons.
+- Stopping is final for a pane (starting consumes the tee's command receiver),
+  and the host's size is fixed at start because `Tee::resize` never reaches it.
 
 ## Traps
 

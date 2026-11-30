@@ -371,7 +371,7 @@ tokio or sockets; the network crate must not be depended on by it.
 | `crates/settings/src/actions.rs` | `Action::SharePane` and `Action::AttachSession`; `ctrl+shift+s` and `ctrl+shift+a` default to them (both free; `ctrl+shift+t/w/d/e/p/f` are taken). |
 | `crates/settings/src/keybindings.rs` | The default bindings and their test. |
 | `crates/winui/src/app.rs`, `crates/cocoa/src/shell.rs`, `crates/gtk4/src/lib.rs` | A share handle on `Pane`; the action; the ticket/roster panel; the remote tab; the disconnect policy. |
-| `crates/app` | A `share` feature that turns on `winter-winui/share`; off by default. |
+| `crates/app` | A `share` feature that turns on the shells' `share` features; off by default. |
 | `deny.toml`, `licenses/` | iroh's dependency tree is new; audit it before the first commit. |
 | `docs/adr/094-...` | This proposal's decisions, once accepted. |
 | `docs/plan.md` | Replace the `remoting.rs — WebSocket terminal` row with this plan's milestones. |
@@ -505,8 +505,10 @@ instead of closing the window. The shell's sharing runtime lives on a
 background tokio thread and the UI polls it in `tick`; keyframes are taken at a
 parser boundary. Two limits are named rather than hidden: stopping is final for
 a pane because starting consumes the tee's command receiver, and the host's size
-is fixed at start because `Tee::resize` does not reach the `Host`. `cocoa` and
-`gtk4` are next.
+is fixed at start because `Tee::resize` does not reach the `Host`. `gtk4` then
+landed the same milestone on the same day: a share window bound to its pane, an
+attach window, the same ordered keyframe cut, and the same two limits. `cocoa`
+is the remaining shell.
 
 ## Open questions
 

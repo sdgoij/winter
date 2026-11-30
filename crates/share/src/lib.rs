@@ -9,9 +9,11 @@
 //! build does not carry iroh and tokio. A host accepts viewers and asks the
 //! frame loop for a keyframe; a viewer's [`RemoteConnection`] is a
 //! `winter::term_connection::Connection`, so a `Control` over it is an ordinary
-//! terminal.
+//! terminal. [`bridge`] is the toolkit-free half a shell's frame loop uses: the
+//! sharing runtime, a pane's host state and its roster.
 #![cfg(feature = "transport")]
 
+pub mod bridge;
 pub mod client;
 pub mod error;
 pub mod host;

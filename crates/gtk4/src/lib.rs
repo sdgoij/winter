@@ -64,6 +64,13 @@ mod extension;
 mod gl;
 mod icons;
 mod panels;
+#[cfg(feature = "share")]
+mod share;
+
+#[cfg(feature = "share")]
+use winter_share::TeeHandle;
+#[cfg(feature = "share")]
+use winter_share::bridge as sharing_ui;
 
 use chrome::Chrome;
 use gl::Gl;
@@ -469,6 +476,20 @@ fn activate(app: &Application) {
         registry: None,
         extensions_requested: false,
         extensions: None,
+        #[cfg(feature = "share")]
+        sharing: sharing_ui::Sharing::new(),
+        #[cfg(feature = "share")]
+        share_window: None,
+        #[cfg(feature = "share")]
+        attach_window: None,
+        #[cfg(feature = "share")]
+        share_requested: false,
+        #[cfg(feature = "share")]
+        attach_requested: false,
+        #[cfg(feature = "share")]
+        attaching: false,
+        #[cfg(feature = "share")]
+        attach_error: None,
     }));
 
     shell.borrow_mut().palette_view.owner = Rc::downgrade(&shell);
@@ -953,6 +974,10 @@ fn activate(app: &Application) {
             let seed = borrowed.take_find_seed();
             let settings = borrowed.take_settings_request();
             let extensions = borrowed.take_extensions_request();
+            #[cfg(feature = "share")]
+            let share = borrowed.take_share_request();
+            #[cfg(feature = "share")]
+            let attach = borrowed.take_attach_request();
             let (open, query, current, total) = borrowed.find_state();
             drop(borrowed);
 
@@ -990,6 +1015,14 @@ fn activate(app: &Application) {
             if extensions {
                 extension::show_extensions(&shell, &parent);
             }
+            #[cfg(feature = "share")]
+            if share {
+                crate::share::show_share(&shell, &parent);
+            }
+            #[cfg(feature = "share")]
+            if attach {
+                crate::share::show_attach(&shell, &parent);
+            }
             glib::ControlFlow::Continue
         });
     }
@@ -1012,6 +1045,14 @@ fn activate(app: &Application) {
     }
     if std::env::var_os("WINTER_OPEN_PALETTE").is_some() {
         shell.borrow_mut().toggle_commands();
+    }
+    #[cfg(feature = "share")]
+    if std::env::var_os("WINTER_OPEN_SHARE").is_some() {
+        crate::share::show_share(&shell, &window);
+    }
+    #[cfg(feature = "share")]
+    if std::env::var_os("WINTER_OPEN_ATTACH").is_some() {
+        crate::share::show_attach(&shell, &window);
     }
 
     // `GtkWidgetPaintable` pictures the last frame GTK painted, and a queued
@@ -1059,6 +1100,23 @@ struct Pane {
     gl: Option<Gl>,
     /// The pane's grid in cells.
     grid: (i32, i32),
+    /// Whether the pane renders a shared session. Its size belongs to the host,
+    /// so the shell never resizes it (ADR 094).
+    remote: bool,
+    /// The pane's tee: inert until a host starts on it, then the handle the
+    /// frame loop serves keyframes through.
+    #[cfg(feature = "share")]
+    tee: Option<TeeHandle>,
+    /// This pane's host, while it is shared.
+    #[cfg(feature = "share")]
+    hosting: Option<sharing_ui::Hosting>,
+    /// The client task behind a remote pane; dropping it detaches.
+    #[cfg(feature = "share")]
+    #[allow(dead_code)] // Held for its `Drop`, which closes the client.
+    viewer: Option<sharing_ui::Viewer>,
+    /// Joins waiting for a parser boundary, so each gets an exact keyframe.
+    #[cfg(feature = "share")]
+    pending_joins: Vec<winter_share::JoinId>,
 }
 
 /// One tab: a pane tree, its focused pane and the title the strip shows.
@@ -1112,7 +1170,11 @@ impl Pane {
         gl: Option<Gl>,
     ) -> std::io::Result<Self> {
         let session = Session::spawn(&template.command, pty_size(cells))?;
-        let mut control = Control::new(Box::new(session), cells);
+        #[cfg(feature = "share")]
+        let (connection, tee) = sharing_ui::tee_session(Box::new(session));
+        #[cfg(not(feature = "share"))]
+        let connection: Box<dyn winter::term_connection::Connection> = Box::new(session);
+        let mut control = Control::new(connection, cells);
         control.apply_scheme(template.scheme.as_ref());
 
         let Some(fonts) = fonts(font_size, cells, scale) else {
@@ -1132,6 +1194,15 @@ impl Pane {
             shared,
             gl,
             grid: cells,
+            remote: false,
+            #[cfg(feature = "share")]
+            tee: Some(tee),
+            #[cfg(feature = "share")]
+            hosting: None,
+            #[cfg(feature = "share")]
+            viewer: None,
+            #[cfg(feature = "share")]
+            pending_joins: Vec::new(),
         })
     }
 }
@@ -1217,6 +1288,12 @@ fn palette_view(overlay: &gtk::Overlay) -> PaletteView {
 /// The actions the palette may offer: the ones `command` runs.
 fn palette_supports(action: settings::Action) -> bool {
     use settings::Action;
+
+    // Sharing actions exist in the settings vocabulary in every build; only one
+    // compiled with the feature can run them (ADR 094).
+    if matches!(action, Action::SharePane | Action::AttachSession) {
+        return cfg!(feature = "share");
+    }
 
     matches!(
         action,
@@ -1326,6 +1403,15 @@ fn pty_size(cells: (i32, i32)) -> PtySize {
         u16::try_from(cells.0.max(1)).unwrap_or(u16::MAX),
         u16::try_from(cells.1.max(1)).unwrap_or(u16::MAX),
     )
+}
+
+/// The grid a joined session is rendered at, in cells.
+///
+/// The host owns the size, so this is the welcome's `(cols, rows)` and never the
+/// pane's rectangle (ADR 094). A zero from a broken peer still yields a grid.
+#[cfg(any(feature = "share", test))]
+fn remote_cells(size: (u16, u16)) -> (i32, i32) {
+    (i32::from(size.0).max(1), i32::from(size.1).max(1))
 }
 
 /// A pane's rectangle in the drawing area's logical pixels.
@@ -1549,6 +1635,27 @@ struct Shell {
     extensions_requested: bool,
     /// The extension engine, when the settings or the environment asked for it.
     extensions: Option<extension::Extensions>,
+    /// The sharing runtime and the attachments it reports.
+    #[cfg(feature = "share")]
+    sharing: Option<sharing_ui::Sharing>,
+    /// The open share window, bound to the pane it was opened for.
+    #[cfg(feature = "share")]
+    share_window: Option<share::ShareWindow>,
+    /// The open attach window.
+    #[cfg(feature = "share")]
+    attach_window: Option<share::AttachWindow>,
+    /// The timer should open the share window for the focused pane.
+    #[cfg(feature = "share")]
+    share_requested: bool,
+    /// The timer should open the attach window.
+    #[cfg(feature = "share")]
+    attach_requested: bool,
+    /// Whether a join is in flight, so Join is not fired twice.
+    #[cfg(feature = "share")]
+    attaching: bool,
+    /// Why the last attach failed, shown under the ticket field.
+    #[cfg(feature = "share")]
+    attach_error: Option<String>,
 }
 
 impl Shell {
@@ -1587,7 +1694,7 @@ impl Shell {
                                 tab: index,
                                 pane: pane.id.0.to_string(),
                             });
-                            exited.push((index, pane.id));
+                            exited.push((index, pane.id, pane.remote));
                         }
                         TerminalEvent::Notification { title, body } => {
                             observed.push(extensions::Event::Notification {
@@ -1616,9 +1723,17 @@ impl Shell {
 
         if !exited.is_empty() {
             // From the back, so an index still names the tab it came from.
-            for (index, pane) in exited.into_iter().rev() {
+            for (index, pane, remote) in exited.into_iter().rev() {
                 if self.tabs.get(index).is_some_and(|tab| tab.layout.is_single()) {
-                    self.close_tab(index);
+                    if remote && self.tabs.len() == 1 {
+                        // A remote tab's exit is a detach, not a close: replace
+                        // it with a local tab instead of ending the window
+                        // (ADR 094, ADR 036).
+                        let _ = self.tabs.close(index);
+                        self.open_tab(None);
+                    } else {
+                        self.close_tab(index);
+                    }
                 } else {
                     self.remove_pane(index, pane);
                 }
@@ -1628,6 +1743,13 @@ impl Shell {
                 return;
             }
             titled = true;
+        }
+
+        #[cfg(feature = "share")]
+        {
+            self.pump_share();
+            self.refresh_share();
+            self.refresh_attach();
         }
 
         if now.duration_since(self.blink_at) >= BLINK {
@@ -1914,6 +2036,10 @@ impl Shell {
             settings::Action::Find => self.toggle_find(),
             settings::Action::OpenSettings => self.request_settings(),
             settings::Action::CommandPalette => self.toggle_commands(),
+            #[cfg(feature = "share")]
+            settings::Action::SharePane => self.share_requested = true,
+            #[cfg(feature = "share")]
+            settings::Action::AttachSession => self.attach_requested = true,
             _ => return false,
         }
         true
@@ -2326,6 +2452,10 @@ impl Shell {
             let Some(pane) = tab.pane_mut(id) else {
                 continue;
             };
+            // A remote pane keeps the host's grid whatever the window does.
+            if pane.remote {
+                continue;
+            }
             let cells = pane_grid(fraction_rect(area, fraction), cell, scale);
             if cells == pane.grid {
                 continue;
@@ -3066,6 +3196,18 @@ impl Shell {
     /// Takes the extensions request, if one is waiting.
     fn take_extensions_request(&mut self) -> bool {
         std::mem::take(&mut self.extensions_requested)
+    }
+
+    /// Takes the share request, if one is waiting.
+    #[cfg(feature = "share")]
+    fn take_share_request(&mut self) -> bool {
+        std::mem::take(&mut self.share_requested)
+    }
+
+    /// Takes the attach request, if one is waiting.
+    #[cfg(feature = "share")]
+    fn take_attach_request(&mut self) -> bool {
+        std::mem::take(&mut self.attach_requested)
     }
 
     /// Writes a document and reloads it, returning the writer's error.
@@ -3945,6 +4087,14 @@ impl Shell {
         }
         if let Some(extensions) = &self.extensions_window {
             capture_widget(extensions, &with_suffix(path, "-extensions"));
+        }
+        #[cfg(feature = "share")]
+        if let Some(share) = &self.share_window {
+            capture_widget(&share.window, &with_suffix(path, "-share"));
+        }
+        #[cfg(feature = "share")]
+        if let Some(attach) = &self.attach_window {
+            capture_widget(&attach.window, &with_suffix(path, "-attach"));
         }
         app.quit();
     }
@@ -5279,5 +5429,25 @@ mod tests {
         };
         assert_eq!(frame_text(Some(&seed), "he"), Some("h"));
         assert_eq!(frame_text(Some(&seed), "h"), None);
+    }
+
+    #[test]
+    fn sharing_actions_are_offered_only_by_a_build_that_has_the_feature() {
+        // The names live in `settings` either way; the palette must not offer a
+        // row a build cannot run (ADR 094).
+        assert_eq!(palette_supports(settings::Action::SharePane), cfg!(feature = "share"));
+        assert_eq!(
+            palette_supports(settings::Action::AttachSession),
+            cfg!(feature = "share")
+        );
+        // The palette never offers itself.
+        assert!(!palette_supports(settings::Action::CommandPalette));
+    }
+
+    #[test]
+    fn a_joined_session_is_rendered_at_the_hosts_grid() {
+        assert_eq!(remote_cells((120, 30)), (120, 30));
+        // A broken peer cannot make a pane of no cells.
+        assert_eq!(remote_cells((0, 0)), (1, 1));
     }
 }

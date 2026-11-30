@@ -341,8 +341,9 @@ PowerShell profile through `shell_integration::attach`, which appends
 
 ## Command palette
 
-Ctrl+Shift+P toggles it (`WINTER_OPEN_PALETTE=1` opens it for the live check).
-The state is shared `winter::palette::Palette`; `command_palette.rs` draws the
+Ctrl+Shift+P toggles it (`WINTER_OPEN_PALETTE=1` opens it for the live check,
+and `WINTER_OPEN_SHARE=1` opens the share panel on the first pane). The state is
+shared `winter::palette::Palette`; `command_palette.rs` draws the
 card, its filter field and the surviving rows. The rows are `Border`s with a
 press handler, not `Button`s, so the selected fill and the chord column stay
 together.
@@ -447,6 +448,28 @@ methods; `Host for Shell` is there too.
   panel the hook's notches are dropped, and a side dock's `ScrollViewer` scrolls
   from the event the hook passed on. An overlay card is declared before the
   palette, so an open palette paints over it (ADR 093).
+
+## Tab sharing
+
+Tab sharing is the `share` feature and is off by default; a desktop build turns
+it on (`cargo build -p app --features share`), the gate builds it with
+`-p winter-winui --features share`, and `winter_share::bridge` holds the part the
+shells share (GTK uses it too).
+
+- `ctrl+shift+s` starts a host on the focused pane and opens a `ContentDialog`
+  with the ticket, the roster and the role buttons; `ctrl+shift+a` opens the
+  attach dialog, prefilled from the clipboard.
+- The pane keeps its `TeeHandle`, so the keyframe the shell takes after draining
+  the pty and the tee's publishes travel on one ordered channel. Take it only at
+  `Control::is_at_boundary`; retry on a later tick otherwise.
+- A remote tab is a `Control` over `RemoteConnection` sized to the welcome, with
+  `set_answer_queries(false)`; both resize paths skip it, because the host owns
+  the size. Its exit is a detach: the last screen stays, and a window whose only
+  tab was remote opens a local one instead of ending.
+- The sharing runtime is a background tokio runtime; nothing async touches the
+  UI thread. `pump_share` drains its channel in `tick`.
+- Stopping is final for a pane (starting consumes the tee's command receiver),
+  and the host's size is fixed at start because `Tee::resize` never reaches it.
 
 ## Do not
 

@@ -30,9 +30,6 @@ mod shell_exec;
 
 mod scrollbar;
 
-#[cfg(feature = "share")]
-mod share;
-
 mod app;
 mod command_palette;
 mod extension;

@@ -1398,7 +1398,8 @@ profile by name. The rest of `src/cascadia` remains.
   input budget, `set_answer_queries`) landed behind the `rehydrate` and
   `transport` features. M4 landed in `winui` behind the shell's `share`
   feature: the share/attach actions, the ticket-and-roster panel, the remote tab
-  sized to the host, and the detach-on-exit rule. `cocoa` and `gtk4` remain.
+  sized to the host, and the detach-on-exit rule. `gtk4` landed the same
+  milestone with a share window and an attach window; `cocoa` remains.
 
 ### Terminal Control
 

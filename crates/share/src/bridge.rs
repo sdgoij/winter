@@ -1,15 +1,16 @@
-//! The shell's side of tab sharing (ADR 094).
+//! The bridge between a shell's frame loop and the transport.
 //!
-//! The frame loop owns the pty and the [`Control`], so it can never await a
+//! A frame loop owns the pty and the [`Control`], so it can never await a
 //! socket. This module is the seam: a [`Sharing`] owns one multi-threaded tokio
 //! runtime for the whole window, and a pane keeps its [`TeeHandle`] so the
 //! keyframe and the output it covers travel on one ordered channel.
 //!
-//! The UI polls in `tick`. A pane's host reports a join through
-//! [`TeeHandle::try_event`]; the UI then takes `Control::rehydration` at a
+//! The shell polls in its tick. A pane's host reports a join through
+//! [`TeeHandle::try_event`]; the shell then takes `Control::rehydration` at a
 //! parser boundary and calls [`TeeHandle::serve_keyframe`] directly. Both that
 //! and the tee's own publishes use the same channel, so the keyframe's cut is
-//! exactly the bytes the frame loop had drained.
+//! exactly the bytes the frame loop had drained. The WinUI and GTK shells share
+//! this module; only their widgets differ.
 
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -17,14 +18,15 @@ use tokio::sync::oneshot;
 
 use winter::layout::PaneId;
 use winter::term_connection::Connection;
-use winter_share::client::RemoteConnection;
-use winter_share::{Client, ClientEvent, Person, Reach, Role, Tee, TeeHandle};
+
+use crate::client::RemoteConnection;
+use crate::{Client, ClientEvent, Person, Reach, Role, Tee, TeeHandle};
 
 /// Wraps a pane's connection in the tee the share action turns on later.
 ///
 /// Every pane gets one while the feature is compiled in; it is a plain
 /// pass-through until a host is started on it.
-pub(crate) fn tee_session(inner: Box<dyn Connection>) -> (Box<dyn Connection>, TeeHandle) {
+pub fn tee_session(inner: Box<dyn Connection>) -> (Box<dyn Connection>, TeeHandle) {
     let (tee, handle) = Tee::new(inner);
     (Box::new(tee), handle)
 }
@@ -34,13 +36,13 @@ pub(crate) fn tee_session(inner: Box<dyn Connection>) -> (Box<dyn Connection>, T
 /// The host enforces one driver at a time; this mirrors it so the panel never
 /// shows two.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Roster {
-    pub(crate) people: Vec<Person>,
+pub struct Roster {
+    pub people: Vec<Person>,
 }
 
 impl Roster {
     /// A session with only its host in it.
-    pub(crate) fn new(host: &str) -> Self {
+    pub fn new(host: &str) -> Self {
         Self {
             people: vec![Person {
                 name: host.to_string(),
@@ -51,7 +53,7 @@ impl Roster {
     }
 
     /// Adds a viewer, unless the name is already in the roster.
-    pub(crate) fn joined(&mut self, name: &str) {
+    pub fn joined(&mut self, name: &str) {
         if self.people.iter().any(|person| person.name == name) {
             return;
         }
@@ -63,13 +65,13 @@ impl Roster {
     }
 
     /// Removes whoever `name` names; the host is never removed.
-    pub(crate) fn left(&mut self, name: &str) {
+    pub fn left(&mut self, name: &str) {
         self.people
             .retain(|person| person.name != name || person.role == Role::Host);
     }
 
     /// Sets `name`'s role. Granting the driver takes it from whoever held it.
-    pub(crate) fn set_role(&mut self, name: &str, role: Role) {
+    pub fn set_role(&mut self, name: &str, role: Role) {
         if role == Role::Host {
             return;
         }
@@ -87,7 +89,7 @@ impl Roster {
 
     /// The viewer who may type, if any.
     #[cfg(test)]
-    pub(crate) fn driver(&self) -> Option<&str> {
+    pub fn driver(&self) -> Option<&str> {
         self.people
             .iter()
             .find(|person| person.role == Role::Driver)
@@ -96,22 +98,22 @@ impl Roster {
 }
 
 /// One pane's host, as the panel shows it.
-pub(crate) struct Hosting {
-    pub(crate) roster: Roster,
+pub struct Hosting {
+    pub roster: Roster,
     /// The ticket, once the endpoint has bound.
-    pub(crate) ticket: Option<String>,
+    pub ticket: Option<String>,
     /// Why the host failed to start, if it did.
-    pub(crate) error: Option<String>,
+    pub error: Option<String>,
     /// Whether binding has finished (successfully or not).
-    pub(crate) started: bool,
+    pub started: bool,
     /// Whether the user ended the session. A pane is shared at most once per
     /// run, because starting the host consumes the tee's command receiver.
-    pub(crate) stopped: bool,
+    pub stopped: bool,
 }
 
 impl Hosting {
     /// A session whose endpoint is still binding.
-    pub(crate) fn starting() -> Self {
+    pub fn starting() -> Self {
         Self {
             roster: Roster::new("host"),
             ticket: None,
@@ -122,29 +124,29 @@ impl Hosting {
     }
 
     /// Ends the session. The pty keeps running.
-    pub(crate) fn stop(&mut self) {
+    pub fn stop(&mut self) {
         self.stopped = true;
         self.ticket = None;
     }
 }
 
 /// A joined session, as the UI must build it.
-pub(crate) struct Attached {
+pub struct Attached {
     /// The screen, for a `Control`.
-    pub(crate) remote: RemoteConnection,
+    pub remote: RemoteConnection,
     /// The grid the host owns, in cells.
-    pub(crate) size: (u16, u16),
+    pub size: (u16, u16),
     /// The host's own name, so the tab reads as whose session it is.
-    pub(crate) host: String,
+    pub host: String,
     /// Keeps the client alive; dropping it detaches.
-    pub(crate) viewer: Viewer,
+    pub viewer: Viewer,
 }
 
 /// A remote pane's hold on its client task.
 ///
 /// The client keeps the endpoint alive, so it lives on the runtime rather than
 /// in the pane. Dropping this handle tells that task to close the endpoint.
-pub(crate) struct Viewer {
+pub struct Viewer {
     stop: Option<oneshot::Sender<()>>,
 }
 
@@ -157,7 +159,7 @@ impl Drop for Viewer {
 }
 
 /// Something the sharing runtime told the UI.
-pub(crate) enum ShareEvent {
+pub enum ShareEvent {
     /// A pane's host finished binding.
     HostStarted {
         /// The pane that asked for it; it may have closed in the meantime.
@@ -177,7 +179,7 @@ pub(crate) enum ShareEvent {
 }
 
 /// The window's sharing state: one runtime, and the events it sends back.
-pub(crate) struct Sharing {
+pub struct Sharing {
     runtime: Runtime,
     sender: mpsc::UnboundedSender<ShareEvent>,
     events: mpsc::UnboundedReceiver<ShareEvent>,
@@ -185,7 +187,7 @@ pub(crate) struct Sharing {
 
 impl Sharing {
     /// Starts the runtime, or reports that it could not.
-    pub(crate) fn new() -> Option<Self> {
+    pub fn new() -> Option<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -202,15 +204,7 @@ impl Sharing {
     /// Starts `handle` on `reach` in the background; the ticket or the error
     /// arrives as [`ShareEvent::HostStarted`], so the UI never waits on a
     /// socket.
-    pub(crate) fn start_host(
-        &self,
-        pane: PaneId,
-        handle: TeeHandle,
-        reach: Reach,
-        name: &str,
-        columns: u16,
-        rows: u16,
-    ) {
+    pub fn start_host(&self, pane: PaneId, handle: TeeHandle, reach: Reach, name: &str, columns: u16, rows: u16) {
         let sender = self.sender.clone();
         let name = name.to_string();
         self.runtime.spawn(async move {
@@ -224,7 +218,7 @@ impl Sharing {
     }
 
     /// Dials `ticket` in the background; the outcome arrives as a [`ShareEvent`].
-    pub(crate) fn attach(&self, ticket: &str, name: &str) {
+    pub fn attach(&self, ticket: &str, name: &str) {
         let sender = self.sender.clone();
         let ticket = ticket.to_string();
         let name = name.to_string();
@@ -234,7 +228,7 @@ impl Sharing {
     }
 
     /// The next thing the runtime said, if anything.
-    pub(crate) fn try_event(&mut self) -> Option<ShareEvent> {
+    pub fn try_event(&mut self) -> Option<ShareEvent> {
         self.events.try_recv().ok()
     }
 }

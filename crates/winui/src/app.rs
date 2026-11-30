@@ -52,9 +52,9 @@ use super::settings::{SettingsCommand, SettingsMessage, SettingsWindow};
 use super::surface::Surface;
 use super::wheel::{self, Wheel};
 use super::wsl;
-#[cfg(feature = "share")]
-use crate::share as sharing_ui;
 use winter::trace;
+#[cfg(feature = "share")]
+use winter_share::bridge as sharing_ui;
 #[cfg(feature = "share")]
 use winter_share::{Reach, Role, TeeHandle};
 
