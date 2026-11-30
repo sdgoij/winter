@@ -347,9 +347,10 @@ card, its filter field and the surviving rows. The rows are `Border`s with a
 press handler, not `Button`s, so the selected fill and the chord column stay
 together.
 
-- The card is an overlay in the pane's `Grid`, declared after the find bar and
-  menu so it paints above the terminal. It is centred horizontally with a
-  40-DIP top margin.
+- The card is an overlay in the pane's `Grid`, declared after the find bar, the
+  menu and every extension card, so it paints above the terminal and no panel
+  opened later can cover the field. It is centred horizontally with a 40-DIP top
+  margin.
 - The rows are a window of `VISIBLE_ROWS` (11), not a `ScrollViewer`: the
   binding has no `ChangeView`, and the scroller cannot be moved from code. The
   window follows the selection with the same stateless `first_visible` rule the
@@ -437,14 +438,15 @@ methods; `Host for Shell` is there too.
 - `Host::open_url` calls `shell_exec::open`, the shell's one `ShellExecuteW`. A
   URL from a handler has no `HyperlinkButton` to navigate it (ADR 070), and the
   call carries a `SAFETY` note like the other four (ADR 086).
-- A panel owns the pointer events over its card and leaves them to its controls:
-  `panels::owns_pointer` reports each event's window position, and
+- A panel owns the pointer events over its card and leaves them to its
+  controls: `panels::owns_pointer` reports each event's window position, and
   `Shell::panel_owns` compares it when the same event bubbles to the pane, so a
   click on the card does not start a terminal selection. The pane captures the
   pointer on press, so `panel_press` makes it swallow the matching release and
   keep the hover. `panel_hover` is what keeps the wheel off the terminal: over a
   panel the hook's notches are dropped, and a side dock's `ScrollViewer` scrolls
-  from the event the hook passed on (ADR 093).
+  from the event the hook passed on. An overlay card is declared before the
+  palette, so an open palette paints over it (ADR 093).
 
 ## Do not
 

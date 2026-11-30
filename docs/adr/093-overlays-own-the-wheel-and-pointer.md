@@ -31,6 +31,8 @@ column's events never reach the pane, but its wheel was still the terminal's.
   terminal does not scroll. A pane pointer event ends the hover.
 - A side column reports its whole area, not only the cards, because its scroller
   covers the gaps between them too.
+- The palette card is declared after every extension card, so a panel opened
+  later paints under it. The palette owns the keyboard and has to stay readable.
 
 ## Rationale
 
@@ -45,6 +47,8 @@ pointer callbacks no way to mark a routed event handled.
   longer scrolls the terminal behind it.
 - A click on a panel's own background no longer starts a terminal selection; the
   panel's controls keep their presses.
+- An open palette covers the part of a card it overlaps; a press on that covered
+  part is a press on the card's background, which dismisses the palette.
 - If the binding gains `PointerWheelChanged`, the hook and `panel_hover` can go;
   the pointer ownership is still needed for presses and moves.
 - A synthetic pointer move does not reach WinUI, so the live check establishes

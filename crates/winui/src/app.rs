@@ -1101,16 +1101,6 @@ impl Component for Shell {
         if menu_open {
             pane_children.push(profile_menu(&self.profiles, &dialog, menu_left(self)));
         }
-        if palette_open {
-            let rows = self.palette_rows();
-            pane_children.push(command_palette::card(
-                &self.commands.filter,
-                &rows,
-                self.commands.selected,
-                &self.palette_field,
-                &dialog,
-            ));
-        }
         let mut left_side: Vec<View> = Vec::new();
         let mut right_side: Vec<View> = Vec::new();
         let mut left_width: u32 = 0;
@@ -1135,6 +1125,19 @@ impl Component for Shell {
                     }
                 }
             }
+        }
+        // The palette is declared last: a later child paints on top, and a
+        // panel opened after the palette must not cover the card it is typing
+        // into. The side docks are separate columns, so they cannot overlap it.
+        if palette_open {
+            let rows = self.palette_rows();
+            pane_children.push(command_palette::card(
+                &self.commands.filter,
+                &rows,
+                self.commands.selected,
+                &self.palette_field,
+                &dialog,
+            ));
         }
         let pane_content = Grid::new().children(pane_children);
 
