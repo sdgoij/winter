@@ -26,11 +26,18 @@ yanked = "deny"
 # the standalone zvariant and zbus_names crates, which were folded into zbus 6.
 # They are unmaintained, not vulnerable, and are reachable on the Linux target
 # only. Revisit when accesskit's atspi dependency moves to zbus 6.
+#
+# The tab-sharing transport (iroh 1.2, ADR 094) reaches chrono through wmi and
+# paste through netlink for LAN discovery on Windows and Linux. Both are
+# unmaintained, not vulnerable, and are linked only by the transport crate.
+# Revisit when iroh's discovery dependencies move off them.
 ignore = [
     "RUSTSEC-2026-0192",
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    "RUSTSEC-2026-0543",
+    "RUSTSEC-2024-0436",
 ]
 
 [licenses]

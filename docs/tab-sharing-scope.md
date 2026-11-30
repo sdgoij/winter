@@ -1,9 +1,11 @@
 # Sharing a tab — scope and shape
 
-- Status: Accepted as ADR 094. M1 has landed (2026-11-30): `term::rehydrate`
-  and its conformance tests, the boundary predicate, and the `winter::Control`
-  wrappers, behind the `rehydrate` feature. The transport, shell integration and
-  the rest are milestones below; no other code exists yet.
+- Status: Accepted as ADR 094. M1 and M2 have landed (2026-11-30): the keyframe
+  serializer and its conformance tests, the boundary predicate, the
+  `winter::Control` wrappers, and the `crates/share` transport (node, ticket,
+  handshake, read-only attach, roster, keyframe-plus-tail, disconnect) behind
+  the `rehydrate` and `transport` features. Shell integration and the rest are
+  milestones below.
 - Date: 2026-11-30
 - Related: `crates/winter/src/{term_connection,term_control,session,embed}.rs`,
   `crates/server/src/pty.rs`, `crates/settings/src/actions.rs`, the three shells;
@@ -359,7 +361,7 @@ tokio or sockets; the network crate must not be depended on by it.
 | `crates/term/src/rehydrate.rs` | New. The VT serializer: terminal state -> bytes. Tests compare a re-parsed `Screen` and modes. |
 | `crates/term/src/{lib,output_engine}.rs` | Module export; the UTF-8-decoder accessor the boundary check needs. |
 | `crates/winter/src/term_control.rs` | `Control::rehydration`, `Control::set_answer_queries`. |
-| `crates/share/` (package `winter-share`) | New crate above `winter`: `node`, `host`, `client`, `tee`, `remote`, `protocol`, `ticket`, `roster`, `status`, plus loopback tests. Depends on `winter`, `iroh`, `iroh-tickets`, `tokio`, `serde`, `serde_json`, `bytes`. |
+| `crates/share/` (package `winter-share`) | Above `winter`: `node` (the endpoint), `ticket` (address plus token), `protocol` (frames, messages, names), `host` (accept, roster, keyframe plus tail), `client` (handshake and `RemoteConnection`), `error`. The `transport` feature carries iroh, `iroh-tickets`, `tokio`, `serde` and `serde_json`; the default build is empty. |
 | `Cargo.toml` | Workspace member and dependency declarations. |
 | `crates/settings/src/actions.rs` | `Action::SharePane` and `Action::AttachSession`; `ctrl+shift+s` defaults to the first (free; `ctrl+shift+t/w/d/e/p/f` are taken). |
 | `crates/settings/src/keybindings.rs` | The default binding and its test. |
@@ -372,8 +374,8 @@ tokio or sockets; the network crate must not be depended on by it.
 `share` is a feature of the shells and `app`, on for desktop release builds and
 off for `demo`, `napi`, `harness`, `embed` and wasm, so the default `cargo
 build` does not pay iroh's build time. The `rehydrate` feature's corpus is `just
-test-rehydrate`, which the gate runs; the shell `share` feature joins the gate
-when a shell consumes it.
+test-rehydrate` and the transport's is `just test-share`, both of which the gate
+runs; the shell `share` feature joins the gate when a shell consumes it.
 
 The `Action` lives in `settings` because it is just a name; the *behaviour* is
 in each shell, which is how every other action works (ADR 023).
@@ -438,19 +440,21 @@ skill). The shape:
   boundary; if `is_at_boundary()`, emit + tail and compare with an unsplit
   parse; if not, assert the tap refused to keyframe there.
 - **Loopback transport.** Two in-process iroh endpoints on `Reach::Direct`
-  (the pattern `goats` uses in `session`'s tests): host over a `Queue`, viewer
-  over `RemoteConnection`. Assert handshake, name assignment, roster, welcome,
+  (the pattern `goats` uses): host over a `Queue`, viewer over
+  `RemoteConnection`. Assert handshake, name assignment, roster, welcome,
   keyframe-then-tail equality, read-only refusal, driver input reaching the
   queue, rate limits, oversize frames, version mismatch, token rotation,
-  disconnect.
+  disconnect. The five landed cases attach, tail, name a second viewer, refuse
+  a wrong token, and notice a leave.
 - **Host tee.** With a `Queue` inside: output is stamped and teed; remote input
   and resize are flushed on `drain_into`; a full viewer channel disconnects
   that viewer without disturbing the local drain.
 - **Headless live check.** A `winter-share` host over a real pty and a CLI
   viewer that prints the screen, driven by the same harness the shells use.
-- **Gate.** `just gate`, whose `test-rehydrate` recipe runs the keyframe
-  corpus with the feature on; the Windows host is native (`windows-native-first`).
-  The shell `share` feature joins the gate when M4 lands.
+- **Gate.** `just gate`, whose `test-rehydrate` and `test-share` recipes run the
+  keyframe and transport corpora with their features on; the Windows host is
+  native (`windows-native-first`). The shell `share` feature joins the gate when
+  M4 lands.
 
 ## Milestones
 
@@ -470,7 +474,12 @@ feature and are tested without a window.
 
 M1 landed on 2026-11-30: the serializer, its conformance and property tests,
 the boundary predicate, and `Control::{is_at_boundary, rehydration}`, all behind
-`term`/`winter`'s `rehydrate` feature. M2 (the transport) is next.
+`term`/`winter`'s `rehydrate` feature.
+
+M2 landed on 2026-11-30: the `winter-share` transport, the ticket and rotatable
+token, the handshake, read-only attach, the keyframe-plus-tail stream, the roster
+and disconnect, with five loopback tests on `Reach::Direct`. M3 (input and its
+roles, rate limits, and the tee) is next.
 
 ## Open questions
 

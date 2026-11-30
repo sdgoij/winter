@@ -1,0 +1,40 @@
+[package]
+name = "winter-share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Peer-to-peer tab sharing: the transport above Winter's terminal"
+
+[features]
+default = []
+# The transport, behind a feature so the default workspace build does not carry
+# iroh and tokio (ADR 094). The shell feature that offers sharing turns this on.
+transport = [
+    "dep:winter",
+    "dep:iroh",
+    "dep:iroh-tickets",
+    "dep:tokio",
+    "dep:serde",
+    "dep:serde_json",
+    "winter/rehydrate",
+]
+
+[dependencies]
+winter = { workspace = true, optional = true }
+# Pinned to the release the sibling goats checkout uses and this port was
+# written against; the API moved between 1.2 and 1.5.
+iroh = { workspace = true, optional = true }
+iroh-tickets = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "sync",
+    "time",
+] }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[lints]
+workspace = true

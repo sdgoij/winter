@@ -111,10 +111,10 @@ asserts, as `goats` does for its world budget.
 - `winter` gains `Control::is_at_boundary` and `Control::rehydration` with M1,
   and `Control::set_answer_queries` with the viewer input work. No other core
   module changes.
-- A new crate, `winter-share`, will depend on `winter`, `iroh`, `iroh-tickets`,
-  `tokio`, `serde`, `serde_json` and `bytes`. This is a large dependency tree;
-  it is behind a `share` feature, off for `demo`, `napi`, `harness`, `embed` and
-  wasm, and `deny.toml`/`licenses` must audit it before the first commit.
+- A new crate, `winter-share`, depends on `winter`, `iroh`, `iroh-tickets`,
+  `tokio`, `serde` and `serde_json` behind its `transport` feature (M2 landed);
+  the default build is empty. This is a large dependency tree, off for `demo`,
+  `napi`, `harness`, `embed` and wasm, and `deny.toml`/`licenses` audit it.
 - A remote tab's exit is a *detach*, not a close (ADR 036's local policy is
   overridden), so a dropped connection does not destroy the last screen. v1 has
   no resume.

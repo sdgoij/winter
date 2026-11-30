@@ -17,6 +17,7 @@ members = [
     "crates/registry",
     "crates/winter",
     "crates/readout",
+    "crates/share",
     "crates/harness",
     "crates/gtk4",
     "crates/cocoa",
@@ -55,7 +56,10 @@ publish = false
 # shell the contract is tested through: a real terminal, no window, the same
 # engine (ADR 090). `gtk4`, `cocoa` and `winui` are the shells on top of it, one per
 # platform, `demo` is the embedding demo's host, and `app` is the binary that
-# selects between the shells (ADRs 080, 083).
+# selects between the shells (ADRs 080, 083). `winter-share` sits above `winter`
+# too and owns the tab-sharing transport (ADR 094); its default build is empty
+# and the `transport` feature is what a shell turns on, so iroh and tokio stay
+# out of the default workspace build.
 # A crate that needs something from a crate to its right is a design error, not
 # a manifest to edit; see docs/adr/001-workspace-layering.md.
 [workspace.dependencies]
@@ -74,6 +78,7 @@ extensions = { path = "crates/extensions" }
 registry = { path = "crates/registry" }
 winter = { path = "crates/winter" }
 readout = { path = "crates/readout" }
+winter-share = { path = "crates/share" }
 
 arboard = "3"
 bitflags = "2"
@@ -86,6 +91,11 @@ notify-rust = "4"
 proptest = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The tab-sharing transport (ADR 094). Pinned to the release the sibling goats
+# checkout uses and this port was written against; the API moved after 1.2.
+iroh = "=1.2.0"
+iroh-tickets = "=1.0.0"
+tokio = { version = "1", default-features = false }
 semver = { version = "1", features = ["serde"] }
 sha2 = "0.10"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
