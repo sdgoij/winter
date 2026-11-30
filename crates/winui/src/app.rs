@@ -315,20 +315,24 @@ fn pane_grid(rect: PaneRect, cell: (u16, u16), scale_x: f32, scale_y: f32) -> (i
 /// widest of them asked for. An empty edge is a zero-width placeholder rather
 /// than a missing child, so the grid keeps the same three columns whether or
 /// not a dock is open.
-fn side_column(width: u32, panels: Vec<View>) -> Border {
+fn side_column(id: &str, width: u32, panels: Vec<View>, sender: &LocalSender<Message>) -> Border {
     if panels.is_empty() {
         return Border::new().width(0.0);
     }
-    Border::new()
-        .background(Color::rgb(24, 24, 27))
-        .width(f64::from(width))
-        .content(
-            ScrollViewer::new().content(
-                Border::new()
-                    .padding(Thickness::uniform(8.0))
-                    .content(StackPanel::new().spacing(8.0).children(panels)),
+    panels::owns_pointer(
+        Border::new()
+            .background(Color::rgb(24, 24, 27))
+            .width(f64::from(width))
+            .content(
+                ScrollViewer::new().content(
+                    Border::new()
+                        .padding(Thickness::uniform(8.0))
+                        .content(StackPanel::new().spacing(8.0).children(panels)),
+                ),
             ),
-        )
+        id,
+        sender,
+    )
 }
 
 /// The application's state and its messages.
@@ -373,6 +377,15 @@ pub(super) struct Shell {
     pub(super) panels: Vec<PanelEntry>,
     /// Whether the keyboard is inside one of those panels' controls.
     pub(super) panel_focus: bool,
+    /// The extension panel the pointer is over, so the wheel moves its dock (or
+    /// nothing) instead of the terminal behind it.
+    pub(super) panel_hover: Option<String>,
+    /// The window position of the last pointer event a panel handled. The same
+    /// event bubbles to the pane next; the pane must leave it to the panel.
+    panel_pointer: Option<(f64, f64)>,
+    /// Whether the current press is a panel's. The pane captures the pointer on
+    /// press, so the panel never sees the release, and the pane must swallow it.
+    panel_press: bool,
     /// The title bar header's measured width in DIPs, so the menu hangs under
     /// the drop-down button rather than at the pane's left edge.
     header_width: f64,
@@ -496,6 +509,15 @@ pub(super) enum Message {
     Released(PointerEventInfo),
     /// The pointer left the pane, so a link under it is no longer hovered.
     PointerExit,
+    /// The pointer is over the extension panel with this id, at this window
+    /// position; the pane must leave the same event to the panel.
+    PanelPointer {
+        id: String,
+        x: f64,
+        y: f64,
+    },
+    /// The pointer left the extension panel with this id.
+    PanelLeave(String),
     /// The shell's window, so the wheel hook can be installed.
     Window(isize),
     /// One edit in the settings dialog.
@@ -675,6 +697,9 @@ impl Component for Shell {
             extensions_tab: ExtensionsTab::Installed,
             panels: Vec::new(),
             panel_focus: false,
+            panel_hover: None,
+            panel_pointer: None,
+            panel_press: false,
             header_width: 0.0,
             header,
             _header_observation: header_observation,
@@ -1248,9 +1273,13 @@ impl Component for Shell {
             .grid_row(1)
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .children(vec![
-                side_column(left_width, left_side).grid_column(0).into(),
+                side_column("side-left", left_width, left_side, &dialog)
+                    .grid_column(0)
+                    .into(),
                 pane.grid_column(1).into(),
-                side_column(right_width, right_side).grid_column(2).into(),
+                side_column("side-right", right_width, right_side, &dialog)
+                    .grid_column(2)
+                    .into(),
             ])
             .into();
 
@@ -1438,6 +1467,15 @@ impl Component for Shell {
             Message::Moved(info) => self.pointer_moved(info),
             Message::Released(info) => self.pointer_released(info),
             Message::PointerExit => self.set_link_hover(false),
+            Message::PanelPointer { id, x, y } => {
+                self.panel_hover = Some(id);
+                self.panel_pointer = Some((x, y));
+            }
+            Message::PanelLeave(id) => {
+                if self.panel_hover.as_deref() == Some(id.as_str()) {
+                    self.panel_hover = None;
+                }
+            }
             Message::Window(handle) => {
                 self._wheel = wheel::install(handle);
                 icon::apply(handle);
@@ -1618,9 +1656,16 @@ impl Shell {
         // The binding has no wheel event, so the message hook collected it.
         // A modal dialog owns the wheel while it is open; our copy is dropped so
         // the dialog's own scroller moves and the terminal behind it stays put.
+        // The palette is the same: while it is open the wheel moves its list.
+        // A wheel over an extension panel belongs to that panel's dock, whose
+        // scroller already got the event through the hook.
         let notches = wheel::take();
         if notches != 0 && !self.settings_window.is_open() {
-            self.wheel(notches);
+            if self.commands.open {
+                self.scroll_palette(notches);
+            } else if self.panel_hover.is_none() {
+                self.wheel(notches);
+            }
         }
 
         // The poll is the watcher (ADR 025): one metadata call a second, and a
@@ -2084,6 +2129,12 @@ impl Shell {
     fn palette_step(&mut self, forward: bool) {
         let rows = self.palette_rows().len();
         self.commands.step(rows, forward);
+    }
+
+    /// Moves the palette's selection with the wheel, one notch per row.
+    fn scroll_palette(&mut self, notches: i32) {
+        let rows = self.palette_rows().len();
+        self.commands.scroll(rows, notches);
     }
 
     /// Runs the filtered row a pointer pressed.
@@ -2855,6 +2906,24 @@ impl Shell {
         }
     }
 
+    /// Whether an extension panel handled this pointer event before it bubbled
+    /// to the pane.
+    ///
+    /// The panel's handler runs first and reports the event's window position,
+    /// so the same event can be recognised here. A pane event no panel claimed
+    /// also ends a hover whose panel never reported leaving.
+    fn panel_owns(&mut self, info: &PointerEventInfo) -> bool {
+        let owned = self
+            .panel_pointer
+            .is_some_and(|(x, y)| x == info.window_x && y == info.window_y);
+        self.panel_pointer = None;
+        if owned {
+            return true;
+        }
+        self.panel_hover = None;
+        false
+    }
+
     /// Starts a selection, or forwards the press to a tracking application.
     fn pointer_pressed(&mut self, info: PointerEventInfo) {
         // A press outside the menu dismisses it, as a flyout does; the press
@@ -2867,6 +2936,13 @@ impl Shell {
         // already sent its command by the time this bubbles here.
         if self.commands.open {
             self.close_palette();
+            return;
+        }
+        // An extension panel's card owns the press; it must not also start a
+        // selection in the terminal behind it.
+        let owned = self.panel_owns(&info);
+        self.panel_press = owned;
+        if owned {
             return;
         }
 
@@ -3017,6 +3093,13 @@ impl Shell {
 
     /// Extends a selection, scrolls a drag past the pane, or forwards the move.
     fn pointer_moved(&mut self, info: PointerEventInfo) {
+        // A panel under the pointer owns the move, and a drag that started on a
+        // panel stays with it: no link hover, mouse report or selection reaches
+        // the terminal.
+        if self.panel_press || self.panel_owns(&info) {
+            self.set_link_hover(false);
+            return;
+        }
         if let Some((path, axis, split)) = self.divider.clone() {
             self.set_link_hover(false);
             if !info.is_left_button_pressed {
@@ -3171,6 +3254,20 @@ impl Shell {
 
     /// Finishes a forwarded press.
     fn pointer_released(&mut self, info: PointerEventInfo) {
+        // A press the panel owned ends with the panel: the pane captured the
+        // pointer on press, so the panel never saw this release and the terminal
+        // must not either. The hover stays, so a wheel over the panel still
+        // belongs to it.
+        if self.panel_press {
+            self.panel_press = false;
+            self.panel_pointer = None;
+            return;
+        }
+        // A release the panel handled belongs to the panel, not to a press the
+        // terminal never saw.
+        if self.panel_owns(&info) {
+            return;
+        }
         // A press spent on a link is spent entirely: the program never saw it,
         // so it must not see the release either.
         if self.link_press {

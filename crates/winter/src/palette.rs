@@ -88,6 +88,20 @@ impl Palette {
         };
     }
 
+    /// Moves the selection `notches` rows, as a wheel does: a positive delta is
+    /// one notch up (the previous row), a negative one down.
+    pub fn scroll(&mut self, len: usize, notches: i32) {
+        if len == 0 {
+            self.selected = 0;
+            return;
+        }
+        let forward = notches < 0;
+        let steps = notches.unsigned_abs() as usize % len;
+        for _ in 0..steps {
+            self.step(len, forward);
+        }
+    }
+
     /// Keeps the selection inside a list of `len` rows.
     pub fn clamp(&mut self, len: usize) {
         self.selected = if len == 0 { 0 } else { self.selected.min(len - 1) };
@@ -298,6 +312,24 @@ mod tests {
         assert_eq!(palette.selected, 0);
 
         palette.step(0, true);
+        assert_eq!(palette.selected, 0);
+    }
+
+    #[test]
+    fn the_wheel_moves_the_selection_by_notches() {
+        let mut palette = Palette::default();
+        // A notch down (negative) is the next row; a notch up is the previous.
+        palette.scroll(4, -1);
+        assert_eq!(palette.selected, 1);
+        palette.scroll(4, -2);
+        assert_eq!(palette.selected, 3);
+        palette.scroll(4, 1);
+        assert_eq!(palette.selected, 2);
+        // More notches than rows wrap, so nine up lands one row back.
+        palette.scroll(4, 9);
+        assert_eq!(palette.selected, 1);
+        // An empty list has nowhere to go.
+        palette.scroll(0, -1);
         assert_eq!(palette.selected, 0);
     }
 

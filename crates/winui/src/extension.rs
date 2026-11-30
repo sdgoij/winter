@@ -344,6 +344,7 @@ impl Shell {
     pub(super) fn clear_panels(&mut self) {
         self.panels.clear();
         self.panel_focus = false;
+        self.panel_hover = None;
     }
 
     /// Writes the `[extensions]` table, re-reads the file, and rebuilds the
@@ -551,6 +552,9 @@ impl extensions::Host for Shell {
             return false;
         }
         self.panel_focus = false;
+        if self.panel_hover.as_deref() == Some(id) {
+            self.panel_hover = None;
+        }
         true
     }
 }

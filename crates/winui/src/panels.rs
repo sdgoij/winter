@@ -53,27 +53,31 @@ pub(super) fn card(panel_id: &str, panel: &ui::Panel, assets: &ui::Assets, sende
 
     let focus_in = sender.clone();
     let focus_out = sender.clone();
-    Border::new()
-        .background(Color::rgb(38, 38, 42))
-        .border_brush(Color::rgb(78, 78, 86))
-        .border_thickness(Thickness::uniform(1.0))
-        .corner_radius(CornerRadius::uniform(8.0))
-        .width(panel.width.unwrap_or(360) as f64)
-        .padding(Thickness::uniform(12.0))
-        .horizontal_alignment(horizontal)
-        .vertical_alignment(vertical)
-        .margin(margin)
-        .content(body(panel, panel_id, extension, assets, sender))
-        // `GotFocus`/`LostFocus` bubble, so one pair on the card tracks a
-        // descendant control: the pane's preview handler needs to know when a
-        // field owns the keyboard instead of the terminal.
-        .on_got_focus(move |_| {
-            let _ = focus_in.send(Message::PanelFocus(true));
-        })
-        .on_lost_focus(move |_| {
-            let _ = focus_out.send(Message::PanelFocus(false));
-        })
-        .into()
+    owns_pointer(
+        Border::new()
+            .background(Color::rgb(38, 38, 42))
+            .border_brush(Color::rgb(78, 78, 86))
+            .border_thickness(Thickness::uniform(1.0))
+            .corner_radius(CornerRadius::uniform(8.0))
+            .width(panel.width.unwrap_or(360) as f64)
+            .padding(Thickness::uniform(12.0))
+            .horizontal_alignment(horizontal)
+            .vertical_alignment(vertical)
+            .margin(margin)
+            .content(body(panel, panel_id, extension, assets, sender))
+            // `GotFocus`/`LostFocus` bubble, so one pair on the card tracks a
+            // descendant control: the pane's preview handler needs to know when a
+            // field owns the keyboard instead of the terminal.
+            .on_got_focus(move |_| {
+                let _ = focus_in.send(Message::PanelFocus(true));
+            })
+            .on_lost_focus(move |_| {
+                let _ = focus_out.send(Message::PanelFocus(false));
+            }),
+        panel_id,
+        sender,
+    )
+    .into()
 }
 
 /// Builds a side panel, a column beside the panes rather than a card over them.
@@ -84,11 +88,60 @@ pub(super) fn side(panel_id: &str, panel: &ui::Panel, assets: &ui::Assets, sende
     let extension = panel_id
         .split_once(":panel")
         .map_or(panel_id, |(extension, _)| extension);
-    Border::new()
-        .background(Color::rgb(30, 30, 33))
-        .width(f64::from(panel.width.unwrap_or(ui::SIDE_WIDTH)))
-        .padding(Thickness::uniform(12.0))
-        .content(body(panel, panel_id, extension, assets, sender))
+    owns_pointer(
+        Border::new()
+            .background(Color::rgb(30, 30, 33))
+            .width(f64::from(panel.width.unwrap_or(ui::SIDE_WIDTH)))
+            .padding(Thickness::uniform(12.0))
+            .content(body(panel, panel_id, extension, assets, sender)),
+        panel_id,
+        sender,
+    )
+}
+
+/// Makes `border` own pointer events over an extension panel.
+///
+/// The panel's handler runs before the pane's (the event bubbles up the same
+/// tree), so reporting the event's window position lets the pane recognise the
+/// same press, move or release and leave it alone. The exit ends the wheel's
+/// claim on the panel's dock.
+pub(super) fn owns_pointer(border: Border, id: &str, sender: &LocalSender<Message>) -> Border {
+    let enter = sender.clone();
+    let moved = sender.clone();
+    let pressed = sender.clone();
+    let released = sender.clone();
+    let leave = sender.clone();
+    let id_enter = id.to_string();
+    let id_moved = id.to_string();
+    let id_pressed = id.to_string();
+    let id_released = id.to_string();
+    let id_leave = id.to_string();
+
+    border
+        .on_pointer_entered(move |info: PointerEventInfo| {
+            let _ = enter.send(pointer_message(&id_enter, &info));
+        })
+        .on_pointer_moved(move |info: PointerEventInfo| {
+            let _ = moved.send(pointer_message(&id_moved, &info));
+        })
+        .on_pointer_pressed(move |info: PointerEventInfo| {
+            let _ = pressed.send(pointer_message(&id_pressed, &info));
+        })
+        .on_pointer_released(move |info: PointerEventInfo| {
+            let _ = released.send(pointer_message(&id_released, &info));
+        })
+        .on_pointer_exited(move |_| {
+            let _ = leave.send(Message::PanelLeave(id_leave.clone()));
+        })
+}
+
+/// The message that marks a pointer event as a panel's, by window position.
+fn pointer_message(id: &str, info: &PointerEventInfo) -> Message {
+    Message::PanelPointer {
+        id: id.to_string(),
+        x: info.window_x,
+        y: info.window_y,
+    }
 }
 
 /// The title and the tree, shared by both slots.

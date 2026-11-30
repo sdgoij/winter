@@ -354,7 +354,10 @@ together.
   binding has no `ChangeView`, and the scroller cannot be moved from code. The
   window follows the selection with the same stateless `first_visible` rule the
   macOS card uses, so an arrow past the fold moves the list (ADR 092). There is
-  no scrollbar, and a wheel over the card does not move the rows.
+  no scrollbar; the wheel moves the selection instead (below).
+- While the palette is open the wheel moves the selection instead of scrolling
+  the terminal: the hook's notches go to `Palette::scroll` (ADR 093). One notch
+  is one row, and each notch past the fold moves the window.
 - While it is open the pane's preview handler consumes Escape and returns false
   for every other key, so the field types normally; the card's own preview
   handles Enter and the arrows. The pane sends no key or character to the
@@ -434,6 +437,14 @@ methods; `Host for Shell` is there too.
 - `Host::open_url` calls `shell_exec::open`, the shell's one `ShellExecuteW`. A
   URL from a handler has no `HyperlinkButton` to navigate it (ADR 070), and the
   call carries a `SAFETY` note like the other four (ADR 086).
+- A panel owns the pointer events over its card and leaves them to its controls:
+  `panels::owns_pointer` reports each event's window position, and
+  `Shell::panel_owns` compares it when the same event bubbles to the pane, so a
+  click on the card does not start a terminal selection. The pane captures the
+  pointer on press, so `panel_press` makes it swallow the matching release and
+  keep the hover. `panel_hover` is what keeps the wheel off the terminal: over a
+  panel the hook's notches are dropped, and a side dock's `ScrollViewer` scrolls
+  from the event the hook passed on (ADR 093).
 
 ## Do not
 
