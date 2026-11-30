@@ -39,6 +39,8 @@ pub struct Control {
     exited: bool,
     /// Whether the end has already been reported as an event.
     exit_reported: bool,
+    /// Whether the terminal answers the program's queries.
+    answer_queries: bool,
 }
 
 impl Control {
@@ -61,6 +63,7 @@ impl Control {
             size,
             exited: false,
             exit_reported: false,
+            answer_queries: true,
         }
     }
 
@@ -137,8 +140,11 @@ impl Control {
 
         crate::trace::bytes("in", &bytes);
         self.terminal.process_bytes(&bytes);
-        for response in self.terminal.take_responses() {
-            self.write(&response);
+        let responses = self.terminal.take_responses();
+        if self.answer_queries {
+            for response in responses {
+                self.write(&response);
+            }
         }
 
         if let Some(title) = self.terminal.window_title()
@@ -226,6 +232,15 @@ impl Control {
     /// The grid size in cells.
     pub fn size(&self) -> (i32, i32) {
         self.size
+    }
+
+    /// Whether the terminal answers the program's queries.
+    ///
+    /// A remoting viewer turns this off: the host is the one attached to the
+    /// pty, so it is the only terminal that should answer (ADR 094). The
+    /// responses are still drained, so they cannot accumulate.
+    pub fn set_answer_queries(&mut self, enabled: bool) {
+        self.answer_queries = enabled;
     }
 
     /// Whether the parser is between sequences and holds no partial character.
@@ -523,6 +538,18 @@ mod tests {
         assert!(control.is_at_boundary());
         let bytes = control.rehydration();
         assert!(bytes.starts_with(b"\x1bc"), "a keyframe resets first");
+    }
+
+    #[test]
+    fn a_silent_control_answers_no_queries() {
+        let (mut control, connection) = control_with(b"\x1b[c");
+        control.pump();
+        assert!(!connection.written().is_empty(), "the query is answered by default");
+
+        let (mut silent, silent_connection) = control_with(b"\x1b[c");
+        silent.set_answer_queries(false);
+        silent.pump();
+        assert!(silent_connection.written().is_empty(), "a viewer stays silent");
     }
 
     #[test]

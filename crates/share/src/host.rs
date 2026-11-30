@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Connection, Endpoint, SendStream};
 use tokio::sync::mpsc;
@@ -43,11 +43,13 @@ struct Viewer {
     id: u64,
     name: String,
     endpoint: String,
+    role: Role,
     control: mpsc::UnboundedSender<ServerMessage>,
     output: mpsc::UnboundedSender<Vec<u8>>,
     /// Whether the keyframe has been served; before that, output is buffered.
     ready: bool,
     pending: VecDeque<Vec<u8>>,
+    budget: InputBudget,
 }
 
 struct State {
@@ -58,6 +60,36 @@ struct State {
     viewers: Vec<Viewer>,
     next_id: u64,
     seq: u64,
+    /// Bytes a driver sent, for the tee to flush into the pty on the frame loop.
+    input: Arc<Mutex<VecDeque<Vec<u8>>>>,
+}
+
+/// A rolling input budget, so one driver cannot flood the pty.
+struct InputBudget {
+    window: Instant,
+    bytes: usize,
+}
+
+impl InputBudget {
+    fn new() -> Self {
+        Self {
+            window: Instant::now(),
+            bytes: 0,
+        }
+    }
+
+    fn allows(&mut self, length: usize) -> bool {
+        let now = Instant::now();
+        if now.duration_since(self.window) >= Duration::from_secs(1) {
+            self.window = now;
+            self.bytes = 0;
+        }
+        if self.bytes.saturating_add(length) > protocol::MAX_INPUT_BYTES_PER_SEC {
+            return false;
+        }
+        self.bytes += length;
+        true
+    }
 }
 
 impl State {
@@ -66,7 +98,7 @@ impl State {
         people.push(self.host.clone());
         people.extend(self.viewers.iter().map(|viewer| Person {
             name: viewer.name.clone(),
-            role: Role::Viewer,
+            role: viewer.role,
             endpoint: viewer.endpoint.clone(),
         }));
         people
@@ -92,6 +124,17 @@ pub struct Host {
 impl Host {
     /// Binds on `reach` and starts accepting viewers.
     pub async fn start_on(reach: Reach, name: &str, columns: u16, rows: u16) -> Result<Host, Error> {
+        Self::start_on_with(reach, name, columns, rows, Arc::new(Mutex::new(VecDeque::new()))).await
+    }
+
+    /// Binds on `reach`, sharing `input` with the tee that feeds it.
+    pub async fn start_on_with(
+        reach: Reach,
+        name: &str,
+        columns: u16,
+        rows: u16,
+        input: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    ) -> Result<Host, Error> {
         let endpoint = crate::node::bind(reach).await?;
         let ticket = Ticket::new(endpoint.addr());
         let host = Person {
@@ -107,6 +150,7 @@ impl Host {
             viewers: Vec::new(),
             next_id: 1,
             seq: 0,
+            input,
         }));
 
         let (sender, events) = mpsc::unbounded_channel();
@@ -219,6 +263,30 @@ impl Host {
         }
     }
 
+    /// Grants or revokes the driver role, returning whether `name` is attached.
+    ///
+    /// At most one viewer drives; granting it takes the role from whoever held
+    /// it. A viewer is read-only until this is called.
+    pub fn set_role(&self, name: &str, role: Role) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if role == Role::Driver {
+            for viewer in &mut state.viewers {
+                if viewer.role == Role::Driver {
+                    viewer.role = Role::Viewer;
+                }
+            }
+        }
+        let Some(viewer) = state.viewers.iter_mut().find(|viewer| viewer.name == name) else {
+            return false;
+        };
+        viewer.role = role;
+        let roster = state.roster();
+        for viewer in &state.viewers {
+            let _ = viewer.control.send(ServerMessage::Roster { people: roster.clone() });
+        }
+        true
+    }
+
     /// Stops accepting and closes every connection.
     pub async fn close(self) {
         self.accept.abort();
@@ -292,6 +360,7 @@ async fn handle(connection: Connection, state: Arc<Mutex<State>>, events: mpsc::
     });
 
     tokio::spawn(control_writer(connection.clone(), registration.control));
+    tokio::spawn(input_reader(connection.clone(), registration.id, state.clone()));
     let output_task = tokio::spawn(output_writer(output, registration.output));
 
     tokio::select! {
@@ -329,10 +398,12 @@ fn register(
         id,
         name: assigned.clone(),
         endpoint,
+        role: Role::Viewer,
         control: control_tx,
         output: output_tx,
         ready: false,
         pending: VecDeque::new(),
+        budget: InputBudget::new(),
     });
 
     let roster = state.roster();
@@ -399,6 +470,37 @@ async fn output_writer(mut send: SendStream, mut chunks: mpsc::UnboundedReceiver
         }
     }
     let _ = send.finish();
+}
+
+/// Reads the driver's input chunks and queues them for the tee.
+///
+/// The client opens its input stream lazily on first keystroke, so this task
+/// simply waits until it does. A stream may carry many chunks or one; the inner
+/// loop handles either, because the chunk reader reports the end of a stream.
+async fn input_reader(connection: Connection, id: u64, state: Arc<Mutex<State>>) {
+    while let Ok(mut recv) = connection.accept_uni().await {
+        while let Ok(chunk) = protocol::read_chunk(&mut recv).await {
+            accept_input(&state, id, chunk);
+        }
+    }
+}
+
+/// Queues one input chunk if its sender is the driver and within budget.
+fn accept_input(state: &Arc<Mutex<State>>, id: u64, chunk: Vec<u8>) {
+    let input = {
+        let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(viewer) = state.viewers.iter_mut().find(|viewer| viewer.id == id) else {
+            return;
+        };
+        if viewer.role != Role::Driver {
+            return;
+        }
+        if !viewer.budget.allows(chunk.len()) {
+            return;
+        }
+        Arc::clone(&state.input)
+    };
+    input.lock().unwrap_or_else(|error| error.into_inner()).push_back(chunk);
 }
 
 async fn refuse(connection: &Connection, message: &str) {

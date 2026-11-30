@@ -3,18 +3,20 @@
 //!
 //! The transport runs on tokio tasks; the frame loop drains the screen through
 //! [`RemoteConnection`] and reads roster and life-cycle news from
-//! [`Client::next_event`]. A viewer is read-only in M2: dropping input also
-//! drops the terminal's query responses, which is what keeps the host the only
-//! terminal answering the program.
+//! [`Client::next_event`]. A viewer is read-only until the host grants the
+//! driver role; while it holds that role, `write` sends the bytes its own
+//! `Control` encoded (keys, mouse and paste) on the input stream.
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iroh::endpoint::{Connection as IrohConnection, Endpoint, RecvStream};
 use tokio::sync::mpsc;
 
 use winter::term_connection::Connection as WinterConnection;
 
-use crate::protocol::{self, ClientMessage, Person, ServerMessage};
+use crate::protocol::{self, ClientMessage, Person, Role, ServerMessage};
 use crate::ticket::Ticket;
 use crate::{Error, Reach};
 
@@ -85,8 +87,17 @@ impl Client {
 
         let (chunks, chunk_rx) = mpsc::unbounded_channel();
         let (events, event_rx) = mpsc::unbounded_channel();
+        let (input, input_rx) = mpsc::unbounded_channel();
+        let writable = Arc::new(AtomicBool::new(false));
+
         tokio::spawn(read_output(output, chunks, events.clone()));
-        tokio::spawn(read_control(connection, events));
+        tokio::spawn(read_control(
+            connection.clone(),
+            events,
+            canonical.clone(),
+            Arc::clone(&writable),
+        ));
+        tokio::spawn(write_input(connection, input_rx));
 
         Ok(Client {
             endpoint,
@@ -95,6 +106,8 @@ impl Client {
             events: event_rx,
             remote: Some(RemoteConnection {
                 chunks: chunk_rx,
+                input,
+                writable,
                 ended: false,
             }),
         })
@@ -134,6 +147,8 @@ impl Client {
 /// The screen, as a Winter connection.
 pub struct RemoteConnection {
     chunks: mpsc::UnboundedReceiver<Vec<u8>>,
+    input: mpsc::UnboundedSender<Vec<u8>>,
+    writable: Arc<AtomicBool>,
     ended: bool,
 }
 
@@ -151,9 +166,16 @@ impl WinterConnection for RemoteConnection {
         }
     }
 
-    fn write(&mut self, _bytes: &[u8]) -> io::Result<()> {
-        // M2 is read-only. Dropping the terminal's query responses here is also
-        // what stops a viewer answering a program the host is already answering.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        // A viewer is read-only until the host grants the driver role. Dropping
+        // here also drops a viewer's query responses; the host is the only
+        // terminal that answers the program.
+        if !self.writable.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        for chunk in bytes.chunks(protocol::MAX_OUTPUT_CHUNK) {
+            let _ = self.input.send(chunk.to_vec());
+        }
         Ok(())
     }
 
@@ -191,7 +213,12 @@ async fn read_output(
     }
 }
 
-async fn read_control(connection: IrohConnection, events: mpsc::UnboundedSender<ClientEvent>) {
+async fn read_control(
+    connection: IrohConnection,
+    events: mpsc::UnboundedSender<ClientEvent>,
+    name: String,
+    writable: Arc<AtomicBool>,
+) {
     loop {
         let Ok(mut recv) = connection.accept_uni().await else {
             let _ = events.send(ClientEvent::Disconnected);
@@ -199,6 +226,10 @@ async fn read_control(connection: IrohConnection, events: mpsc::UnboundedSender<
         };
         match protocol::read_frame::<ServerMessage>(&mut recv).await {
             Ok(ServerMessage::Roster { people }) => {
+                let driver = people
+                    .iter()
+                    .any(|person| person.name == name && person.role == Role::Driver);
+                writable.store(driver, Ordering::Relaxed);
                 if events.send(ClientEvent::Roster(people)).is_err() {
                     break;
                 }
@@ -209,6 +240,7 @@ async fn read_control(connection: IrohConnection, events: mpsc::UnboundedSender<
                 }
             }
             Ok(ServerMessage::Bye { reason }) => {
+                writable.store(false, Ordering::Relaxed);
                 let _ = events.send(ClientEvent::Notice(reason));
                 let _ = events.send(ClientEvent::Disconnected);
                 break;
@@ -222,6 +254,27 @@ async fn read_control(connection: IrohConnection, events: mpsc::UnboundedSender<
                 break;
             }
         }
+    }
+}
+
+/// Opens the input stream on the first keystroke and writes chunks after it.
+async fn write_input(connection: IrohConnection, mut input: mpsc::UnboundedReceiver<Vec<u8>>) {
+    let mut stream = None;
+    while let Some(chunk) = input.recv().await {
+        if stream.is_none() {
+            match connection.open_uni().await {
+                Ok(send) => stream = Some(send),
+                Err(_) => break,
+            }
+        }
+        if let Some(send) = stream.as_mut()
+            && protocol::write_chunk(send, &chunk).await.is_err()
+        {
+            break;
+        }
+    }
+    if let Some(mut send) = stream {
+        let _ = send.finish();
     }
 }
 

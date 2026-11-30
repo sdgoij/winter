@@ -1393,9 +1393,10 @@ profile by name. The rest of `src/cascadia` remains.
     **Tests:** the message normalisation, not the OS call.
 - [ ] Tab sharing — `crates/share` and the `term::rehydrate` keyframe; the
   design is `docs/tab-sharing-scope.md` and the decision is ADR 094. M1 (the
-  serializer) and M2 (the transport: ticket, handshake, read-only attach,
-  keyframe plus tail, roster, disconnect) landed behind the `rehydrate` and
-  `transport` features; M3 is input, roles and the tee.
+  serializer), M2 (the transport: ticket, handshake, read-only attach, keyframe
+  plus tail, roster, disconnect) and M3 (the tee, remote input, driver role and
+  input budget, `set_answer_queries`) landed behind the `rehydrate` and
+  `transport` features; M4 is the first shell's UI.
 
 ### Terminal Control
 

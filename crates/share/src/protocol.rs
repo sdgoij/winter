@@ -27,6 +27,9 @@ pub const MAX_OUTPUT_CHUNK: usize = 16 * 1024;
 /// The largest keyframe a host will send.
 pub const MAX_KEYFRAME: usize = 2 * 1024 * 1024;
 
+/// The most input bytes one driver may send in a second.
+pub const MAX_INPUT_BYTES_PER_SEC: usize = 16 * 1024;
+
 /// Names are truncated to this many bytes, on a character boundary.
 pub const MAX_NAME_BYTES: usize = 24;
 

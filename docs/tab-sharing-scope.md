@@ -1,9 +1,10 @@
 # Sharing a tab — scope and shape
 
-- Status: Accepted as ADR 094. M1 and M2 have landed (2026-11-30): the keyframe
-  serializer and its conformance tests, the boundary predicate, the
-  `winter::Control` wrappers, and the `crates/share` transport (node, ticket,
-  handshake, read-only attach, roster, keyframe-plus-tail, disconnect) behind
+- Status: Accepted as ADR 094. M1, M2 and M3 have landed (2026-11-30): the
+  keyframe serializer and its conformance tests, the boundary predicate, the
+  `winter::Control` wrappers and the query switch, and the `crates/share`
+  transport (node, ticket, handshake, read-only attach, keyframe-plus-tail,
+  roster, disconnect, tee, remote input, driver role and input budget) behind
   the `rehydrate` and `transport` features. Shell integration and the rest are
   milestones below.
 - Date: 2026-11-30
@@ -281,6 +282,10 @@ backpressure. The tee must not let that reach the pty or the local UI:
 The same rule applies to input: the host reads at most a bounded number of
 bytes per viewer per frame, and rate-limits beyond that.
 
+M3 implements the input budget. The per-viewer output bound and the disconnect
+for a stalled viewer are still open; the M3 channels are unbounded, so the
+memory, not the shell, is what a stalled viewer can grow.
+
 ## The wire
 
 The control plane borrows goats' JSON frames; the output and input planes are
@@ -444,8 +449,10 @@ skill). The shape:
   `RemoteConnection`. Assert handshake, name assignment, roster, welcome,
   keyframe-then-tail equality, read-only refusal, driver input reaching the
   queue, rate limits, oversize frames, version mismatch, token rotation,
-  disconnect. The five landed cases attach, tail, name a second viewer, refuse
-  a wrong token, and notice a leave.
+  disconnect. Fifteen transport cases have landed: the five attach, tail, name
+  a second viewer, refuse a wrong token, and notice a leave; two more drive the
+  tee, one granting the driver role and typing into the host pty, one proving a
+  viewer without it stays silent.
 - **Host tee.** With a `Queue` inside: output is stamped and teed; remote input
   and resize are flushed on `drain_into`; a full viewer channel disconnects
   that viewer without disturbing the local drain.
@@ -478,8 +485,15 @@ the boundary predicate, and `Control::{is_at_boundary, rehydration}`, all behind
 
 M2 landed on 2026-11-30: the `winter-share` transport, the ticket and rotatable
 token, the handshake, read-only attach, the keyframe-plus-tail stream, the roster
-and disconnect, with five loopback tests on `Reach::Direct`. M3 (input and its
-roles, rate limits, and the tee) is next.
+and disconnect, with five loopback tests on `Reach::Direct`.
+
+M3 landed on 2026-11-30: the `Tee` that flushes remote input and publishes
+output on the frame-loop thread, the driver role with one holder and host
+grant/revocation, the per-driver input budget, and `Control::set_answer_queries`
+so only the host answers the program. The tee tests drive a driver's typing into
+the host pty and prove a viewer without the role stays silent. Per-viewer output
+backpressure (bounded channels and disconnect) is still open. M4 (the first
+shell's UI) is next.
 
 ## Open questions
 

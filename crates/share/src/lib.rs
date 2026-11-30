@@ -17,6 +17,7 @@ pub mod error;
 pub mod host;
 pub mod node;
 pub mod protocol;
+pub mod tee;
 pub mod ticket;
 
 pub use client::{Client, ClientEvent, RemoteConnection};
@@ -24,4 +25,5 @@ pub use error::Error;
 pub use host::{Event, Host, JoinId};
 pub use node::Reach;
 pub use protocol::{PROTOCOL_VERSION, Person, Role, alpn};
+pub use tee::{Tee, TeeHandle};
 pub use ticket::Ticket;

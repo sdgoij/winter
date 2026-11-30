@@ -108,9 +108,8 @@ asserts, as `goats` does for its world budget.
   margins, origin, charsets, hyperlinks, line renditions, colours, title) and a
   property test that a keyframe plus tail equals an unsplit parse. It landed
   with M1.
-- `winter` gains `Control::is_at_boundary` and `Control::rehydration` with M1,
-  and `Control::set_answer_queries` with the viewer input work. No other core
-  module changes.
+- `winter` gains `Control::{is_at_boundary, rehydration}` with M1 and
+  `Control::set_answer_queries` with M3. No other core module changes.
 - A new crate, `winter-share`, depends on `winter`, `iroh`, `iroh-tickets`,
   `tokio`, `serde` and `serde_json` behind its `transport` feature (M2 landed);
   the default build is empty. This is a large dependency tree, off for `demo`,
@@ -118,8 +117,10 @@ asserts, as `goats` does for its world budget.
 - A remote tab's exit is a *detach*, not a close (ADR 036's local policy is
   overridden), so a dropped connection does not destroy the last screen. v1 has
   no resume.
-- A slow viewer is disconnected rather than allowed to apply backpressure to
-  the pty or the local UI. The tee is a bounded channel per viewer.
+- A slow viewer is never allowed to apply backpressure to the pty or the local
+  UI: the frame loop only ever hands off, and it never awaits a viewer. The
+  per-viewer output queues are still unbounded in M3; bounding them and
+  disconnecting a stalled viewer is a named follow-up, not a silent gap.
 - The inactive screen buffer is not replayed in v1: a program that leaves the
   alternate screen after a join shows the viewer a blank main screen. Images
   drawn before the join are also absent. Both are named follow-ups.
