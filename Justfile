@@ -30,10 +30,18 @@ fmt-fix:
 # Lints, with warnings treated as errors.
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p term --all-targets --features rehydrate -- -D warnings
+    cargo clippy -p winter --all-targets --features rehydrate -- -D warnings
 
 # Licences, advisories, yanked crates and sources (needs `cargo-deny`).
 deny:
     cargo deny check
+
+# The remoting keyframe's round-trip corpus, which is behind a feature so the
+# default build does not carry it (ADR 094).
+test-rehydrate:
+    cargo test -p term --features rehydrate
+    cargo test -p winter --features rehydrate
 
 # The workspace suite.
 test:
@@ -55,10 +63,10 @@ doc:
     cargo test --workspace --doc --exclude winter-node
 
 # Every gate, in the order CI runs them.
-gate: fmt clippy deny test doc
+gate: fmt clippy deny test test-rehydrate doc
 
 # The inner loop. Not the gate.
-fast: fmt clippy test
+fast: fmt clippy test test-rehydrate
 
 # Run the Linux shell (ADR 075); on Windows name the WSL distro: `just linux <distro>`.
 linux *args:

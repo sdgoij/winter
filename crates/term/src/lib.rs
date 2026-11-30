@@ -12,6 +12,8 @@
 
 pub mod input;
 pub mod output_engine;
+#[cfg(feature = "rehydrate")]
+pub mod rehydrate;
 pub mod terminal;
 
 pub use adapter::term_dispatch::OptionalFeature;

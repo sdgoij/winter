@@ -13,6 +13,11 @@ utils.workspace = true
 vt.workspace = true
 adapter.workspace = true
 
+[features]
+# The keyframe serializer a remoting host feeds a late joiner
+# (docs/tab-sharing-scope.md). Off until the share crate consumes it.
+rehydrate = []
+
 [dev-dependencies]
 buffer.workspace = true
 proptest.workspace = true

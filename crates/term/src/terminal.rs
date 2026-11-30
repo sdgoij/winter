@@ -179,6 +179,21 @@ impl Terminal {
         self.state.state()
     }
 
+    /// Whether the parser is between sequences and holds no partial character.
+    ///
+    /// A remoting keyframe may only be taken here: the bytes that follow resume
+    /// as if the keyframe had not been inserted between them. A single shift
+    /// awaiting its character is also not a boundary, because the keyframe
+    /// restores designations but not the shift that is about to consume one.
+    #[cfg(feature = "rehydrate")]
+    pub fn is_at_boundary(&self) -> bool {
+        let output = self.dispatch().term_output();
+        self.state.state() == VtState::Ground
+            && self.state.engine().decoder_is_empty()
+            && !output.is_single_shift_pending(2)
+            && !output.is_single_shift_pending(3)
+    }
+
     /// Returns the adapter.
     pub fn dispatch(&self) -> &AdaptDispatch {
         self.state.engine().dispatch()

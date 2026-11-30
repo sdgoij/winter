@@ -1391,7 +1391,9 @@ profile by name. The rest of `src/cascadia` remains.
     service drops the call. On Windows an unpackaged binary borrows PowerShell's
     application id, which is where the toast's attribution comes from.
     **Tests:** the message normalisation, not the OS call.
-- [ ] `crates/winter/src/remoting.rs` — WebSocket terminal
+- [ ] Tab sharing — `crates/share` and the `term::rehydrate` keyframe; the
+  design is `docs/tab-sharing-scope.md` and the decision is ADR 094. M1 (the
+  serializer) landed behind `term`'s `rehydrate` feature; M2 is the transport.
 
 ### Terminal Control
 

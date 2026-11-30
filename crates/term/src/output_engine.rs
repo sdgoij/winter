@@ -59,6 +59,14 @@ impl<D: ITermDispatch> OutputStateMachineEngine<D> {
         &mut self.dispatch
     }
 
+    /// Whether no incomplete UTF-8 sequence is waiting for its continuation.
+    ///
+    /// A keyframe may only start at a boundary: the tail resumes between
+    /// characters as well as between escape sequences.
+    pub fn decoder_is_empty(&self) -> bool {
+        self.decoder.is_empty()
+    }
+
     fn clear_last_char(&mut self) {
         self.last_printed_char = '\0';
     }

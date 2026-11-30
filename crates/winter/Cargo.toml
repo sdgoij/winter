@@ -27,6 +27,10 @@ notifications = ["dep:notify-rust"]
 # and leaves the `settings` crate out of the build (ADR 082).
 settings = ["dep:settings"]
 
+# The keyframe a remoting host feeds a late joiner (ADR 094). Off until the
+# share crate consumes it; it enables `term`'s serializer.
+rehydrate = ["term/rehydrate"]
+
 [dependencies]
 audio.workspace = true
 buffer.workspace = true

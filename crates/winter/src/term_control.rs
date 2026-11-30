@@ -228,6 +228,24 @@ impl Control {
         self.size
     }
 
+    /// Whether the parser is between sequences and holds no partial character.
+    ///
+    /// A remoting keyframe may only be taken here (ADR 094).
+    #[cfg(feature = "rehydrate")]
+    pub fn is_at_boundary(&self) -> bool {
+        self.terminal.is_at_boundary()
+    }
+
+    /// Serialises the terminal for a remoting keyframe.
+    ///
+    /// The bytes reconstruct the visible screen, modes, margins, cursor, title,
+    /// colour table and charsets when fed to a fresh terminal of the same size.
+    /// Call it only when [`is_at_boundary`](Self::is_at_boundary) is true.
+    #[cfg(feature = "rehydrate")]
+    pub fn rehydration(&mut self) -> Vec<u8> {
+        term::rehydrate::keyframe(&mut self.terminal)
+    }
+
     /// The title the program set, if it set one.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
@@ -494,6 +512,17 @@ mod tests {
 
         control.pump();
         assert!(screen_text(&mut control).contains("hello"));
+    }
+
+    #[cfg(feature = "rehydrate")]
+    #[test]
+    fn a_rehydration_starts_from_a_reset_between_sequences() {
+        let (mut control, _) = control_with(b"\x1b[1mbold\x1b[0m plain");
+        control.pump();
+
+        assert!(control.is_at_boundary());
+        let bytes = control.rehydration();
+        assert!(bytes.starts_with(b"\x1bc"), "a keyframe resets first");
     }
 
     #[test]

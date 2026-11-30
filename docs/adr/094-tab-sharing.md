@@ -1,0 +1,140 @@
+# ADR 094 — Sharing a tab replicates the pty's byte stream, not its pixels
+
+- Status: Accepted
+- Date: 2026-11-30
+- Related: `docs/tab-sharing-scope.md` (the design and its milestones),
+  `crates/term/src/{rehydrate,terminal,output_engine}.rs`,
+  `crates/winter/src/{term_connection,term_control}.rs`,
+  `crates/settings/src/actions.rs`; ADRs 001, 002, 005, 016, 017, 018, 019, 021,
+  036, 080, 082, 083. The sibling `../goats` checkout
+  (`crates/{proto,session}` and `crates/server`).
+
+## Context
+
+A tab is a pseudo terminal on this machine and the terminal state derived from
+its bytes. Sharing one means another person's Winter — or another host — sees
+the same output, and, when the host allows it, types into the same shell.
+
+ADR 036 already names the seam for this:
+
+> A second backend (the remoting row) implements the trait and nothing in the
+> control changes.
+
+`docs/plan.md` carries the row `crates/winter/src/remoting.rs — WebSocket
+terminal`, and it has never been built. A WebSocket is the smallest part of
+the problem. What is missing is the decision about *what* a remote terminal
+receives, how a late joiner catches up, and who owns the pty when two windows
+disagree about its size.
+
+The sibling `goats` project settled the transport and session shapes for a
+peer-to-peer game: iroh QUIC endpoints addressed by tickets, a versioned ALPN,
+a host/client handshake, JSON control frames, canonical names, rate limits, one
+node serving several protocols, and an optional gossip swarm. Those are worth
+borrowing. Its datagram economy, public lobby default and world simulation are
+not: a terminal's bytes are an ordered stream and a shell is not a public room.
+
+## Decision
+
+1. **The replication unit is the pty's ordered byte stream.** The host relays
+   the bytes its shell wrote; each viewer feeds them to the same `Terminal` the
+   host uses. The ordered stream is the shared source; each buffer is a pure
+   function of it. Pixels (ADR 083), grid/state snapshots and a host-side
+   terminal service were rejected: they need a wire schema for every attribute,
+   image and mode, and they turn selection, search, copy and scrollback into
+   host RPCs. The byte stream is usually smaller, needs no schema, and keeps
+   those local.
+2. **`Connection` is the seam on both ends.** The host wraps its `Session` in a
+   tee that is a `Connection`; a viewer's tab is a `Control` over a
+   `RemoteConnection`. ADR 036's five methods are the whole contract, so
+   `Control`, `grid`, `view`, `input`, `find` and every draw path are untouched.
+   `Control` does not learn that a network exists.
+3. **A late joiner gets a keyframe, then the live tail.** `term::rehydrate`
+   serialises the adapter and active page into VT a fresh terminal consumes;
+   the tail is the bytes after the boundary. The keyframe is taken only at a
+   parser/UTF-8 boundary (`Terminal::is_at_boundary`), because a pty chunk may
+   split an escape sequence or a character. v1 reconstructs the visible screen,
+   modes, margins, cursor, title, colour table, charsets and line renditions;
+   scrollback, images transmitted before the join, macros, soft fonts, DRCS,
+   saved cursors, custom tab stops, protected cells and marks are later work,
+   named in the scope document rather than silently lost.
+4. **The host owns the pty and its size.** A pty has one size; per-viewer
+   reflow would fork the stream. A viewer's `Control` is sized to the session,
+   not to its pane, and maps that grid into the pane. `Resize` is a request that
+   the host accepts only under its policy.
+5. **Roles, not a free-for-all.** Host, driver and viewer. A viewer is read-only
+   until the host grants the driver role; input is refused at the host, not
+   merely greyed out. Only the host answers the program's terminal queries
+   (`Control::set_answer_queries(false)` on a viewer), or the program receives
+   two replies.
+6. **A ticket is an endpoint plus a rotatable per-session token.** The host
+   checks the token in `Hello`, so a leaked ticket can be revoked without
+   moving the endpoint. Discovery borrows the `goats` gossip topic and LAN
+   beacon but is **opt-in and off by default**: an advert that says "this
+   machine has a shell" is not a game lobby.
+7. **`crates/share` sits above `winter`.** It carries iroh, tokio and the
+   `Tee`/`RemoteConnection`; `winter` gains only the keyframe serializer and the
+   query switch. No network dependency enters the core or the default build;
+   the shell and `app` gate the feature. `term`'s serializer is behind its own
+   `rehydrate` feature until `share` consumes it.
+
+The wire borrows `goats`' control plane — JSON frames with a `u32` length
+prefix and hard caps — but the output and input planes are binary chunks on
+reliable QUIC streams, not datagrams: the parser is not loss-tolerant and input
+is low-rate. Frame, chunk and keyframe sizes are capped with compile-time
+asserts, as `goats` does for its world budget.
+
+## Rationale
+
+- **The emulator already is the decoder.** Two terminals fed the same ordered
+  bytes agree by construction; that is the port's central invariant. Reusing it
+  avoids a second, drifting representation of a terminal on the wire.
+- **The seam is already chosen.** ADR 036 built `Connection` so a second
+  backend could exist without touching the control. Using it is cheaper and
+  safer than adding a parallel rendering path.
+- **Late join is the only genuinely new emulation work.** It belongs in `term`,
+  where the buffer and modes live (ADR 002), and it is testable without a
+  network. Splitting it out lets the transport land on a proven foundation.
+- **A remote tab is still a terminal.** Local search, selection, copy,
+  scrollback and accessibility come for free; a grid-snapshot protocol would
+  have to reinvent each.
+- **The security boundary is consent.** iroh authenticates the peer and
+  encrypts the transport, but a driver's input runs as the host's user. The
+  design says so, makes viewers read-only, and gives the host revocation.
+
+## Consequences
+
+- `term` gains a feature-gated serializer and a boundary predicate, with a
+  conformance corpus (text, attributes, wide and combining cells, both screens,
+  margins, origin, charsets, hyperlinks, line renditions, colours, title) and a
+  property test that a keyframe plus tail equals an unsplit parse. It landed
+  with M1.
+- `winter` gains `Control::is_at_boundary` and `Control::rehydration` with M1,
+  and `Control::set_answer_queries` with the viewer input work. No other core
+  module changes.
+- A new crate, `winter-share`, will depend on `winter`, `iroh`, `iroh-tickets`,
+  `tokio`, `serde`, `serde_json` and `bytes`. This is a large dependency tree;
+  it is behind a `share` feature, off for `demo`, `napi`, `harness`, `embed` and
+  wasm, and `deny.toml`/`licenses` must audit it before the first commit.
+- A remote tab's exit is a *detach*, not a close (ADR 036's local policy is
+  overridden), so a dropped connection does not destroy the last screen. v1 has
+  no resume.
+- A slow viewer is disconnected rather than allowed to apply backpressure to
+  the pty or the local UI. The tee is a bounded channel per viewer.
+- The inactive screen buffer is not replayed in v1: a program that leaves the
+  alternate screen after a join shows the viewer a blank main screen. Images
+  drawn before the join are also absent. Both are named follow-ups.
+- The feature is not done before the shell integration milestone (M4); M1–M3
+  live behind the feature and are tested without a window.
+
+## Alternatives considered
+
+| Alternative | Why not |
+|---|---|
+| Pixel frames (ADR 083) | Megabits per keystroke, no text for selection or accessibility, no local copy, no scrollback. A frame server is right for an editor that cannot link Rust. |
+| Grid/state snapshots (the shape of `goats`' `WorldState`) | Every attribute, hyperlink, wide cell, image, alt-screen and mode needs a wire schema; search, selection, copy and scrollback become host RPCs; the source of truth moves to the host for no gain. |
+| A host-side terminal service with a thin renderer | The same as grid snapshots, plus a new rendering contract. `Control` exists on both ends. |
+| Raw journal replay from pty spawn | Exact only if sharing began at spawn and the journal is unbounded; it fails on the case the feature is for — sharing a tab that is already open. Kept as a bootstrap if the serializer slips, not as the plan. |
+| Depend on `goats`' `session`/`proto` crates | They are a game's vocabulary (`PeerState`, `WorldState`) and a cross-repo dependency is fragile. The patterns were ported; the crates were not. |
+| A central relay / account service | The workspace's proven P2P choice needs no server; a terminal share is a consent relationship, not a hosted product. |
+| tmux/screen multi-attach over SSH | It shares a session inside a multiplexer, not this app's tab, and imposes tmux; a different feature. |
+| A public discovery swarm by default | A game lobby may be public; an advert for a shell may not. Discovery is opt-in. |
