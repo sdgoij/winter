@@ -58,51 +58,62 @@ pub fn encode(data: &[u8]) -> String {
 
 /// Decodes a base64 string to bytes.
 pub fn decode(input: &str) -> Result<Vec<u8>, Base64Error> {
-    let mut result = Vec::new();
-    let bytes: Vec<u8> = input
-        .bytes()
-        .filter(|&b| b != b'\n' && b != b'\r' && b != b' ')
-        .collect();
+    let bytes = input.as_bytes();
+    // Four symbols name three bytes, so this is the tightest upper bound;
+    // padding and whitespace only make the real result smaller.
+    let mut result = Vec::with_capacity(bytes.len() / 4 * 3);
+    let mut group = [0u8; 4];
+    let mut filled = 0usize;
 
-    let len = bytes.len();
-    if len == 0 {
-        return Ok(Vec::new());
-    }
-
-    // Validate length
-    let content_bytes = bytes.iter().take_while(|&&b| b != b'=').count();
-    if content_bytes > 0 && content_bytes % 4 == 1 {
-        return Err(Base64Error::InvalidLength);
-    }
-
-    let mut i = 0;
-    while i < len {
-        let b0 = get_decode_value(bytes[i])?;
-        let b1 = get_decode_value(bytes[i + 1])?;
-
-        if bytes[i + 2] != b'=' && bytes[i + 3] != b'=' {
-            // 4 content bytes → 3 output bytes
-            let b2 = get_decode_value(bytes[i + 2])?;
-            let b3 = get_decode_value(bytes[i + 3])?;
-            let triple = ((b0 as u32) << 18) | ((b1 as u32) << 12) | ((b2 as u32) << 6) | (b3 as u32);
-            result.push(((triple >> 16) & 0xFF) as u8);
-            result.push(((triple >> 8) & 0xFF) as u8);
-            result.push((triple & 0xFF) as u8);
-        } else if bytes[i + 2] != b'=' {
-            // 3 content bytes → 2 output bytes
-            let b2 = get_decode_value(bytes[i + 2])?;
-            let triple = ((b0 as u32) << 18) | ((b1 as u32) << 12) | ((b2 as u32) << 6);
-            result.push(((triple >> 16) & 0xFF) as u8);
-            result.push(((triple >> 8) & 0xFF) as u8);
-        } else {
-            // 2 content bytes → 1 output byte
-            result.push((b0 << 2) | (b1 >> 4));
+    // One pass, skipping the whitespace the protocol allows in place. The
+    // previous form copied the input into a filtered buffer first, which was
+    // a second allocation as large as the payload.
+    for &byte in bytes {
+        if matches!(byte, b'\n' | b'\r' | b' ') {
+            continue;
+        }
+        group[filled] = byte;
+        filled += 1;
+        if filled < 4 {
+            continue;
         }
 
-        i += 4;
+        let b0 = get_decode_value(group[0])?;
+        let b1 = get_decode_value(group[1])?;
+        result.push((b0 << 2) | (b1 >> 4));
+        if group[2] != b'=' {
+            let b2 = get_decode_value(group[2])?;
+            result.push((b1 << 4) | (b2 >> 2));
+            if group[3] != b'=' {
+                let b3 = get_decode_value(group[3])?;
+                result.push((b2 << 6) | b3);
+            }
+        }
+        filled = 0;
     }
 
-    Ok(result)
+    // A final group shorter than four symbols. Two still name one byte, three
+    // name two, and a lone symbol cannot name anything.
+    match filled {
+        0 => Ok(result),
+        1 => Err(Base64Error::InvalidLength),
+        2 => {
+            let b0 = get_decode_value(group[0])?;
+            let b1 = get_decode_value(group[1])?;
+            result.push((b0 << 2) | (b1 >> 4));
+            Ok(result)
+        }
+        _ => {
+            let b0 = get_decode_value(group[0])?;
+            let b1 = get_decode_value(group[1])?;
+            result.push((b0 << 2) | (b1 >> 4));
+            if group[2] != b'=' {
+                let b2 = get_decode_value(group[2])?;
+                result.push((b1 << 4) | (b2 >> 2));
+            }
+            Ok(result)
+        }
+    }
 }
 
 /// Base64 decode error.
@@ -238,5 +249,19 @@ mod tests {
     #[test]
     fn test_decode_whitespace_ignored() {
         assert_eq!(decode("T W F u"), Ok(decode("TWFu").unwrap()));
+    }
+
+    #[test]
+    fn test_decode_without_padding() {
+        // The stream form omits the final `=`; two symbols name one byte and
+        // three name two.
+        assert_eq!(decode("TQ").unwrap(), b"M");
+        assert_eq!(decode("TWE").unwrap(), b"Ma");
+    }
+
+    #[test]
+    fn test_decode_ignores_whitespace_before_padding() {
+        assert_eq!(decode("T W E =").unwrap(), b"Ma");
+        assert_eq!(decode("T\nW\rE\n=").unwrap(), b"Ma");
     }
 }

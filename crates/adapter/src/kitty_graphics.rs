@@ -285,10 +285,11 @@ impl KittyGraphics {
         // The source column of every output pixel is fixed for the whole
         // placement, but the old loop recomputed it for every output row.
         // One table turns millions of divisions per frame into a few thousand.
-        // When the transmitted image already has the band's pixel size the map
-        // is the identity and each row is a straight copy.
-        let identity = image.width == band_width && image.height == rows * cell_height;
-        let column_map: Option<Vec<i32>> = if identity {
+        // When the transmitted image already has the band's pixel width the map
+        // is the identity and each output row is a straight copy; tmplay at a
+        // fitted aspect ratio hits this even though its height is scaled.
+        let x_identity = image.width == band_width;
+        let column_map: Option<Vec<i32>> = if x_identity {
             None
         } else {
             Some(
@@ -325,14 +326,13 @@ impl KittyGraphics {
                 }
                 let dest = &mut pixels[dest_start..dest_start + row_pixels];
                 let output_y = cell_row * cell_height + py;
+                let source_y = (i64::from(output_y) * i64::from(image.height) / target_height) as usize;
+                let base = source_y * image.width as usize;
                 if let Some(column_map) = &column_map {
-                    let source_y = (i64::from(output_y) * i64::from(image.height) / target_height) as i32;
-                    let base = source_y as usize * image.width as usize;
                     for (px, &source_x) in column_map.iter().enumerate() {
                         dest[px] = image.pixels[base + source_x as usize];
                     }
                 } else {
-                    let base = output_y as usize * image.width as usize;
                     dest.copy_from_slice(&image.pixels[base..base + row_pixels]);
                 }
             }
@@ -577,6 +577,114 @@ mod tests {
         }
     }
 
+    /// Builds tmplay's exact frame shape: RGB24, zlib level 1, 4096-byte
+    /// base64 chunks, one placement id and `q=2`.
+    fn tmplay_frame(width: usize, height: usize, columns: i32, rows: i32) -> Vec<Vec<u8>> {
+        let mut raw = Vec::with_capacity(width * height * 3);
+        let mut state = 0x1234_5678u32;
+        for _ in 0..width * height {
+            // A cheap noise pattern, so the compressed size resembles video
+            // rather than a flat gradient.
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            raw.extend_from_slice(&[(state >> 8) as u8, (state >> 16) as u8, (state >> 24) as u8]);
+        }
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 1);
+        let encoded = vt::encode(&compressed);
+
+        let mut apcs = Vec::new();
+        let mut chunks = encoded.as_bytes().chunks(4096).peekable();
+        let mut first = true;
+        while let Some(chunk) = chunks.next() {
+            let more = u8::from(chunks.peek().is_some());
+            let mut apc = if first {
+                first = false;
+                format!("Ga=T,f=24,s={width},v={height},o=z,i=1,p=1,c={columns},r={rows},C=1,N=1,q=2,m={more};")
+                    .into_bytes()
+            } else {
+                format!("Gm={more},q=2;").into_bytes()
+            };
+            apc.extend_from_slice(chunk);
+            apcs.push(apc);
+        }
+        apcs
+    }
+
+    /// Decode, inflate and place tmplay's frame shape, and report where the
+    /// time goes. Unlike `place_a_large_frame` this is RGB24 at zlib level 1,
+    /// chunked at 4096 bytes, and fitted to the cell grid the player probes.
+    #[test]
+    #[ignore = "a wall-clock benchmark; run with --ignored --nocapture"]
+    fn place_a_tmplay_frame() {
+        for (width, height, columns, rows) in [
+            (800usize, 450usize, 80i32, 23i32),
+            (1280, 720, 128, 36),
+            (1920, 1080, 192, 54),
+            (2560, 1440, 256, 72),
+        ] {
+            let apcs = tmplay_frame(width, height, columns, rows);
+            let mut encoded = Vec::new();
+            for apc in &apcs {
+                let semicolon = apc.iter().position(|&byte| byte == b';').unwrap();
+                encoded.extend_from_slice(&apc[semicolon + 1..]);
+            }
+            let control =
+                Control::parse(format!("a=T,f=24,s={width},v={height},c={columns},r={rows},i=1,o=z").as_bytes());
+
+            let iterations = 30u32;
+            let mut buffer = TextBuffer::with_dimensions(columns, rows, 0);
+            let mut kitty = KittyGraphics::new();
+            for apc in &apcs {
+                kitty.apply(apc, &mut buffer);
+            }
+            kitty.flush(&mut buffer);
+            let image = decode(&control, &encoded).expect("a frame");
+
+            let started = std::time::Instant::now();
+            for _ in 0..iterations {
+                for apc in &apcs {
+                    kitty.apply(apc, &mut buffer);
+                }
+                kitty.flush(&mut buffer);
+            }
+            let full = started.elapsed() / iterations;
+
+            let started = std::time::Instant::now();
+            for _ in 0..iterations {
+                let _ = std::hint::black_box(decode(&control, &encoded));
+            }
+            let decoded = started.elapsed() / iterations;
+
+            let text = std::str::from_utf8(&encoded).unwrap();
+            let started = std::time::Instant::now();
+            for _ in 0..iterations {
+                let _ = std::hint::black_box(vt::decode(text).unwrap());
+            }
+            let base64 = started.elapsed() / iterations;
+
+            let bytes = vt::decode(text).unwrap();
+            let started = std::time::Instant::now();
+            for _ in 0..iterations {
+                let _ = std::hint::black_box(miniz_oxide::inflate::decompress_to_vec_zlib(&bytes).unwrap());
+            }
+            let inflate = started.elapsed() / iterations;
+
+            let started = std::time::Instant::now();
+            for _ in 0..iterations {
+                kitty.place(&control, &image, (0, 0), &mut buffer);
+            }
+            let placed = started.elapsed() / iterations;
+
+            println!(
+                "tmplay {width}x{height} at {columns}x{rows}: full {} us, decode {} us (base64 {} us, inflate {} us), place {} us",
+                full.as_micros(),
+                decoded.as_micros(),
+                base64.as_micros(),
+                inflate.as_micros(),
+                placed.as_micros()
+            );
+        }
+    }
+
     #[test]
     fn each_row_of_a_frame_is_its_own_bitmap() {
         // The painters keep one bitmap per revision, so rows that shared one
@@ -715,6 +823,36 @@ mod tests {
             "an error is still reported"
         );
         assert_eq!(kitty.apply(b"Ga=q,i=33,e=f,q=2", &mut buffer), None);
+    }
+
+    // tmplay fits a 16:9 source into 80x23 cells: the image is 800x450, so
+    // its width matches the 800-pixel band while its height is scaled to 460.
+    // The fast path must still map the height.
+    #[test]
+    fn a_band_width_the_image_already_has_still_scales_the_height() {
+        let mut buffer = TextBuffer::with_dimensions(2, 1, 0);
+        let mut raw = Vec::with_capacity(20 * 2 * 3);
+        for _ in 0..20 {
+            raw.extend_from_slice(&[255, 0, 0]);
+        }
+        for _ in 0..20 {
+            raw.extend_from_slice(&[0, 0, 255]);
+        }
+        let payload = vt::encode(&raw);
+
+        let mut apc = b"Ga=T,f=24,s=20,v=2,c=2,r=1,i=12;".to_vec();
+        apc.extend_from_slice(payload.as_bytes());
+        let mut kitty = KittyGraphics::new();
+        kitty.apply(&apc, &mut buffer);
+        kitty.flush(&mut buffer);
+
+        let row = buffer.get_row_at_screen_line(0).unwrap();
+        let pixels = row.image_slice().unwrap().pixels();
+        // The band is 20x20; the two source rows each cover ten output rows.
+        assert_eq!(pixels[0], 0xFFFF_0000, "the first band row is the red source row");
+        assert_eq!(pixels[19], 0xFFFF_0000);
+        assert_eq!(pixels[200], 0xFF00_00FF, "the scale changes source row at y=10");
+        assert_eq!(pixels[399], 0xFF00_00FF);
     }
 
     #[test]
