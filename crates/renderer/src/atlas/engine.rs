@@ -20,7 +20,7 @@ use crate::render_engine::{RenderEngine, RenderResult, StartPaint};
 use crate::render_frame_info::{GridLineSet, RenderFrameInfo};
 use crate::render_settings::RenderSettings;
 
-use super::common::{Bitmap, FontId, FontSettings, GridLineRange, RenderingPayload, Settings, ShapedRow};
+use super::common::{FontId, FontSettings, GridLineRange, RenderingPayload, Settings, ShapedRow};
 use super::shaping::{CellShaping, ShapingBackend};
 
 /// Converts a `COLORREF` (`0x00BBGGRR`) to the bitmap's `0xAARRGGBB`.
@@ -338,14 +338,16 @@ impl RenderEngine for AtlasEngine {
         } else {
             0
         };
-        self.payload.rows[row].bitmap = Bitmap {
-            revision: image.revision(),
-            source: image.pixels().to_vec(),
-            source_size: (width, height),
-            target_offset: image.column_begin() - viewport_left,
-            target_width: image.column_end() - image.column_begin(),
-            active: true,
-        };
+        // Reuse the row's bitmap buffer. A live picture rewrites this every
+        // frame, and `to_vec` allocated a fresh image-sized buffer each time.
+        let bitmap = &mut self.payload.rows[row].bitmap;
+        bitmap.revision = image.revision();
+        bitmap.source.clear();
+        bitmap.source.extend_from_slice(image.pixels());
+        bitmap.source_size = (width, height);
+        bitmap.target_offset = image.column_begin() - viewport_left;
+        bitmap.target_width = image.column_end() - image.column_begin();
+        bitmap.active = true;
         Ok(())
     }
 

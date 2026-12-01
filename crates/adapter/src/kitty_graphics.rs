@@ -272,21 +272,33 @@ impl KittyGraphics {
         }
 
         let band_width = columns * cell_width;
-        let target = (i64::from(band_width), i64::from(rows) * i64::from(cell_height));
-        let mut band = vec![0u32; (band_width * cell_height) as usize];
+        let target_width = i64::from(band_width);
+        let target_height = i64::from(rows) * i64::from(cell_height);
+        if band_width <= 0 || target_height <= 0 {
+            return;
+        }
+        let source_pixels = (image.width as usize).saturating_mul(image.height as usize);
+        if image.pixels.len() < source_pixels {
+            return;
+        }
+
+        // The source column of every output pixel is fixed for the whole
+        // placement, but the old loop recomputed it for every output row.
+        // One table turns millions of divisions per frame into a few thousand.
+        // When the transmitted image already has the band's pixel size the map
+        // is the identity and each row is a straight copy.
+        let identity = image.width == band_width && image.height == rows * cell_height;
+        let column_map: Option<Vec<i32>> = if identity {
+            None
+        } else {
+            Some(
+                (0..band_width)
+                    .map(|px| (i64::from(px) * i64::from(image.width) / target_width) as i32)
+                    .collect(),
+            )
+        };
 
         for cell_row in 0..rows {
-            for py in 0..cell_height {
-                let source_y = ((i64::from(cell_row) * i64::from(cell_height) + i64::from(py))
-                    * i64::from(image.height)
-                    / target.1) as i32;
-                for px in 0..band_width {
-                    let source_x = (i64::from(px) * i64::from(image.width) / target.0) as i32;
-                    let index = (source_y * image.width + source_x) as usize;
-                    band[(py * band_width + px) as usize] = image.pixels.get(index).copied().unwrap_or(0);
-                }
-            }
-
             let Some(row) = buffer.get_row_at_screen_line_mut(start.0 + cell_row) else {
                 break;
             };
@@ -304,12 +316,24 @@ impl KittyGraphics {
             let offset = (begin - slice.column_begin()) * cell_width;
             let pixel_width = slice.pixel_width();
             let pixels = slice.mutable_pixels(begin, end);
+
+            let row_pixels = band_width as usize;
             for py in 0..cell_height {
-                let source_start = (py * band_width) as usize;
                 let dest_start = (py * pixel_width + offset) as usize;
-                if dest_start + band_width as usize <= pixels.len() {
-                    pixels[dest_start..dest_start + band_width as usize]
-                        .copy_from_slice(&band[source_start..source_start + band_width as usize]);
+                if dest_start + row_pixels > pixels.len() {
+                    continue;
+                }
+                let dest = &mut pixels[dest_start..dest_start + row_pixels];
+                let output_y = cell_row * cell_height + py;
+                if let Some(column_map) = &column_map {
+                    let source_y = (i64::from(output_y) * i64::from(image.height) / target_height) as i32;
+                    let base = source_y as usize * image.width as usize;
+                    for (px, &source_x) in column_map.iter().enumerate() {
+                        dest[px] = image.pixels[base + source_x as usize];
+                    }
+                } else {
+                    let base = output_y as usize * image.width as usize;
+                    dest.copy_from_slice(&image.pixels[base..base + row_pixels]);
                 }
             }
         }
@@ -517,6 +541,40 @@ mod tests {
             apcs.push(apc);
         }
         apcs
+    }
+
+    /// Decode, inflate and place a frame the size of a large window. The
+    /// identity case sends an image already at the band's pixel size; the
+    /// upscaled case exercises the column map.
+    #[test]
+    #[ignore = "a wall-clock benchmark; run with --ignored --nocapture"]
+    fn place_a_large_frame() {
+        for (label, width, height, columns, rows) in [
+            ("identity", 2560usize, 1440usize, 256i32, 72i32),
+            ("upscaled", 1280usize, 720usize, 256i32, 72i32),
+        ] {
+            let apcs = game_frame(width, height, columns, rows);
+            let iterations = 20u32;
+            let mut buffer = TextBuffer::with_dimensions(columns, rows, 0);
+            let mut kitty = KittyGraphics::new();
+            for apc in &apcs {
+                kitty.apply(apc, &mut buffer);
+            }
+            kitty.flush(&mut buffer);
+
+            let started = std::time::Instant::now();
+            for _ in 0..iterations {
+                for apc in &apcs {
+                    kitty.apply(apc, &mut buffer);
+                }
+                kitty.flush(&mut buffer);
+            }
+            let per_frame = started.elapsed() / iterations;
+            println!(
+                "{label} {width}x{height} at {columns}x{rows}: {} us/frame",
+                per_frame.as_micros()
+            );
+        }
     }
 
     #[test]
