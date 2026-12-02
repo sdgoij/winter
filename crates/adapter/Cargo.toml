@@ -14,6 +14,7 @@ buffer.workspace = true
 vt.workspace = true
 bitflags.workspace = true
 miniz_oxide.workspace = true
+png.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

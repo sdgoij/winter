@@ -20,6 +20,8 @@ rehydrate = []
 
 [dev-dependencies]
 buffer.workspace = true
+miniz_oxide.workspace = true
+png.workspace = true
 proptest.workspace = true
 
 # The corpus has one entry point so its modules can live in subdirectories.

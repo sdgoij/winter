@@ -34,6 +34,8 @@ struct Control {
     rows: Option<i32>,
     /// `o=z`: the payload is zlib compressed.
     compressed: bool,
+    /// `S`: the PNG stream's length, required with `o=z` and `f=100`.
+    size: Option<usize>,
     /// `m=1`: another chunk follows.
     more: bool,
     /// `i`: the image id.
@@ -55,6 +57,7 @@ impl Control {
             columns: None,
             rows: None,
             compressed: false,
+            size: None,
             more: false,
             id: 0,
             delete: None,
@@ -80,6 +83,7 @@ impl Control {
                 b"c" => control.columns = number().map(clamp_i32),
                 b"r" => control.rows = number().map(clamp_i32),
                 b"o" => control.compressed = value == b"z",
+                b"S" => control.size = number().and_then(|n| usize::try_from(n).ok()),
                 b"m" => control.more = number() == Some(1),
                 b"i" => control.id = number().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
                 b"d" => control.delete = value.first().copied(),
@@ -448,6 +452,17 @@ fn decode(control: &Control, payload: &[u8]) -> Option<Image> {
         bytes
     };
 
+    // PNG carries its own dimensions, so `s` and `v` are not required for
+    // `f=100`. `S` is the PNG stream's length and is mandatory with `o=z`.
+    if control.format == 100 {
+        if let Some(size) = control.size
+            && size != bytes.len()
+        {
+            return None;
+        }
+        return decode_png(&bytes);
+    }
+
     let (width, height) = control.source;
     if width <= 0 || height <= 0 {
         return None;
@@ -466,19 +481,7 @@ fn decode(control: &Control, payload: &[u8]) -> Option<Image> {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|pixel| {
-                    let (red, green, blue, alpha) = (
-                        u32::from(pixel[0]),
-                        u32::from(pixel[1]),
-                        u32::from(pixel[2]),
-                        u32::from(pixel[3]),
-                    );
-                    if alpha == 0 {
-                        0
-                    } else {
-                        (alpha << 24) | (red << 16) | (green << 8) | blue
-                    }
-                })
+                .map(|pixel| argb(pixel[0], pixel[1], pixel[2], pixel[3]))
                 .collect()
         }
         24 => {
@@ -489,15 +492,85 @@ fn decode(control: &Control, payload: &[u8]) -> Option<Image> {
                 .as_chunks::<3>()
                 .0
                 .iter()
-                .map(|pixel| {
-                    0xFF00_0000 | (u32::from(pixel[0]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[2])
-                })
+                .map(|pixel| argb(pixel[0], pixel[1], pixel[2], 255))
                 .collect()
         }
         _ => return None,
     };
 
     Some(Image { width, height, pixels })
+}
+
+/// Packs one pixel into the module's `0xAARRGGBB`.
+///
+/// A fully transparent pixel is zero, which is how the buffer erases a cell.
+fn argb(red: u8, green: u8, blue: u8, alpha: u8) -> u32 {
+    if alpha == 0 {
+        0
+    } else {
+        (u32::from(alpha) << 24) | (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue)
+    }
+}
+
+/// Decodes a `f=100` payload: a PNG stream, already base64 and zlib decoded.
+fn decode_png(bytes: &[u8]) -> Option<Image> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    // Eight-bit output; palettes and `tRNS` become RGB or RGBA.
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+
+    // Check the header's dimensions before any pixel buffer is allocated.
+    let (width, height) = {
+        let info = decoder.read_header_info().ok()?;
+        (info.width as usize, info.height as usize)
+    };
+    if width == 0 || height == 0 || width.checked_mul(height)? > MAX_IMAGE_PIXELS {
+        return None;
+    }
+
+    let mut reader = decoder.read_info().ok()?;
+    let mut data = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut data).ok()?;
+    let width = info.width as usize;
+    let height = info.height as usize;
+    if width == 0 || height == 0 || width.checked_mul(height)? > MAX_IMAGE_PIXELS {
+        return None;
+    }
+    let data = &data[..info.line_size.checked_mul(height)?];
+
+    let pixels = match info.color_type {
+        png::ColorType::Rgba => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| argb(pixel[0], pixel[1], pixel[2], pixel[3]))
+            .collect(),
+        png::ColorType::Rgb => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|pixel| argb(pixel[0], pixel[1], pixel[2], 255))
+            .collect(),
+        png::ColorType::GrayscaleAlpha => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pixel| argb(pixel[0], pixel[0], pixel[0], pixel[1]))
+            .collect(),
+        png::ColorType::Grayscale => data
+            .as_chunks::<1>()
+            .0
+            .iter()
+            .map(|pixel| argb(pixel[0], pixel[0], pixel[0], 255))
+            .collect(),
+        // `normalize_to_color8` expands an indexed image to RGB or RGBA.
+        png::ColorType::Indexed => return None,
+    };
+
+    Some(Image {
+        width: i32::try_from(width).ok()?,
+        height: i32::try_from(height).ok()?,
+        pixels,
+    })
 }
 
 #[cfg(test)]
@@ -510,6 +583,19 @@ mod tests {
             .flat_map(|&(red, green, blue, alpha)| [red, green, blue, alpha])
             .collect();
         vt::encode(&raw).into_bytes()
+    }
+
+    /// The bytes of an eight-bit PNG in `color`.
+    fn png_bytes(width: u32, height: u32, color: png::ColorType, pixels: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(color);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("png header");
+            writer.write_image_data(pixels).expect("png data");
+        }
+        bytes
     }
 
     /// The APC bodies one frame of the game sends: RGBA, zlib compressed,
@@ -685,6 +771,90 @@ mod tests {
         }
     }
 
+    /// Builds a PNG (`f=100`) frame in tmplay's chunk shape: 4096-byte base64
+    /// chunks, one placement id and `q=2`.
+    fn png_frame(width: usize, height: usize, columns: i32, rows: i32) -> (Vec<Vec<u8>>, Vec<u8>, Control) {
+        let mut state = 0x1234_5678u32;
+        let mut raw = Vec::with_capacity(width * height * 3);
+        for _ in 0..width * height {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            raw.extend_from_slice(&[(state >> 8) as u8, (state >> 16) as u8, (state >> 24) as u8]);
+        }
+        let mut png_bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png_bytes, width as u32, height as u32);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Fastest);
+            let mut writer = encoder.write_header().expect("png header");
+            writer.write_image_data(&raw).expect("png data");
+        }
+        let encoded = vt::encode(&png_bytes);
+
+        let mut apcs = Vec::new();
+        let mut chunks = encoded.as_bytes().chunks(4096).peekable();
+        let mut first = true;
+        while let Some(chunk) = chunks.next() {
+            let more = u8::from(chunks.peek().is_some());
+            let mut apc = if first {
+                first = false;
+                format!("Ga=T,f=100,c={columns},r={rows},i=1,p=1,C=1,N=1,q=2,m={more};").into_bytes()
+            } else {
+                format!("Gm={more},q=2;").into_bytes()
+            };
+            apc.extend_from_slice(chunk);
+            apcs.push(apc);
+        }
+        let control = Control::parse(format!("a=T,f=100,c={columns},r={rows},i=1").as_bytes());
+        (apcs, encoded.into_bytes(), control)
+    }
+
+    /// Decode and place a full-screen PNG frame, and report where the time goes.
+    #[test]
+    #[ignore = "a wall-clock benchmark; run with --ignored --nocapture"]
+    fn place_a_png_frame() {
+        for (width, height, columns, rows) in [(960usize, 540usize, 120i32, 34i32), (1326, 746, 165, 46)] {
+            let (apcs, encoded, control) = png_frame(width, height, columns, rows);
+            let iterations = 20u32;
+            let mut buffer = TextBuffer::with_dimensions(columns, rows, 0);
+            let mut kitty = KittyGraphics::new();
+            for apc in &apcs {
+                kitty.apply(apc, &mut buffer);
+            }
+            kitty.flush(&mut buffer);
+            let image = decode(&control, &encoded).expect("a frame");
+
+            let started = std::time::Instant::now();
+            for _ in 0..iterations {
+                for apc in &apcs {
+                    kitty.apply(apc, &mut buffer);
+                }
+                kitty.flush(&mut buffer);
+            }
+            let full = started.elapsed() / iterations;
+
+            let started = std::time::Instant::now();
+            for _ in 0..iterations {
+                let _ = std::hint::black_box(decode(&control, &encoded));
+            }
+            let decoded = started.elapsed() / iterations;
+
+            let started = std::time::Instant::now();
+            for _ in 0..iterations {
+                kitty.place(&control, &image, (0, 0), &mut buffer);
+            }
+            let placed = started.elapsed() / iterations;
+
+            println!(
+                "png {width}x{height} at {columns}x{rows}: {} bytes encoded, full {} us, decode {} us, place {} us",
+                encoded.len(),
+                full.as_micros(),
+                decoded.as_micros(),
+                placed.as_micros()
+            );
+        }
+    }
+
     #[test]
     fn each_row_of_a_frame_is_its_own_bitmap() {
         // The painters keep one bitmap per revision, so rows that shared one
@@ -767,6 +937,78 @@ mod tests {
 
         let image = decode(&Control::parse(b"s=1,v=1,f=32,o=z"), &payload).expect("an image");
         assert_eq!(image.pixels, vec![0xFF0A_141E]);
+    }
+
+    // `f=100` takes its dimensions from the PNG, so the control data needs no
+    // `s`/`v` (kitty's graphics-protocol specification, "PNG data").
+    #[test]
+    fn a_png_payload_decodes() {
+        let png = png_bytes(
+            2,
+            2,
+            png::ColorType::Rgba,
+            &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 0, 0, 0, 0, 255, 255],
+        );
+        let payload = vt::encode(&png).into_bytes();
+
+        let image = decode(&Control::parse(b"a=T,f=100,i=1"), &payload).expect("an image");
+
+        assert_eq!((image.width, image.height), (2, 2));
+        assert_eq!(image.pixels, vec![0xFFFF_0000, 0xFF00_FF00, 0, 0xFF00_00FF]);
+    }
+
+    #[test]
+    fn an_rgb_png_decodes_as_opaque() {
+        let png = png_bytes(1, 1, png::ColorType::Rgb, &[10, 20, 30]);
+        let payload = vt::encode(&png).into_bytes();
+
+        let image = decode(&Control::parse(b"a=T,f=100,i=1"), &payload).expect("an image");
+        assert_eq!(image.pixels, vec![0xFF0A_141E]);
+    }
+
+    #[test]
+    fn a_grayscale_png_decodes_as_opaque() {
+        let png = png_bytes(1, 1, png::ColorType::Grayscale, &[7]);
+        let payload = vt::encode(&png).into_bytes();
+
+        let image = decode(&Control::parse(b"a=T,f=100,i=1"), &payload).expect("an image");
+        assert_eq!(image.pixels, vec![0xFF07_0707]);
+    }
+
+    #[test]
+    fn a_zlib_png_payload_checks_its_size() {
+        let png = png_bytes(1, 1, png::ColorType::Rgba, &[1, 2, 3, 255]);
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&png, 6);
+        let payload = vt::encode(&compressed).into_bytes();
+
+        let control = Control::parse(format!("a=T,f=100,o=z,S={}", png.len()).as_bytes());
+        let image = decode(&control, &payload).expect("an image");
+        assert_eq!(image.pixels, vec![0xFF01_0203]);
+
+        // `S` is the PNG stream's length; a different one is malformed.
+        let wrong = Control::parse(format!("a=T,f=100,o=z,S={}", png.len() + 1).as_bytes());
+        assert!(decode(&wrong, &payload).is_none());
+    }
+
+    #[test]
+    fn a_truncated_png_is_refused() {
+        let payload = vt::encode(b"\x89PNG\r\n\x1a\n truncated").into_bytes();
+        assert!(decode(&Control::parse(b"a=T,f=100"), &payload).is_none());
+    }
+
+    #[test]
+    fn an_oversized_png_is_refused_before_it_allocates() {
+        // Header only: the pixel data is never written or decoded.
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, 5000, 5000);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let _writer = encoder.write_header().expect("png header");
+        }
+        let payload = vt::encode(&png).into_bytes();
+
+        assert!(decode(&Control::parse(b"a=T,f=100"), &payload).is_none());
     }
 
     #[test]

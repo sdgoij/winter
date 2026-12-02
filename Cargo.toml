@@ -88,6 +88,9 @@ fontdue = "0.9"
 libc = "0.2"
 miniz_oxide = "0.9"
 notify-rust = "4"
+# Kitty `f=100` frames arrive as PNG (docs/kitty-frame-headroom.md).
+# The zlib-rs backend matches `zip`'s and keeps deflate pure Rust.
+png = { version = "0.18", features = ["zlib-rs"] }
 proptest = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -9,6 +9,7 @@ dependencies = [
  "bitflags",
  "buffer",
  "miniz_oxide 0.9.1",
+ "png",
  "proptest",
  "thiserror 2.0.18",
  "types",
@@ -4653,6 +4654,8 @@ version = "0.1.0"
 dependencies = [
  "adapter",
  "buffer",
+ "miniz_oxide 0.9.1",
+ "png",
  "proptest",
  "types",
  "utils",

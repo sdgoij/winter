@@ -1,6 +1,6 @@
 # Kitty frame headroom — scope and plan
 
-Status: M1 landed (2026-12-02); M2 and M3 remain proposed. It follows the two
+Status: M1 and M2 landed (2026-12-02); M3 remains proposed. It follows the two
 frame-throughput commits on `main`: `perf(vt, term, adapter, winter): ingest kitty
 frames at line rate` and `perf(buffer, renderer, winui): cut per-frame image
 repaint cost`.
@@ -25,6 +25,8 @@ level 1 turns into roughly 1.7-2.0 MB and base64 into 2.2-2.7 MB per frame. At
   about 5 ms.
 - The terminal parses at roughly 0.5 ms/MB and now copies an unchanged image
   band only when it changes; painting a 1326x746 frame fits inside a 16 ms tick.
+- Kitty PNG (`f=100`) decoding is in place and covered by tests, but idle until
+  the client sends PNG (M3).
 - The client still spends 15-20 ms encoding per frame and pays the write in the
   same loop. That is the limiter, and `../tmplay` owns it (M3 below).
 
@@ -36,7 +38,7 @@ much smaller payload (M2/M3).
 | # | What | Where | Depends on | State |
 |---|------|-------|------------|-------|
 | M1 | 128 KiB pump reads | `crates/winter/src/session.rs` | — | landed 2026-12-02 |
-| M2 | kitty `f=100` (PNG) decode | `crates/adapter/src/kitty_graphics.rs` | — (dark until M3) | proposed |
+| M2 | kitty `f=100` (PNG) decode | `crates/adapter/src/kitty_graphics.rs` | — (idle until M3) | landed 2026-12-02 |
 | M3 | PNG frame encoder | `../tmplay` | M2 | proposed |
 
 ### M1 — larger pump reads
@@ -67,36 +69,40 @@ workspace tests and `just gate` stay green, and a read still allocates nothing.
 
 ### M2 — decode kitty PNG payloads
 
-The decoder in `kitty_graphics::decode` handles `f=24` (RGB) and `f=32` (RGBA)
-and refuses everything else. kitty's third format is `f=100`, a PNG file:
+Landed 2026-12-02. `kitty_graphics::decode` handled `f=24` (RGB) and `f=32`
+(RGBA) and refused everything else; kitty's third format is `f=100`, a PNG file.
 
-- The base64 payload decodes to the PNG stream; with `o=z` it is zlib-compressed
-  first, and `S` is the PNG stream's length after that inflation. `s` and `v`
-  may be absent for PNG — the dimensions come from the IHDR.
-- Decode to RGBA8, convert to the module's `0xAARRGGBB` (alpha 0 stays
-  transparent), and enforce `MAX_IMAGE_PIXELS` on the header's dimensions before
-  allocating. A truncated or oversized PNG is refused, not panicked on.
-- `png` is already a workspace dev-dependency (winter's `write-icon` example).
-  Promote it to `[workspace.dependencies]` and add it to `adapter`, then let
-  `deny` check the licence. Decoding stays in `flush_graphics` for now.
+- The base64 payload becomes a PNG stream; with `o=z` it is zlib-compressed
+  first, and `S` is the PNG stream's length, which must match or the frame is
+  dropped. `s` and `v` may be absent — the dimensions come from the IHDR.
+- The IHDR dimensions are checked against `MAX_IMAGE_PIXELS` before the pixel
+  buffer is allocated. A truncated, oversized or malformed stream returns
+  `None`, which drops the frame.
+- Eight-bit RGBA, RGB, grayscale-alpha and grayscale decode; palettes and `tRNS`
+  are expanded by the PNG transformations. Alpha 0 is the module's transparent
+  zero.
+- `png` is a workspace dependency (with the `zlib-rs` flate2 backend, matching
+  `zip`), a regular dependency of `adapter`, and a dev-dependency of `term` for
+  the conformance cases. Decoding stays in `flush_graphics`.
 
-Conformance cases in `crates/term/tests/conformance/kitty_graphics.rs`: an
-opaque 2x2 PNG, a transparent pixel, the same payload with `o=z`, a truncated
-stream, an IHDR past the pixel cap, and a placement with no `s`/`v`. An ignored
-wall-clock case in `adapter` measures decode + place for a full-screen PNG.
+Tests: `adapter` unit cases for RGBA, RGB, grayscale, `o=z` with `S`,
+`S` mismatch, a truncated stream, a header-only 5000x5000 PNG, and a placement
+with no `s`/`v`; `term` conformance cases that paint through the parser (PNG,
+compressed PNG, a transparent pixel, malformed, oversized).
 
-Open question: PNG decode is inflate plus unfilter, which may cost more on the
-UI thread than the raw-zlib path even though the wire bytes are far smaller. If
-the benchmark says it does, move `flush_graphics`'s decode to a worker thread as
-part of M3's integration rather than shipping a slower UI tick.
+Ignored benchmark (`place_a_png_frame`; incompressible noise, PNG `Fastest`):
+960x540 encodes to 2.07 MB of base64, full frame 5.7 ms (decode 3.6 ms, place
+1.3 ms); 1326x746 to 3.96 MB, full 10.8 ms (decode 6.4 ms, place 2.2 ms). Noise
+is the worst case for PNG; a real picture and M3's encoder choice decide whether
+it beats RGB24 with zlib.
 
-Acceptance: the pixel-equality cases pass with raw and PNG frames of the same
-picture; the ignored benchmark reports decode + place; a malformed payload
-returns `None` (which drops the frame) rather than growing or panicking.
+Acceptance met: each supported color type has expected-pixel tests, malformed
+payloads drop the frame, and the header check happens before any pixel
+allocation.
 
 ### M3 — PNG frames from tmplay
 
-This one is in `../tmplay`, and M2 is dormant without it. The player currently
+This one is in `../tmplay`, and M2 is idle without it. The player currently
 hands RGB24 to the kitty encoder; add a PNG path (`f=100`, `S`, optionally
 `o=z`) using a fast encoder, and measure encode milliseconds against bytes saved
 at 1326x746. PNG with filters should cut the payload several-fold where zlib on
@@ -117,7 +123,8 @@ drop count both below the RGB24 run, with no audio underrun.
 
 - `cargo test -p adapter -p term` and the conformance corpus.
 - `cargo test -p term --release --test perf -- --ignored --nocapture` for the
-  parser, and the adapter's ignored `place_a_tmplay_frame` case.
+  parser; the adapter's ignored `place_a_tmplay_frame` and `place_a_png_frame`
+  cases for the decoders.
 - `just gate` before each commit; `../tmplay`'s `just gate` for M3.
 - A rebuilt Winter must be relaunched before measuring: the stats from an old
   window describe the old binary. That cost a wrong conclusion once already.
@@ -127,7 +134,7 @@ drop count both below the RGB24 run, with no audio underrun.
 - Does the packed OpenConsole get faster purely because the payload is smaller,
   or is there also a per-APC-string cost? The probe measured per-byte
   throughput with the sequence count held constant, so this is untested.
-- 256 versus 512 KiB reads under a bursty client; the pipe returns partial
-  buffers, so the worst case matters more than the average.
+- Whether a real video PNG decodes faster or slower than the noise benchmark;
+  the unfilter path is data-dependent, and M3 is where the real payloads arrive.
 - Whether raw RGB24 should stay the default and PNG be used only after a
   successful handshake, or PNG becomes the default once both sides support it.

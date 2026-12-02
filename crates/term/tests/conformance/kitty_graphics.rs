@@ -8,6 +8,19 @@ fn transmit(control: &str, payload: &str) -> String {
     format!("\x1b_G{control};{payload}\x1b\\")
 }
 
+/// An eight-bit PNG in `color`.
+fn png(width: u32, height: u32, color: png::ColorType, pixels: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("png header");
+        writer.write_image_data(pixels).expect("png data");
+    }
+    bytes
+}
+
 #[test]
 fn the_support_query_is_answered_with_ok_before_any_other_reply() {
     let mut screen = Screen::new(20, 5);
@@ -81,6 +94,64 @@ fn a_chunked_image_is_assembled_before_it_paints() {
     assert_eq!(screen.image_columns(0), Some((0, 1)));
     assert_eq!(screen.image_pixel(0), Some(0xFFFF_0000));
     assert_eq!(screen.image_pixel(1), Some(0xFF00_00FF));
+}
+
+#[test]
+fn a_png_transmission_paints_the_cursor_cell() {
+    let mut screen = Screen::new(20, 5);
+    let png = png(1, 1, png::ColorType::Rgba, &[255, 0, 0, 255]);
+    // `f=100` carries no `s`/`v`: the dimensions come from the PNG.
+    screen.feed_str(&transmit("a=T,f=100,c=1,r=1,i=12", &vt::encode(&png)));
+
+    assert_eq!(screen.image_pixel(0), Some(0xFFFF_0000));
+    assert_eq!(screen.image_columns(0), Some((0, 1)));
+}
+
+#[test]
+fn a_compressed_png_transmission_paints_the_cursor_cell() {
+    let mut screen = Screen::new(20, 5);
+    let png = png(1, 1, png::ColorType::Rgba, &[0, 0, 255, 255]);
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&png, 6);
+    // With `o=z`, `S` is the PNG stream's length.
+    screen.feed_str(&transmit(
+        &format!("a=T,f=100,o=z,S={},c=1,r=1,i=13", png.len()),
+        &vt::encode(&compressed),
+    ));
+
+    assert_eq!(screen.image_pixel(0), Some(0xFF00_00FF));
+}
+
+#[test]
+fn a_transparent_png_pixel_stays_transparent() {
+    let mut screen = Screen::new(20, 5);
+    let png = png(1, 1, png::ColorType::Rgba, &[0, 0, 0, 0]);
+    screen.feed_str(&transmit("a=T,f=100,c=1,r=1,i=14", &vt::encode(&png)));
+
+    assert_eq!(screen.image_pixel(0), Some(0));
+}
+
+#[test]
+fn a_malformed_png_paints_nothing() {
+    let mut screen = Screen::new(20, 5);
+    screen.feed_str(&transmit("a=T,f=100,c=1,r=1,i=15", &vt::encode(b"not a png")));
+
+    assert_eq!(screen.image_pixel(0), None);
+}
+
+#[test]
+fn an_oversized_png_paints_nothing() {
+    let mut screen = Screen::new(20, 5);
+    // Header only: the dimensions are past the pixel cap, so nothing decodes.
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 5000, 5000);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let _writer = encoder.write_header().expect("png header");
+    }
+    screen.feed_str(&transmit("a=T,f=100,c=1,r=1,i=16", &vt::encode(&bytes)));
+
+    assert_eq!(screen.image_pixel(0), None);
 }
 
 #[test]
