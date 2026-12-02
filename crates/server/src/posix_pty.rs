@@ -22,6 +22,15 @@ use std::sync::Mutex;
 use crate::device_comm::DeviceComm;
 use crate::pty::{PtyCommand, PtySize};
 
+/// The terminal definition the client is told it is running under.
+///
+/// A shell asks terminfo what its terminal can do. With no `TERM` it sees a
+/// dumb terminal, where zsh's line editor erases a character by overwriting it
+/// and cannot move the cursor left, so every Backspace leaves the cursor one
+/// cell further right. The inherited value is no better: it describes whichever
+/// terminal started this process, not this pty.
+const TERM: &str = "xterm-256color";
+
 /// A running client attached to a pty.
 pub struct Pty {
     /// The master side; reads are the client's output, writes its input.
@@ -88,6 +97,9 @@ impl Pty {
 
         let mut child_command = Command::new(command.program());
         child_command.args(command.arguments());
+        // The pty is the terminal the client draws for, so it names itself
+        // rather than passing on whatever started this process.
+        child_command.env("TERM", TERM);
         child_command.stdin(Stdio::from(slave.try_clone()?));
         child_command.stdout(Stdio::from(slave.try_clone()?));
         child_command.stderr(Stdio::from(slave));
@@ -278,6 +290,34 @@ mod tests {
 
         let text = read_to_string(&mut pty);
         assert!(text.contains("24 80"), "output was {text:?}");
+        assert!(pty.wait().expect("wait").success());
+    }
+
+    #[test]
+    fn the_client_sees_the_terminals_own_term() {
+        // The parent's own TERM can already be the right one, which would let
+        // this pass without the pty setting anything. Rerun under a sentinel so
+        // the case can only pass if the pty replaced it.
+        const CHILD: &str = "WINTER_PTY_TERM_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = Command::new(std::env::current_exe().expect("the test binary"));
+            command
+                .arg("the_client_sees_the_terminals_own_term")
+                .arg("--nocapture")
+                .env(CHILD, "1")
+                .env("TERM", "winter-sentinel");
+            let status = command.status().expect("rerun the test with a sentinel TERM");
+            assert!(status.success(), "the sentinel run failed: {status}");
+            return;
+        }
+
+        let mut pty = Pty::spawn(
+            &PtyCommand::new(shell()).args(["-c", "printf %s \"$TERM\""]),
+            PtySize::default(),
+        )
+        .expect("spawn");
+
+        assert_eq!(read_to_string(&mut pty).trim(), "xterm-256color");
         assert!(pty.wait().expect("wait").success());
     }
 

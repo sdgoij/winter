@@ -44,9 +44,11 @@ impl Default for PtySize {
 
 /// The program and arguments to run in the pseudo terminal.
 ///
-/// Environment and working directory are inherited from this process, which is
-/// what a terminal wants when it starts a shell. They become fields here if a
-/// caller needs to change them.
+/// The working directory and the environment are inherited from this process,
+/// which is what a terminal wants when it starts a shell. `TERM` is the
+/// exception: the pty sets it to the terminal the client is drawing for, since
+/// the inherited value (or none at all) describes some other terminal. Env
+/// fields become fields here if a caller needs to change them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PtyCommand {
     program: OsString,
