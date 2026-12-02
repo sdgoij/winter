@@ -8,6 +8,7 @@
 //! cleanup"; everything else falls through to the trait default, which
 //! `AdaptDispatch::unhandled` records.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::dispatch_types::*;
@@ -200,8 +201,15 @@ pub struct AdaptDispatch {
     kitty_stack: Vec<u8>,
     /// A presentation state parsed by DECRSPS, waiting to be applied.
     pending_presentation: Arc<Mutex<Option<PendingPresentation>>>,
+    /// Whether `pending_presentation` holds something.
+    ///
+    /// The parser asks for the pending state after every byte. A lock-free hint
+    /// keeps that hot path off the mutex; the mutex still carries the value.
+    presentation_pending: Arc<AtomicBool>,
     /// A DECRQSS setting query, waiting to be answered.
     pending_setting: Arc<Mutex<Option<(VTID, VTInt)>>>,
+    /// Whether `pending_setting` holds something, for the same reason.
+    setting_pending: Arc<AtomicBool>,
     /// Taskbar progress requested by ConEmu's OSC 9;4.
     pending_taskbar_progress: Option<(TaskbarState, usize)>,
     /// Working directory requested by ConEmu's OSC 9;9.
@@ -427,7 +435,9 @@ impl AdaptDispatch {
             kitty_flags: 0,
             kitty_stack: Vec::new(),
             pending_presentation: Arc::new(Mutex::new(None)),
+            presentation_pending: Arc::new(AtomicBool::new(false)),
             pending_setting: Arc::new(Mutex::new(None)),
+            setting_pending: Arc::new(AtomicBool::new(false)),
             pending_taskbar_progress: None,
             pending_conemu_working_directory: None,
             pending_shell_integration_marks: 0,
@@ -463,6 +473,9 @@ impl AdaptDispatch {
     /// handler records the parsed report and [`Terminal`] calls this after the
     /// sequence ends.
     pub fn apply_pending_presentation_state(&mut self) {
+        if !self.presentation_pending.swap(false, Ordering::Acquire) {
+            return;
+        }
         let pending = self
             .pending_presentation
             .lock()
@@ -550,6 +563,9 @@ impl AdaptDispatch {
 
     /// Answers a DECRQSS setting query parsed by `request_setting`.
     pub fn answer_pending_setting_request(&mut self) {
+        if !self.setting_pending.swap(false, Ordering::Acquire) {
+            return;
+        }
         let pending = self.pending_setting.lock().unwrap_or_else(|e| e.into_inner()).take();
         let Some((id, parameter)) = pending else {
             return;
@@ -3442,6 +3458,7 @@ impl ITermDispatch for AdaptDispatch {
         format: PresentationReportFormat,
     ) -> Option<Box<dyn FnMut(char) -> bool + Send>> {
         let pending = Arc::clone(&self.pending_presentation);
+        let pending_flag = Arc::clone(&self.presentation_pending);
 
         match format {
             PresentationReportFormat::CursorInformationReport => {
@@ -3449,6 +3466,7 @@ impl ITermDispatch for AdaptDispatch {
                 Some(Box::new(move |ch| {
                     if let Some(info) = parser.push(ch as u8) {
                         *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(PendingPresentation::Cursor(info));
+                        pending_flag.store(true, Ordering::Release);
                         return false;
                     }
                     true
@@ -3479,6 +3497,7 @@ impl ITermDispatch for AdaptDispatch {
                             width,
                             columns: std::mem::take(&mut columns),
                         });
+                        pending_flag.store(true, Ordering::Release);
                         false
                     }
                     _ => false,
@@ -3496,6 +3515,7 @@ impl ITermDispatch for AdaptDispatch {
 
     fn request_setting(&mut self) -> Option<Box<dyn FnMut(char) -> bool + Send>> {
         let pending = Arc::clone(&self.pending_setting);
+        let pending_flag = Arc::clone(&self.setting_pending);
         let mut builder = VTID::new();
         let mut parameter: VTInt = 0;
 
@@ -3505,6 +3525,7 @@ impl ITermDispatch for AdaptDispatch {
             if (0x40..=0x7E).contains(&byte) {
                 let id = builder.finalize_with(byte);
                 *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, parameter));
+                pending_flag.store(true, Ordering::Release);
                 return false;
             }
 

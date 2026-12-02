@@ -175,6 +175,24 @@ impl<E: IStateMachineEngine> StateMachine<E> {
         }
     }
 
+    /// Delivers a run of bytes that are plain APC-string payload.
+    ///
+    /// Returns how many bytes were consumed. Zero means the machine is not in
+    /// an APC string, or the next byte ends it: the caller feeds that one byte
+    /// with [`process_char`](Self::process_char). A kitty frame is megabytes
+    /// of payload, so this is what keeps it out of the one-byte dispatch.
+    pub fn process_apc_run(&mut self, bytes: &[u8]) -> usize {
+        if self.state != VtState::ApcString {
+            return 0;
+        }
+
+        let run = apc_payload_len(bytes, self.accept_c1);
+        if run > 0 {
+            self.engine.action_apc_bytes(&bytes[..run]);
+        }
+        run
+    }
+
     /// Resets the machine to the Ground state.
     pub fn reset_state(&mut self) {
         self.enter_ground();
@@ -788,6 +806,21 @@ const fn is_dcs_pass_through_valid(ch: u8) -> bool {
     ch >= 0x20 && ch < ascii::DEL
 }
 
+/// The length of the APC payload at the start of `bytes`.
+///
+/// Every byte that is not a terminator or an interrupt is payload. ESC, BEL,
+/// CAN and SUB always stop the run; a C1 byte does too when the host asked for
+/// C1 controls, because the parser expands it into an ESC sequence.
+fn apc_payload_len(bytes: &[u8], accept_c1: bool) -> usize {
+    bytes
+        .iter()
+        .position(|&ch| {
+            matches!(ch, ascii::ESC | ascii::BEL | ascii::CAN | ascii::SUB)
+                || (accept_c1 && (0x80..=0x9F).contains(&ch))
+        })
+        .unwrap_or(bytes.len())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -1094,6 +1127,47 @@ mod tests {
         assert_eq!(machine.engine().unknown, 0, "an APC is not an unknown string");
         assert!(machine.engine().printed.is_empty());
         assert_eq!(machine.state(), VtState::Ground);
+    }
+
+    // The run the kitty fast path takes: the parser hands a whole payload to
+    // the engine and feeds the byte that stopped it one at a time.
+    #[test]
+    fn an_apc_payload_is_delivered_in_one_run() {
+        let mut machine = machine();
+        machine.process_char(ascii::ESC);
+        machine.process_char(b'_');
+
+        assert_eq!(machine.process_apc_run(b"Ga=T;QUJD\x1b\\"), 9);
+        machine.process_char(ascii::ESC);
+        machine.process_char(b'\\');
+
+        assert_eq!(machine.engine().apc, b"Ga=T;QUJD".to_vec());
+        assert_eq!(machine.state(), VtState::Ground);
+    }
+
+    // A run stops before every byte the one-byte path treats differently, so
+    // nothing is skipped when the payload carries a control byte.
+    #[test]
+    fn an_apc_run_stops_at_a_terminator_or_interrupt() {
+        for stop in [ascii::BEL, ascii::CAN, ascii::SUB] {
+            let mut machine = machine();
+            machine.process_char(ascii::ESC);
+            machine.process_char(b'_');
+
+            assert_eq!(machine.process_apc_run(&[b'a', b'b', stop, b'c']), 2);
+            assert_eq!(machine.engine().apc, b"ab".to_vec());
+        }
+    }
+
+    #[test]
+    fn an_apc_run_stops_at_a_c1_byte_only_when_requested() {
+        let mut machine = machine();
+        machine.process_char(ascii::ESC);
+        machine.process_char(b'_');
+        assert_eq!(machine.process_apc_run(b"a\x9bb"), 3);
+
+        machine.set_parser_mode(ParserMode::AcceptC1, true);
+        assert_eq!(machine.process_apc_run(b"c\x9bd"), 1);
     }
 
     // The parser must consume any byte in any state without panicking.

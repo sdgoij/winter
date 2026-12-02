@@ -152,10 +152,30 @@ impl Terminal {
     /// Processes a chunk of terminal output.
     ///
     /// Bytes are fed one at a time so a DECANM or C1-controls change takes
-    /// effect on the byte after the sequence that requested it.
+    /// effect on the byte after the sequence that requested it. The payload of
+    /// an APC string is the exception: a kitty frame arrives as megabytes of it
+    /// and is handed to the engine in runs.
     pub fn process_bytes(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
+        let mut index = 0;
+        while index < bytes.len() {
+            // A kitty frame is megabytes of APC payload; take a whole run of it
+            // rather than dispatching one byte at a time.
+            let consumed = self.state.process_apc_run(&bytes[index..]);
+            if consumed > 0 {
+                index += consumed;
+                continue;
+            }
+
+            let byte = bytes[index];
+            index += 1;
             self.state.process_char(byte);
+
+            // A handler only produces these while a sequence is being parsed,
+            // and every route back to the ground state passes through here, so
+            // the payload of a long APC string (a kitty frame) skips the checks.
+            if self.state.state() != VtState::Ground {
+                continue;
+            }
 
             if let Some(enabled) = self.dispatch_mut().take_ansi_mode_change() {
                 self.state.set_parser_mode(ParserMode::Ansi, enabled);
@@ -466,6 +486,16 @@ mod tests {
         assert_eq!(buffer.cursor().position(), (3, 5));
         drop(buffer);
         assert!(terminal.page_manager_mut().active_page().attributes().is_intense());
+    }
+
+    #[test]
+    fn a_decrsps_report_applies_before_the_text_that_follows_it() {
+        let mut terminal = Terminal::new();
+        terminal.process_str("\x1bP1$t4;6;1;A;@;@;0;2;@;BBBB\x1b\\X");
+
+        let buffer = terminal.page_manager_mut().active_page().buffer();
+        let buffer = buffer.read().unwrap();
+        assert_eq!(buffer.get_row_at_screen_line(3).unwrap().get_chars_at(5), "X");
     }
 
     #[test]

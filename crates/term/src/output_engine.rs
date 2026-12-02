@@ -113,6 +113,12 @@ impl<D: ITermDispatch> IStateMachineEngine for OutputStateMachineEngine<D> {
         }
     }
 
+    fn action_apc_bytes(&mut self, bytes: &[u8]) {
+        // The cap is the same one `action_apc` applies per byte.
+        let room = MAX_APC_LENGTH.saturating_sub(self.apc.len());
+        self.apc.extend_from_slice(&bytes[..bytes.len().min(room)]);
+    }
+
     fn action_apc_end(&mut self) {
         if self.apc.is_empty() {
             return;

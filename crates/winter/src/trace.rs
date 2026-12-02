@@ -43,12 +43,28 @@ pub fn line(arguments: Arguments<'_>) {
     }
 }
 
-/// Writes `label` and `data` with everything that is not printable escaped.
+/// How large a payload is still escaped into the log.
+///
+/// A kitty frame is megabytes. Escaping it would cost more than the playback
+/// the trace is meant to diagnose, so a larger payload is logged as its length.
+const MAX_ESCAPED_BYTES: usize = 256;
+
+/// Writes `label` and `data`, with small payloads escaped and large ones
+/// summarised by size.
 pub fn bytes(label: &str, data: &[u8]) {
     if file().is_none() {
         return;
     }
-    line(format_args!("{label} {}", escaped(data)));
+    line(format_args!("{}", rendered(label, data)));
+}
+
+/// The line [`bytes`] writes, without needing an open trace file.
+fn rendered(label: &str, data: &[u8]) -> String {
+    if data.len() > MAX_ESCAPED_BYTES {
+        format!("{label} {} bytes", data.len())
+    } else {
+        format!("{label} {}", escaped(data))
+    }
 }
 
 /// Writes `label` and `text` with everything that is not printable escaped.
@@ -88,5 +104,12 @@ mod tests {
         assert_eq!(escaped(b"\x1b[?9001h"), "\\e[?9001h");
         assert_eq!(escaped(&[0x00, 0xff]), "\\x00\\xff");
         assert_eq!(escaped(b"~"), "~");
+    }
+
+    #[test]
+    fn a_large_payload_is_summarised_by_size() {
+        let payload = vec![b'A'; MAX_ESCAPED_BYTES + 1];
+        assert_eq!(rendered("in", &payload), "in 257 bytes");
+        assert_eq!(rendered("in", b"ab"), "in ab");
     }
 }

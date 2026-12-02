@@ -136,6 +136,15 @@ where
     spawn_pump_with(reader, || {})
 }
 
+/// How much one read takes off the pty.
+///
+/// A Windows ConPTY hands over at most one buffer at a time and its throughput
+/// scales with the size: over a kitty frame stream, 8 KiB reads delivered
+/// roughly a fifth of what 64 KiB reads did. The client blocks in `write_all`
+/// until this thread drains what it wrote, so the buffer is the difference
+/// between a smooth frame and a stalled writer.
+const READ_CHUNK: usize = 64 * 1024;
+
 /// Like [`spawn_pump`], but calls `wake` after each chunk and at the end.
 ///
 /// The final call matters as much as the others: it is how the window learns
@@ -145,9 +154,10 @@ where
     R: Read + Send + 'static,
     F: Fn() + Send + 'static,
 {
+    crate::trace::line(format_args!("pump: {READ_CHUNK}-byte reads"));
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let mut buffer = [0u8; 8192];
+        let mut buffer = vec![0u8; READ_CHUNK];
         loop {
             match reader.read(&mut buffer) {
                 Ok(0) => break,

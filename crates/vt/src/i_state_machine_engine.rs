@@ -44,6 +44,17 @@ pub trait IStateMachineEngine {
     /// One byte of an APC string, before its `ST`.
     fn action_apc(&mut self, _ch: u8) {}
 
+    /// A run of bytes of an APC string, before its `ST`.
+    ///
+    /// A kitty frame arrives as megabytes of APC payload, so a parser may hand
+    /// an engine a whole run at once. The default is one call per byte; an
+    /// engine that collects the payload appends the run in one go.
+    fn action_apc_bytes(&mut self, bytes: &[u8]) {
+        for &ch in bytes {
+            self.action_apc(ch);
+        }
+    }
+
     /// Called when the APC string's `ST` arrives.
     fn action_apc_end(&mut self) {}
 
