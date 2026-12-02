@@ -44,6 +44,8 @@ struct Control {
     delete: Option<u8>,
     /// `q`: how much of a reply to suppress (0 normal, 1 no OK, 2 nothing).
     quiet: u8,
+    /// `C`: the cursor movement policy a transmit-and-display query asks about.
+    cursor_move: Option<u32>,
     /// `e`: the action a feature query asks about.
     extension: Option<u8>,
 }
@@ -62,6 +64,7 @@ impl Control {
             id: 0,
             delete: None,
             quiet: 0,
+            cursor_move: None,
             extension: None,
         };
 
@@ -88,6 +91,7 @@ impl Control {
                 b"i" => control.id = number().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
                 b"d" => control.delete = value.first().copied(),
                 b"q" => control.quiet = number().and_then(|n| u8::try_from(n).ok()).unwrap_or(0),
+                b"C" => control.cursor_move = number().and_then(|n| u32::try_from(n).ok()),
                 b"e" => control.extension = value.first().copied(),
                 _ => {}
             }
@@ -407,7 +411,17 @@ fn query_reply(control: &Control) -> Option<String> {
         // the cursor where it was; Unicode placeholders are not implemented.
         Some(b'T') => {
             push_control(&mut reply, "e", "T");
-            push_control(&mut reply, "C", "1");
+            // Report the pixel formats this port decodes. `f=32` is the
+            // protocol default, so only the others are named (the reply omits
+            // default values); a client asks with `f=100` to learn whether
+            // PNG is understood.
+            match control.format {
+                24 | 100 => push_control(&mut reply, "f", &control.format.to_string()),
+                _ => {}
+            }
+            if control.cursor_move == Some(1) {
+                push_control(&mut reply, "C", "1");
+            }
             true
         }
         Some(_) => false,
@@ -1039,6 +1053,30 @@ mod tests {
         // Cursor anchoring is what `C=1` asks for; Unicode placeholders are
         // not implemented, so `U` is absent from the reply.
         assert_eq!(reply.as_deref(), Some("i=32,e=T,C=1;OK"));
+    }
+
+    // PNG (`f=100`) has no dedicated query, so a client asks about it in a
+    // transmit-and-display feature query and looks for `f` in the reply.
+    #[test]
+    fn a_feature_query_reports_png_support() {
+        let mut buffer = TextBuffer::with_dimensions(80, 30, 0);
+        let mut kitty = KittyGraphics::new();
+
+        let reply = kitty.apply(b"Ga=q,i=34,e=T,f=100", &mut buffer);
+
+        assert_eq!(reply.as_deref(), Some("i=34,e=T,f=100;OK"));
+    }
+
+    #[test]
+    fn a_feature_query_does_not_claim_an_unsupported_format() {
+        let mut buffer = TextBuffer::with_dimensions(80, 30, 0);
+        let mut kitty = KittyGraphics::new();
+
+        // Indexed formats are not decoded; the action is supported, the
+        // format is not, so `f` is omitted.
+        let reply = kitty.apply(b"Ga=q,i=35,e=T,f=8", &mut buffer);
+
+        assert_eq!(reply.as_deref(), Some("i=35,e=T;OK"));
     }
 
     #[test]

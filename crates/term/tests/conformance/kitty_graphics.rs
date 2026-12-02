@@ -48,6 +48,16 @@ fn a_feature_query_reports_only_the_keys_this_port_honours() {
 }
 
 #[test]
+fn a_feature_query_reports_png_support() {
+    let mut screen = Screen::new(20, 5);
+    screen.feed_str("\x1b_Ga=q,i=34,e=T,f=100\x1b\\");
+
+    // The reply names the format only when it is understood, which is how a
+    // client negotiates PNG (the protocol has no format query).
+    assert_eq!(screen.responses(), vec!["\x1b_Gi=34,e=T,f=100;OK\x1b\\".to_string()]);
+}
+
+#[test]
 fn an_unimplemented_feature_query_reports_an_error() {
     let mut screen = Screen::new(20, 5);
     screen.feed_str("\x1b_Ga=q,i=33,e=f\x1b\\");

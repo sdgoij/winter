@@ -1,9 +1,9 @@
 # Kitty frame headroom — scope and plan
 
-Status: M1 and M2 landed (2026-12-02); M3 remains proposed. It follows the two
-frame-throughput commits on `main`: `perf(vt, term, adapter, winter): ingest kitty
-frames at line rate` and `perf(buffer, renderer, winui): cut per-frame image
-repaint cost`.
+Status: M1 and M2 landed (2026-12-02); M3 is in progress in `../tmplay`. It
+follows the two frame-throughput commits on `main`:
+`perf(vt, term, adapter, winter): ingest kitty frames at line rate` and
+`perf(buffer, renderer, winui): cut per-frame image repaint cost`.
 Related: ADR 054 (kitty over APC), ADR 055 (the headless OpenConsole host), ADR
 057 (batched images), ADR 095 (query replies), `crates/adapter/src/kitty_graphics.rs`,
 `crates/winter/src/session.rs`, the sibling `../tmplay` checkout.
@@ -39,7 +39,7 @@ much smaller payload (M2/M3).
 |---|------|-------|------------|-------|
 | M1 | 128 KiB pump reads | `crates/winter/src/session.rs` | — | landed 2026-12-02 |
 | M2 | kitty `f=100` (PNG) decode | `crates/adapter/src/kitty_graphics.rs` | — (idle until M3) | landed 2026-12-02 |
-| M3 | PNG frame encoder | `../tmplay` | M2 | proposed |
+| M3 | PNG frame encoder | `../tmplay` | M2 | in progress |
 
 ### M1 — larger pump reads
 
@@ -108,13 +108,13 @@ hands RGB24 to the kitty encoder; add a PNG path (`f=100`, `S`, optionally
 at 1326x746. PNG with filters should cut the payload several-fold where zlib on
 raw RGB barely decorrelates it.
 
-Capability is the trap: kitty's support query cannot ask about formats, and ADR
-095 only answers `a=q` and `e=T`. Negotiate by sending a 1x1 PNG
-transmit-and-display with a normal reply requested and treating `OK` as support,
-falling back to RGB24 otherwise; or make it an explicit flag until both sides
-ship. Accept the change only if `encode + write` at 1326x746 fits the frame
-interval in `--stats`; a smaller payload that costs more encode time is not a
-win.
+Capability: the protocol has no dedicated format query, so a client asks with
+`a=q,e=T,f=100` and looks for `f=100` in the reply. `query_reply` now reports
+the decodable formats (24, 32 and 100) for that action, so a client can
+transmit PNG only when the reply names it and fall back to RGB24 otherwise; or
+make it an explicit flag until both sides ship. Accept the change only if
+`encode + write` at 1326x746 fits the frame interval in `--stats`; a smaller
+payload that costs more encode time is not a win.
 
 Acceptance: a real file's `--stats` at 1326x746 shows the per-frame write and the
 drop count both below the RGB24 run, with no audio underrun.
