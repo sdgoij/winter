@@ -107,6 +107,22 @@ fn a_chunked_image_is_assembled_before_it_paints() {
 }
 
 #[test]
+fn a_cursor_sync_injected_inside_an_apc_does_not_cut_the_image() {
+    let mut screen = Screen::new(20, 5);
+    let payload = vt::encode(&[255, 0, 0]);
+    // The ConPTY host flushes its output engine inside a long string and
+    // inserts a cursor sync; the image must still assemble (ADR 096).
+    let apc = format!(
+        "\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,i=17;{}\x1b[6n\x1b[1;3H{}\x1b\\",
+        &payload[..2],
+        &payload[2..]
+    );
+    screen.feed_str(&apc);
+
+    assert_eq!(screen.image_pixel(0), Some(0xFFFF_0000));
+}
+
+#[test]
 fn a_png_transmission_paints_the_cursor_cell() {
     let mut screen = Screen::new(20, 5);
     let png = png(1, 1, png::ColorType::Rgba, &[255, 0, 0, 255]);

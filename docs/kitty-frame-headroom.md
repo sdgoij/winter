@@ -1,8 +1,8 @@
 # Kitty frame headroom — scope and plan
 
-Status: M1 and M2 landed (2026-12-02); M3 is in progress in `../tmplay`. It
-follows the two frame-throughput commits on `main`:
-`perf(vt, term, adapter, winter): ingest kitty frames at line rate` and
+Status: M1 and M2 landed (2026-12-02); M3 is in progress in `../tmplay`, and
+needed the parser fix in ADR 096. It follows the two frame-throughput commits on
+`main`: `perf(vt, term, adapter, winter): ingest kitty frames at line rate` and
 `perf(buffer, renderer, winui): cut per-frame image repaint cost`.
 Related: ADR 054 (kitty over APC), ADR 055 (the headless OpenConsole host), ADR
 057 (batched images), ADR 095 (query replies), `crates/adapter/src/kitty_graphics.rs`,
@@ -27,6 +27,9 @@ level 1 turns into roughly 1.7-2.0 MB and base64 into 2.2-2.7 MB per frame. At
   band only when it changes; painting a 1326x746 frame fits inside a 16 ms tick.
 - Kitty PNG (`f=100`) decoding is in place and covered by tests, but idle until
   the client sends PNG (M3).
+- ConPTY flushes inside a long APC and inserts a cursor sync; ADR 096 makes the
+  parser dispatch it and return to the string, without which a PNG payload is
+  cut and printed as text.
 - The client still spends 15-20 ms encoding per frame and pays the write in the
   same loop. That is the limiter, and `../tmplay` owns it (M3 below).
 
@@ -118,6 +121,21 @@ payload that costs more encode time is not a win.
 
 Acceptance: a real file's `--stats` at 1326x746 shows the per-frame write and the
 drop count both below the RGB24 run, with no audio underrun.
+
+### M3 integration — a ConPTY flush inside an APC
+
+Sending PNG exposed a console-host behaviour the RGB24 path had not hit: the
+packed `OpenConsole.exe` flushes its output engine inside a long APC and inserts
+`CSI 6 n` plus a cursor move, so the terminal saw the payload split by an ESC.
+The parser ended the string there and printed the rest of the base64 as text.
+ADR 096 records the fix and the evidence: 80 of 13,907 APCs were split in a
+three-second capture, and suppressing the injected `CSI 6 n` instead of
+answering it stalled the host.
+
+With the fix, the real M3 binary under Winter's `Session`, parser and control
+played a 1326x746 file at 24 fps for ten seconds with `frames=233 drops=0`, and
+the total time blocked in `write_all` was 32 ms. The status row named
+`kitty png 1312x738`, and no payload text reached the screen.
 
 ## Verification
 

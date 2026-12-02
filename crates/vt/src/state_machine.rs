@@ -50,6 +50,10 @@ pub struct StateMachine<E: IStateMachineEngine> {
     osc_parameter: i32,
 
     dcs_string_handler: Option<StringHandler>,
+
+    /// A CSI injected inside an APC string is in flight; returning to ground
+    /// means returning to the string instead (ADR 096).
+    apc_csi_return: bool,
 }
 
 impl<E: IStateMachineEngine> StateMachine<E> {
@@ -72,6 +76,7 @@ impl<E: IStateMachineEngine> StateMachine<E> {
             osc_string: Vec::new(),
             osc_parameter: 0,
             dcs_string_handler: None,
+            apc_csi_return: false,
         }
     }
 
@@ -195,6 +200,7 @@ impl<E: IStateMachineEngine> StateMachine<E> {
 
     /// Resets the machine to the Ground state.
     pub fn reset_state(&mut self) {
+        self.apc_csi_return = false;
         self.enter_ground();
     }
 
@@ -341,7 +347,13 @@ impl<E: IStateMachineEngine> StateMachine<E> {
     // ── State entries ───────────────────────────────────────────────
 
     fn enter_ground(&mut self) {
-        self.state = VtState::Ground;
+        if self.apc_csi_return {
+            // An injected CSI ended; the APC string it interrupted continues.
+            self.apc_csi_return = false;
+            self.state = VtState::ApcString;
+        } else {
+            self.state = VtState::Ground;
+        }
     }
 
     fn enter_escape(&mut self) {
@@ -426,6 +438,7 @@ impl<E: IStateMachineEngine> StateMachine<E> {
     }
 
     fn enter_apc_string(&mut self) {
+        self.apc_csi_return = false;
         self.state = VtState::ApcString;
         self.engine.action_apc_start();
     }
@@ -645,6 +658,14 @@ impl<E: IStateMachineEngine> StateMachine<E> {
         if ch == b'\\' {
             self.engine.action_apc_end();
             self.enter_ground();
+        } else if ch == b'[' {
+            // The ConPTY host flushes its output engine inside a long APC and
+            // inserts a cursor sync (`CSI 6 n`, then a `CSI row;col H`) so its
+            // own cursor state survives the split. Parse and dispatch it as a
+            // normal CSI -- the host waits for the cursor report -- but return
+            // to the string afterwards instead of ending it (ADR 096).
+            self.apc_csi_return = true;
+            self.enter_csi_entry();
         } else {
             // The string was abandoned; the ESC starts a fresh sequence.
             self.engine.action_apc_end();
@@ -1157,6 +1178,35 @@ mod tests {
             assert_eq!(machine.process_apc_run(&[b'a', b'b', stop, b'c']), 2);
             assert_eq!(machine.engine().apc, b"ab".to_vec());
         }
+    }
+
+    // The ConPTY host inserts a cursor sync inside a long APC (ADR 096); the
+    // injected sequences are dispatched as normal CSIs and the payload
+    // continues.
+    #[test]
+    fn an_injected_csi_inside_an_apc_keeps_the_string_open() {
+        let mut machine = machine();
+        machine.process_string(b"\x1b_Ga=T;QU\x1b[6n\x1b[1;3HJD\x1b\\");
+
+        assert_eq!(machine.engine().apc, b"Ga=T;QUJD".to_vec());
+        let ids: Vec<Vec<u8>> = machine
+            .engine()
+            .csi
+            .iter()
+            .map(|(id, _)| id.as_bytes().to_vec())
+            .collect();
+        assert_eq!(ids, vec![b"n".to_vec(), b"H".to_vec()]);
+        assert_eq!(machine.state(), VtState::Ground);
+    }
+
+    #[test]
+    fn an_apc_still_abandons_on_a_non_csi_escape() {
+        let mut machine = machine();
+        machine.process_string(b"\x1b_Gabc\x1bZd");
+
+        assert_eq!(machine.engine().apc, b"Gabc".to_vec(), "the partial string was ended");
+        assert_eq!(machine.engine().esc.len(), 1, "the ESC started a fresh sequence");
+        assert_eq!(machine.engine().printed, b"d".to_vec());
     }
 
     #[test]
