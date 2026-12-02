@@ -13,6 +13,7 @@ directory keeps the record — the *why* and the *when*.
 | [macos-shell-scope.md](macos-shell-scope.md) | The macOS shell's scope, its module map, the AppKit traps that cost time, and the named follow-ups (ADR 072). |
 | [extensions-scope.md](extensions-scope.md) | The extension surface: what exists, how a script and a compiled module reach the shell, and what is still open (ADR 086). |
 | [tab-sharing-scope.md](tab-sharing-scope.md) | A proposal to share a tab with other users: the byte-stream replication decision, the keyframe for a late joiner, roles, tickets, and what it borrows from the `goats` multiplayer milestone. |
+| [kitty-frame-headroom.md](kitty-frame-headroom.md) | A plan for more kitty frame headroom: larger pty reads, PNG (`f=100`) decoding in the terminal, and a PNG encoder in `tmplay`. |
 | [slag-static-import-resolution.md](slag-static-import-resolution.md) | A proposal to the engine: a host resolver for static import specifiers, so an extension's imports can be relative to the importing file. |
 | [copy-line-padding.md](copy-line-padding.md) | The investigation of a copied line selection keeping its row padding: the hand-built copy request that skipped trimming, and the test that had blessed it. |
 | [../.agents/skills/](../.agents/skills/) | Not part of this record: procedures that have been walked — porting a module, testing, the WinUI, macOS and Linux shells, commit messages. |
