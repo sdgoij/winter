@@ -139,11 +139,12 @@ where
 /// How much one read takes off the pty.
 ///
 /// A Windows ConPTY hands over at most one buffer at a time and its throughput
-/// scales with the size: over a kitty frame stream, 8 KiB reads delivered
-/// roughly a fifth of what 64 KiB reads did. The client blocks in `write_all`
-/// until this thread drains what it wrote, so the buffer is the difference
-/// between a smooth frame and a stalled writer.
-const READ_CHUNK: usize = 64 * 1024;
+/// scales with the size: over a paced kitty frame stream, 8 KiB reads delivered
+/// roughly half of what 64 KiB reads did, and 64 KiB sat a few percent below
+/// the 128–512 KiB plateau. The client blocks in `write_all` until this thread
+/// drains what it wrote, so the buffer is the difference between a smooth frame
+/// and a stalled writer.
+const READ_CHUNK: usize = 128 * 1024;
 
 /// Like [`spawn_pump`], but calls `wake` after each chunk and at the end.
 ///

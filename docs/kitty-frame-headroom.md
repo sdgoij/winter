@@ -1,6 +1,6 @@
 # Kitty frame headroom — scope and plan
 
-Status: proposed (2026-12-02). Nothing here is built yet. It follows the two
+Status: M1 landed (2026-12-02); M2 and M3 remain proposed. It follows the two
 frame-throughput commits on `main`: `perf(vt, term, adapter, winter): ingest kitty
 frames at line rate` and `perf(buffer, renderer, winui): cut per-frame image
 repaint cost`.
@@ -20,37 +20,50 @@ many bytes the client has to send. This plan covers both.
 level 1 turns into roughly 1.7-2.0 MB and base64 into 2.2-2.7 MB per frame. At
 24 fps that is 50-65 MB/s.
 
-- Winter's pump sustains about 80 MB/s with 64 KiB reads (`session.rs`,
-  `READ_CHUNK`), so the pty has headroom.
+- Winter's pump takes 128 KiB per read (`session.rs`, `READ_CHUNK`); in the paced
+  probe a 2.9 MB frame leaves the client blocked about 17 ms, and a 1 MB frame
+  about 5 ms.
 - The terminal parses at roughly 0.5 ms/MB and now copies an unchanged image
   band only when it changes; painting a 1326x746 frame fits inside a 16 ms tick.
-- The client still spends 15-20 ms encoding and 25-30 ms writing on one thread.
-  That is the limiter, and `../tmplay` owns it (M3 below).
+- The client still spends 15-20 ms encoding per frame and pays the write in the
+  same loop. That is the limiter, and `../tmplay` owns it (M3 below).
 
 So the terminal half is about margin: more drain rate (M1) and, with tmplay, a
 much smaller payload (M2/M3).
 
 ## Milestones
 
-| # | What | Where | Depends on |
-|---|------|-------|------------|
-| M1 | 256 KiB pump reads | `crates/winter/src/session.rs` | — |
-| M2 | kitty `f=100` (PNG) decode | `crates/adapter/src/kitty_graphics.rs` | — (dark until M3) |
-| M3 | PNG frame encoder | `../tmplay` | M2 |
+| # | What | Where | Depends on | State |
+|---|------|-------|------------|-------|
+| M1 | 128 KiB pump reads | `crates/winter/src/session.rs` | — | landed 2026-12-02 |
+| M2 | kitty `f=100` (PNG) decode | `crates/adapter/src/kitty_graphics.rs` | — (dark until M3) | proposed |
+| M3 | PNG frame encoder | `../tmplay` | M2 | proposed |
 
 ### M1 — larger pump reads
 
-`READ_CHUNK` is 64 KiB. The raw probe reached about 132 MB/s of client writes at
-64 KiB and 147 MB/s at 256 KiB; the paced probe saw no regression either way.
-Raise the constant to 256 KiB, then measure 128, 256 and 512 KiB on the paced
-probe (one ~1 MB frame every 40 ms, then the same with ~2.9 MB frames) and keep
-the smallest size that gives the best worst-case client-blocked time. One heap
-buffer per session thread, so the cost is 256 KiB per pane. Record the numbers
-here when it lands.
+`READ_CHUNK` was 64 KiB. A paced probe wrote one ~1 MB or ~2.9 MB APC frame
+every 40 ms for 60 frames and recorded how long the client's `write` blocked,
+at five read sizes; each configuration ran twice.
 
-Acceptance: the client's blocked time is no worse than 64 KiB at either frame
-size; `cargo test --workspace` and `just gate` stay green; no new allocation per
-read.
+| read | 1 MB sum run 1 / run 2 | 2.9 MB sum run 1 / run 2 | 2.9 MB max run 1 / run 2 |
+|---|---|---|---|
+| 8 KiB | 474 / 474 ms | 2215 / 2220 ms | 55 / 56 ms |
+| 64 KiB | 355 / 359 ms | 1061 / 1067 ms | 23 / 23 ms |
+| 128 KiB | 335 / 339 ms | 931 / 962 ms | 20 / 22 ms |
+| 256 KiB | 334 / 322 ms | 1044 / 954 ms | 23 / 21 ms |
+| 512 KiB | 345 / 350 ms | 1063 / 902 ms | 23 / 20 ms |
+
+`READ_CHUNK` is now 128 KiB: it is the smallest size inside the plateau, and
+256/512 KiB were not consistently better across the two runs. One heap buffer
+per session thread.
+
+End to end through `Session` and `term::Terminal` at 128 KiB, one frame every
+40 ms, 60 frames: 1 MB frames blocked the client 309 ms total (max 10 ms) and
+cost 46 ms of pump and parse; 2.9 MB frames blocked 1043 ms (max 24 ms) and cost
+130 ms of pump and parse (about 2.2 ms per frame).
+
+Acceptance: met for M1 — no read size regressed the client against 64 KiB, the
+workspace tests and `just gate` stay green, and a read still allocates nothing.
 
 ### M2 — decode kitty PNG payloads
 
