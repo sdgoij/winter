@@ -31,6 +31,12 @@ use crate::pty::{PtyCommand, PtySize};
 /// terminal started this process, not this pty.
 const TERM: &str = "xterm-256color";
 
+/// The value `COLORTERM` takes to advertise 24-bit colour.
+///
+/// The 256-colour `TERM` only promises the palette; programs ask this variable
+/// whether they may send direct `38;2;r;g;b` colours, which the renderer draws.
+const TRUE_COLOR: &str = "truecolor";
+
 /// A running client attached to a pty.
 pub struct Pty {
     /// The master side; reads are the client's output, writes its input.
@@ -100,6 +106,7 @@ impl Pty {
         // The pty is the terminal the client draws for, so it names itself
         // rather than passing on whatever started this process.
         child_command.env("TERM", TERM);
+        child_command.env("COLORTERM", TRUE_COLOR);
         child_command.stdin(Stdio::from(slave.try_clone()?));
         child_command.stdout(Stdio::from(slave.try_clone()?));
         child_command.stderr(Stdio::from(slave));
@@ -294,30 +301,31 @@ mod tests {
     }
 
     #[test]
-    fn the_client_sees_the_terminals_own_term() {
-        // The parent's own TERM can already be the right one, which would let
-        // this pass without the pty setting anything. Rerun under a sentinel so
-        // the case can only pass if the pty replaced it.
+    fn the_client_sees_the_terminals_own_environment() {
+        // The parent's own environment can already be the right one, which
+        // would let this pass without the pty setting anything. Rerun under
+        // sentinels so the case can only pass if the pty replaced them.
         const CHILD: &str = "WINTER_PTY_TERM_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let mut command = Command::new(std::env::current_exe().expect("the test binary"));
             command
-                .arg("the_client_sees_the_terminals_own_term")
+                .arg("the_client_sees_the_terminals_own_environment")
                 .arg("--nocapture")
                 .env(CHILD, "1")
-                .env("TERM", "winter-sentinel");
-            let status = command.status().expect("rerun the test with a sentinel TERM");
+                .env("TERM", "winter-sentinel")
+                .env("COLORTERM", "winter-sentinel");
+            let status = command.status().expect("rerun the test with a sentinel environment");
             assert!(status.success(), "the sentinel run failed: {status}");
             return;
         }
 
         let mut pty = Pty::spawn(
-            &PtyCommand::new(shell()).args(["-c", "printf %s \"$TERM\""]),
+            &PtyCommand::new(shell()).args(["-c", "printf '%s %s' \"$TERM\" \"$COLORTERM\""]),
             PtySize::default(),
         )
         .expect("spawn");
 
-        assert_eq!(read_to_string(&mut pty).trim(), "xterm-256color");
+        assert_eq!(read_to_string(&mut pty).trim(), "xterm-256color truecolor");
         assert!(pty.wait().expect("wait").success());
     }
 
