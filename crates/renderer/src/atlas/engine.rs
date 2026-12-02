@@ -338,15 +338,28 @@ impl RenderEngine for AtlasEngine {
         } else {
             0
         };
+        let target_offset = image.column_begin() - viewport_left;
+        let target_width = image.column_end() - image.column_begin();
         // Reuse the row's bitmap buffer. A live picture rewrites this every
         // frame, and `to_vec` allocated a fresh image-sized buffer each time.
         let bitmap = &mut self.payload.rows[row].bitmap;
+        if bitmap.revision == image.revision()
+            && bitmap.source_size == (width, height)
+            && bitmap.target_offset == target_offset
+            && bitmap.target_width == target_width
+        {
+            // The band did not change since the last frame; the buffer already
+            // holds these pixels. A paused picture would otherwise copy the
+            // whole image on every tick.
+            bitmap.active = true;
+            return Ok(());
+        }
         bitmap.revision = image.revision();
         bitmap.source.clear();
         bitmap.source.extend_from_slice(image.pixels());
         bitmap.source_size = (width, height);
-        bitmap.target_offset = image.column_begin() - viewport_left;
-        bitmap.target_width = image.column_end() - image.column_begin();
+        bitmap.target_offset = target_offset;
+        bitmap.target_width = target_width;
         bitmap.active = true;
         Ok(())
     }
@@ -735,5 +748,26 @@ mod tests {
         let depth = engine.payload().color_bitmap_depth_stride;
         assert_eq!(engine.payload().color_bitmap[0], 0xFF10_2030);
         assert_eq!(engine.payload().color_bitmap[depth], 0xFF00_0000);
+    }
+
+    #[test]
+    fn repainting_an_unchanged_image_keeps_its_bitmap_buffer() {
+        let (mut engine, _log) = engine();
+        let mut image = ImageSlice::new((1, 1));
+        image.mutable_pixels(0, 2).copy_from_slice(&[1, 2]);
+
+        engine.paint_image_slice(&image, 0, 0).expect("image");
+        let allocation = engine.payload().rows[0].bitmap.source.as_ptr();
+        let revision = image.revision();
+
+        // The shell repaints every frame; the pixels did not change.
+        engine.paint_image_slice(&image, 0, 0).expect("image");
+        assert_eq!(engine.payload().rows[0].bitmap.source.as_ptr(), allocation);
+        assert_eq!(engine.payload().rows[0].bitmap.revision, revision);
+
+        // A write bumps the revision, so the new pixels are copied.
+        image.mutable_pixels(0, 2)[0] = 9;
+        engine.paint_image_slice(&image, 0, 0).expect("image");
+        assert_eq!(engine.payload().rows[0].bitmap.source[0], 9);
     }
 }

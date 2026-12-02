@@ -85,6 +85,20 @@ impl ImageSlice {
         self.column_begin >= self.column_end
     }
 
+    /// Replaces this band with `source`, reusing the pixel buffer's allocation.
+    ///
+    /// [`Clone`] allocates a fresh buffer; the shell copies every visible band
+    /// on every frame, so the reuse is what keeps a full-screen picture from
+    /// churning megabytes per frame.
+    pub fn copy_from(&mut self, source: &Self) {
+        self.revision = source.revision;
+        self.cell_size = source.cell_size;
+        self.pixel_width = source.pixel_width;
+        self.column_begin = source.column_begin;
+        self.column_end = source.column_end;
+        self.pixel_buffer.clone_from(&source.pixel_buffer);
+    }
+
     /// Returns the pixels for `column_begin..column_end`, growing the band to
     /// cover them if needed.
     ///
@@ -332,5 +346,24 @@ mod tests {
 
         assert_ne!(first.revision(), 0);
         assert_ne!(first.revision(), second.revision());
+    }
+
+    #[test]
+    fn copying_a_band_reuses_its_pixel_allocation() {
+        let mut source = band((2, 1), 0, 3);
+        source.pixel_buffer.copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+
+        // The destination already owns a buffer of the same size, as the
+        // shell's frame copy does after the first frame.
+        let mut destination = band((2, 1), 0, 3);
+        let allocation = destination.pixels().as_ptr();
+
+        destination.copy_from(&source);
+
+        assert_eq!(destination.pixels(), source.pixels());
+        assert_eq!(destination.revision(), source.revision());
+        assert_eq!(destination.column_begin(), 0);
+        assert_eq!(destination.column_end(), 3);
+        assert_eq!(destination.pixels().as_ptr(), allocation, "the buffer is reused");
     }
 }

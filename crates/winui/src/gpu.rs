@@ -30,8 +30,6 @@ use super::surface::Surface;
 /// Cell metrics used when the payload carries none.
 const DEFAULT_CELL_WIDTH: u32 = 8;
 const DEFAULT_CELL_HEIGHT: u32 = 16;
-/// How many image bitmaps to keep between frames.
-const IMAGE_CACHE_LIMIT: usize = 32;
 
 /// The GPU backend: the pane's D3D device, one brush and one font face.
 pub struct GpuBackend {
@@ -75,16 +73,29 @@ impl GpuBackend {
             return;
         };
 
-        // 1. Backgrounds, one fill per cell.
+        // 1. Backgrounds, one fill per run of cells that share a colour. A
+        //    full-screen picture leaves every cell at the default colour, so
+        //    this is one fill per row instead of one per cell.
+        let mut brush_color = None;
         for row in 0..rows {
-            for column in 0..columns {
+            let mut column = 0;
+            while column < columns {
                 let (background, _) = cell_colors(payload, column, row);
-                let (left, top, right, bottom) = cell_rect(column, row, cell_width, cell_height);
-                surface.set_brush_color(&brush, color_from_argb(background));
+                let mut end = column + 1;
+                while end < columns && cell_colors(payload, end, row).0 == background {
+                    end += 1;
+                }
+                if brush_color != Some(background) {
+                    surface.set_brush_color(&brush, color_from_argb(background));
+                    brush_color = Some(background);
+                }
+                let (left, top, _, bottom) = cell_rect(column, row, cell_width, cell_height);
+                let (_, _, right, _) = cell_rect(end - 1, row, cell_width, cell_height);
                 surface.fill_rect(
                     &brush,
                     rect_f(left + offset_x, top + offset_y, right + offset_x, bottom + offset_y),
                 );
+                column = end;
             }
         }
 
@@ -307,12 +318,8 @@ fn draw_images(
         let _ = surface.draw_bitmap(created, rect_f(left, top, right, bottom));
     }
 
-    // An image that left the viewport gives its bitmap back.
+    // An image that left the viewport gives its bitmap back. What remains was
+    // drawn this frame, so the map is already bounded by the viewport's rows;
+    // trimming it further would recreate the same bitmaps next frame.
     images.retain(|revision, _| used.contains(revision));
-    while images.len() > IMAGE_CACHE_LIMIT {
-        let Some(&revision) = images.keys().next() else {
-            break;
-        };
-        images.remove(&revision);
-    }
 }

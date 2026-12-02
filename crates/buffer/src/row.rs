@@ -116,7 +116,10 @@ impl Row {
 
     /// Copies the whole band from `source`, as `ImageSlice::CopyRow` does.
     pub fn copy_image_from(&mut self, source: &Row) {
-        self.image = source.image.clone();
+        match (&mut self.image, &source.image) {
+            (Some(destination), Some(source)) => destination.copy_from(source),
+            (destination, source) => *destination = source.clone(),
+        }
     }
 
     /// Erases the pixels under `column_begin..column_end` and drops the band
