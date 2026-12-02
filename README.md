@@ -177,6 +177,21 @@ not parse leaves the running session alone and is reported in the window
 (ADRs 025, 028, 030–032). On Windows the same editor opens as a modal dialog
 from Ctrl+, (ADR 049).
 
+## Troubleshooting
+
+### NVIDIA App shows its overlay when Winter starts
+
+NVIDIA App can classify `winter.exe` as a game and show its in-game overlay,
+which may take focus from the terminal. Winter does not raise that window and
+cannot decline it; Windows Terminal is exempt only because NVIDIA ships a driver
+profile for it. Turn the overlay off in NVIDIA App under Settings → Features →
+Overlay → In-Game Overlay, or stop the automatic scan: close NVIDIA App, set
+`EnableAutomaticApplicationScan` to `0` in
+`%LOCALAPPDATA%\NVIDIA Corporation\NVIDIA App\NvBackend\config.xml`, and start
+it again. The scan switch also stops automatic discovery for real games. The
+evidence and a ready-to-send NVIDIA report are in
+[`docs/nvidia-overlay.md`](docs/nvidia-overlay.md).
+
 ## Building and testing
 
 The toolchain is pinned in `rust-toolchain.toml` (Rust 1.98.0 and edition 2024).
