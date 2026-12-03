@@ -1183,8 +1183,12 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `ApiRoutines` boundary until the dispatchers land
 - [x] `crates/server/src/condrv_device_comm.rs` — `ConDrvDeviceComm`, the driver
   endpoint over `DeviceIoControl`, behind the `conhost` feature
-- [ ] `Entrypoints` and `WinNTControl`, the API/Io dispatchers, the wait
-  queue/block and the handle tables — the rest of the `cfg(windows)` backend
+- [x] `crates/server/src/win_nt_control.rs` — `WinNTControl`, the `ntdll`
+  `NtOpenFile` lookup, with `UnicodeString` and `ObjectAttributes`
+- [x] `crates/server/src/device_handle.rs` — `DeviceHandle`, the server and
+  client handles opened on the driver
+- [ ] `Entrypoints`, the API/Io dispatchers, the wait queue/block and the
+  handle tables — the rest of the `cfg(windows)` backend
 
 ### Cross-Platform PTY Abstraction
 

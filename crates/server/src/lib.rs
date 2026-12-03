@@ -27,8 +27,8 @@
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client, and
 //!   `IDeviceComm`, the console driver endpoint
 //!
-//! With the `conhost` feature, a Windows build adds `ConDrvDeviceComm`, the
-//! driver endpoint `ApiMessage` serves through (ADR 097).
+//! With the `conhost` feature, a Windows build adds the driver seam:
+//! `ConDrvDeviceComm`, `WinNTControl` and `DeviceHandle` (ADR 097).
 //!
 //! The two pty backends are the only modules allowed to use `unsafe` today
 //! (ADR 016). ADR 097 brings the console host's own modules in behind a
@@ -40,9 +40,15 @@ pub mod condrv_device_comm;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod conpty;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod device_handle;
 #[cfg(unix)]
 #[allow(unsafe_code)]
 mod posix_pty;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod win_nt_control;
 
 #[allow(unsafe_code)]
 pub mod api_message;
