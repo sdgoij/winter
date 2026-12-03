@@ -178,6 +178,9 @@ const MAX_CELLS: i32 = 1024;
 
 /// Runs the WinUI 3 shell until its window closes.
 pub fn run() -> core100::Result<()> {
+    // The dispatcher timer's floor is the system timer period; output wants
+    // millisecond service, not a 15.6 ms frame.
+    let _resolution = crate::timing::TimerResolution::new(1);
     App::run_component::<Shell>(())
 }
 
@@ -504,6 +507,9 @@ pub(super) struct Shell {
     hovered_close: Option<u64>,
     /// The active terminal's background, so the selected tab matches it.
     active_background: Color,
+    /// When the panes were last painted, so a fast drain does not repaint the
+    /// screen faster than it can be shown.
+    last_paint: Instant,
     /// Whether the pressed pointer is on the scrollbar rather than the grid.
     scrollbar_press: bool,
     /// The cell a forwarded move last reported, so a still pointer is silent.
@@ -832,6 +838,7 @@ impl Component for Shell {
             hovered_tab: None,
             hovered_close: None,
             active_background: Color::rgb(12, 12, 12),
+            last_paint: Instant::now(),
             scrollbar_press: false,
             blink_on: true,
             blink_at: Instant::now(),
@@ -1749,12 +1756,16 @@ impl Shell {
         // What the extensions observe: the pty events this tick saw, in order.
         let mut observed = Vec::new();
         let mut settings_reloaded = false;
+        // Whether any pty delivered bytes. A busy stream should not wait a full
+        // frame for the next drain, or the shell idles between bursts; an idle
+        // screen should not burn a 1 ms timer.
+        let mut pumped = false;
         for index in 0..self.tabs.len() {
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
             for pane in &mut tab.panes {
-                pane.control.pump();
+                pumped |= pane.control.pump();
 
                 let mut done = false;
                 for event in pane.control.take_events(now) {
@@ -1879,12 +1890,22 @@ impl Shell {
             settings_reloaded,
         );
 
-        let (painted, background) = self.paint_panes();
-
-        // The selected tab is painted in the pane's own colour, so the strip has
-        // to learn it from the palette the frame was painted with -- a scheme
-        // change or an OSC 11 reply moves both together.
-        self.active_background = color_of(background);
+        // Painting a full frame costs about a millisecond. A fast drain comes
+        // back several times inside one display refresh, so only paint when the
+        // last frame is a refresh old; an idle tick always paints, so the final
+        // state and the blinking cursor still land.
+        let paint_due = !pumped || now.duration_since(self.last_paint) >= Duration::from_millis(16);
+        let painted = if paint_due {
+            self.last_paint = now;
+            let (painted, background) = self.paint_panes();
+            // The selected tab is painted in the pane's own colour, so the strip
+            // learns it from the palette the frame was painted with -- a scheme
+            // change or an OSC 11 reply moves both together.
+            self.active_background = color_of(background);
+            painted
+        } else {
+            true
+        };
 
         // A heartbeat, so a log that stops says the timer did too.
         if now.duration_since(self.trace_at) >= Duration::from_secs(1) {
@@ -1895,7 +1916,16 @@ impl Shell {
             ));
         }
 
-        self.timer = Some(context.set_timeout(Duration::from_millis(16), Message::Tick));
+        // A tick that parsed output comes back almost at once, so the next
+        // burst is drained at parse speed rather than at the frame rate. The
+        // 16 ms frame is the idle poll; a 1 ms poll while bytes are flowing is
+        // what closes the gap to the engine's parse rate.
+        let delay = if pumped {
+            Duration::from_millis(1)
+        } else {
+            Duration::from_millis(16)
+        };
+        self.timer = Some(context.set_timeout(delay, Message::Tick));
     }
 
     /// Refreshes every pane and presents the active tab as one frame.

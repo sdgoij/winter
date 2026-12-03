@@ -111,6 +111,10 @@ Windows Terminal or closes a window it did not open.
   Winter and Windows Terminal land within 1.1x on `unicode` while differing
   1.6x on `ascii`. `cargo run --release -p harness --example parse-throughput`
   measures the engine without the pty, which is the other half of the number.
+- On Windows the console host is the ingest ceiling for every workload: under a
+  4 MiB burst the app's reader thread is blocked in `read` roughly 99% of the
+  time. Once the host is saturated, parser and paint changes stop moving the
+  number; `alt` is host-bound while `ascii` reaches the engine's parse rate.
 - Progress is printed after every measured run, so the slow workloads are not
   silent.
 

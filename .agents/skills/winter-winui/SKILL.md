@@ -72,6 +72,25 @@ background instead of tinting a coverage mask, so emoji keep their palette on
 the CPU path. A monochrome glyph has no colour layers and stays on the coverage
 path.
 
+## The ingest loop
+
+A pane reads through `winter::session`: one thread blocks in `read` and forwards
+128 KiB chunks into a channel; the UI thread drains the channel in `tick`.
+
+- The tick interval adapts: 1 ms after a tick that parsed bytes, 16 ms when the
+  pty was quiet. The fast poll lets the drain keep up with the parse rate instead
+  of idling a frame between bursts.
+- `timing::TimerResolution` in `run` calls `timeBeginPeriod(1)`. The reactor's
+  `DispatcherQueueTimer` otherwise floors at 15.6 ms, which turns the 1 ms poll
+  back into a 15.6 ms one; the period is lowered on drop.
+- A busy tick paints at most once per 16 ms (`last_paint`), so a fast drain does
+  not repaint the screen several times inside one display refresh. An idle tick
+  always paints, so the final frame and the blinking cursor land.
+- The console host is the throughput ceiling. Under a 4 MiB burst the reader
+  thread is blocked in `read` ~99% of the time, so once the host is saturated no
+  parse or paint change moves the number; the benchmark's `ascii` reaches the
+  engine's rate, `alt` is limited by the host redrawing the alt screen.
+
 ## Before a build or a live check
 
 - Kill a running session first. `cargo build -p winter` fails with
