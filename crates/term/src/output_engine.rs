@@ -36,6 +36,9 @@ pub struct OutputStateMachineEngine<D: ITermDispatch> {
     decoder: Utf8Decoder,
     /// The APC string being collected, if one is in flight.
     apc: Vec<u8>,
+    /// Decoded characters for the current print call, reused so a single
+    /// printed byte does not allocate.
+    scratch: Vec<char>,
 }
 
 impl<D: ITermDispatch> OutputStateMachineEngine<D> {
@@ -46,6 +49,7 @@ impl<D: ITermDispatch> OutputStateMachineEngine<D> {
             last_printed_char: '\0',
             decoder: Utf8Decoder::new(),
             apc: Vec::new(),
+            scratch: Vec::new(),
         }
     }
 
@@ -72,13 +76,20 @@ impl<D: ITermDispatch> OutputStateMachineEngine<D> {
     }
 
     fn emit_bytes(&mut self, bytes: &[u8]) {
-        let mut chars = Vec::new();
-        self.decoder.emit(bytes, |ch| chars.push(ch));
-        for ch in chars {
+        let Self {
+            dispatch,
+            last_printed_char,
+            decoder,
+            scratch,
+            ..
+        } = self;
+        scratch.clear();
+        decoder.emit(bytes, |ch| scratch.push(ch));
+        for &ch in scratch.iter() {
             if ch >= ' ' {
-                self.last_printed_char = ch;
+                *last_printed_char = ch;
             }
-            self.dispatch.print(ch);
+            dispatch.print(ch);
         }
     }
 
@@ -158,6 +169,20 @@ impl<D: ITermDispatch> IStateMachineEngine for OutputStateMachineEngine<D> {
     }
 
     fn action_print_string(&mut self, string: &[u8]) -> bool {
+        // A whole printable run can go to the adapter in one call. That is
+        // where the page lock, the margins and the translation check live; the
+        // per-character path would take them once per character. A partial
+        // UTF-8 sequence from an earlier byte has to be flushed first, so that
+        // case stays on `emit_bytes`.
+        if self.decoder.is_empty()
+            && let Ok(text) = std::str::from_utf8(string)
+        {
+            if let Some(ch) = text.chars().rev().find(|ch| *ch >= ' ') {
+                self.last_printed_char = ch;
+            }
+            self.dispatch.print_string(text);
+            return true;
+        }
         self.emit_bytes(string);
         true
     }

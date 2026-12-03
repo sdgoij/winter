@@ -1747,22 +1747,37 @@ impl AdaptDispatch {
     /// column leaves the cursor there so the cell can still be overwritten, and
     /// the line breaks when the next character arrives.
     fn write_to_buffer(&mut self, text: &str) {
-        if text.is_empty() {
+        self.write_chars_to_buffer(text.chars());
+    }
+
+    /// Writes one character without building a `String` for it.
+    fn write_char_to_buffer(&mut self, ch: char) {
+        self.write_chars_to_buffer(std::iter::once(ch));
+    }
+
+    /// The shared body of [`write_to_buffer`](Self::write_to_buffer) and
+    /// [`write_char_to_buffer`](Self::write_char_to_buffer).
+    fn write_chars_to_buffer<I>(&mut self, chars: I)
+    where
+        I: Iterator<Item = char>,
+    {
+        let mut chars = chars.peekable();
+        if chars.peek().is_none() {
             return;
         }
 
         let wrap_at_eol = self.modes.contains(ModeFlags::DECAWM);
         let insert = self.modes.contains(ModeFlags::IRM);
         let attributes = self.page_manager.active_page().attributes();
-        let mut chars = text.chars().peekable();
+        // Nothing printable can change these, so they and the page lock are
+        // taken once per run rather than once per character.
+        let (page_width, page_height) = self.page_size();
+        let (top, bottom) = self.effective_vertical_margins(page_height);
+        let (left, right) = self.effective_horizontal_margins(page_width);
+        let page = self.page_manager.active_page().buffer();
+        let mut buffer = page.write().unwrap_or_else(|e| e.into_inner());
 
         while let Some(&ch) = chars.peek() {
-            let (page_width, page_height) = self.page_size();
-            let (top, bottom) = self.effective_vertical_margins(page_height);
-            let (left, right) = self.effective_horizontal_margins(page_width);
-
-            let buffer = self.page_manager.active_page().buffer();
-            let mut buffer = buffer.write().unwrap_or_else(|e| e.into_inner());
             let (mut row, mut col) = buffer.cursor().position();
 
             if let Some(delayed) = buffer.cursor().delayed_eol_wrap() {
@@ -1785,10 +1800,11 @@ impl AdaptDispatch {
             let width = (types::codepoint_width(ch as u32) as VTInt).max(1);
 
             if col + width <= limit {
+                let has_text = !ch.is_whitespace();
                 let mut cell = buffer::OutputCell::from_char(ch);
                 cell.set_attributes(attributes);
                 if let Some(buffer_row) = buffer.get_row_at_screen_line_mut(row) {
-                    buffer_row.write_cells(col, std::slice::from_ref(&cell), insert);
+                    buffer_row.write_printed_cell(col, cell, insert, has_text);
                 }
                 chars.next();
                 col += width;
@@ -2387,7 +2403,7 @@ impl ITermDispatch for AdaptDispatch {
         // A DEL that stays DEL is ignored, as it is when a 94-character set has
         // no mapping for it (upstream `AdaptDispatch::Print`).
         if translated as u32 != 0x7F {
-            self.write_to_buffer(&translated.to_string());
+            self.write_char_to_buffer(translated);
         }
     }
 
@@ -2752,7 +2768,7 @@ impl ITermDispatch for AdaptDispatch {
                 let Some(Some(cell)) = cells.get(index) else {
                     continue;
                 };
-                buffer_row.write_cell(dst_left + column, cell.clone());
+                buffer_row.write_cell(dst_left + column, *cell);
             }
             buffer_row.copy_image_cells_from_slice(
                 images.get(row as usize).and_then(Option::as_ref),

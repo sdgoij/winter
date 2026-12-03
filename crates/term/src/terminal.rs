@@ -158,6 +158,28 @@ impl Terminal {
     pub fn process_bytes(&mut self, bytes: &[u8]) {
         let mut index = 0;
         while index < bytes.len() {
+            // Plain printable bytes in Ground take the same path whether they
+            // are dispatched one at a time or as a run; a run keeps a
+            // screenful of text out of the per-byte state machine.
+            if self.state.state() == VtState::Ground {
+                let start = index;
+                while index < bytes.len() && is_printable(bytes[index]) {
+                    index += 1;
+                }
+                if index > start {
+                    self.state.process_printable_run(&bytes[start..index]);
+                    if let Some(enabled) = self.dispatch_mut().take_ansi_mode_change() {
+                        self.state.set_parser_mode(ParserMode::Ansi, enabled);
+                    }
+                    if let Some(enabled) = self.dispatch_mut().take_c1_controls_change() {
+                        self.state.set_parser_mode(ParserMode::AcceptC1, enabled);
+                    }
+                    self.dispatch_mut().apply_pending_presentation_state();
+                    self.dispatch_mut().answer_pending_setting_request();
+                    continue;
+                }
+            }
+
             // A kitty frame is megabytes of APC payload; take a whole run of it
             // rather than dispatching one byte at a time.
             let consumed = self.state.process_apc_run(&bytes[index..]);
@@ -335,6 +357,14 @@ impl Terminal {
     }
 }
 
+/// Whether a byte is a plain printable ASCII character in the Ground state.
+///
+/// DEL is excluded because the parser treats it as a control, and bytes above
+/// ASCII may be the continuations of a UTF-8 sequence.
+const fn is_printable(byte: u8) -> bool {
+    matches!(byte, 0x20..=0x7E)
+}
+
 impl Default for Terminal {
     fn default() -> Self {
         Self::new()
@@ -364,6 +394,29 @@ mod tests {
         let buffer = buffer.read().unwrap();
         assert_eq!(buffer.get_text_data_at(0, 0), Some("h"));
         assert_eq!(buffer.get_text_data_at(0, 1), Some("i"));
+    }
+
+    #[test]
+    fn a_printable_run_stops_at_escapes_and_controls() {
+        let mut terminal = Terminal::new();
+        terminal.process_bytes(b"ab\x1b[31mcd\x07ef\x7fgh");
+
+        let buffer = terminal.page_manager_mut().active_page().buffer();
+        let buffer = buffer.read().unwrap();
+        let text: String = (0..8).filter_map(|column| buffer.get_text_data_at(0, column)).collect();
+        assert_eq!(text, "abcdefgh");
+    }
+
+    #[test]
+    fn a_printable_run_keeps_a_utf8_sequence_together() {
+        let mut terminal = Terminal::new();
+        terminal.process_str("a\u{4e2d}b");
+
+        let buffer = terminal.page_manager_mut().active_page().buffer();
+        let buffer = buffer.read().unwrap();
+        assert_eq!(buffer.get_text_data_at(0, 0), Some("a"));
+        assert_eq!(buffer.get_text_data_at(0, 1), Some("\u{4e2d}"));
+        assert_eq!(buffer.get_text_data_at(0, 3), Some("b"));
     }
 
     #[test]

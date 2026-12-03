@@ -180,6 +180,20 @@ impl<E: IStateMachineEngine> StateMachine<E> {
         }
     }
 
+    /// Delivers a run of printable bytes while in the Ground state.
+    ///
+    /// Returns false when the machine is not in Ground; the caller then feeds
+    /// the bytes one at a time. A run must contain only printable bytes: the
+    /// caller stops it at a control byte, ESC or DEL. Batching is what keeps a
+    /// screenful of text out of the one-byte dispatch.
+    pub fn process_printable_run(&mut self, bytes: &[u8]) -> bool {
+        if self.state != VtState::Ground {
+            return false;
+        }
+        self.engine.action_print_string(bytes);
+        true
+    }
+
     /// Delivers a run of bytes that are plain APC-string payload.
     ///
     /// Returns how many bytes were consumed. Zero means the machine is not in
@@ -929,6 +943,17 @@ mod tests {
         machine.process_string(b"A\x07B");
         assert_eq!(machine.engine().printed, vec![b'A', b'B']);
         assert_eq!(machine.engine().executed, vec![0x07]);
+    }
+
+    #[test]
+    fn a_printable_run_is_delivered_only_in_ground() {
+        let mut machine = machine();
+        assert!(machine.process_printable_run(b"AB"));
+        assert_eq!(machine.engine().printed, b"AB");
+
+        machine.process_char(ascii::ESC);
+        assert!(!machine.process_printable_run(b"CD"));
+        assert_eq!(machine.engine().printed, b"AB");
     }
 
     #[test]

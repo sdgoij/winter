@@ -360,9 +360,7 @@ fn paint_composition_row(
         return Ok(());
     };
 
-    let source: Vec<OutputCell> = (0..buffer.screen_width())
-        .map(|column| row.get_cell(column).clone())
-        .collect();
+    let source: Vec<OutputCell> = (0..buffer.screen_width()).map(|column| *row.get_cell(column)).collect();
     let overlay = apply_composition(&source, origin.x(), composition);
     let cells: Vec<&OutputCell> = (buffer_left..=buffer_right)
         .filter_map(|column| overlay.get(column.max(0) as usize))
@@ -447,7 +445,7 @@ fn apply_composition(source: &[OutputCell], origin_x: i32, composition: &Composi
                 if dst + index >= result.len() {
                     break;
                 }
-                result[dst + index] = source[span_start + index].clone();
+                result[dst + index] = source[span_start + index];
             }
             dst += span_len;
         }

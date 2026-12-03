@@ -209,14 +209,71 @@ impl Row {
         self.update_contains_text();
     }
 
-    /// Writes a cell without touching the image band.
+    /// Writes a cell without touching the image band or the `contains_text`
+    /// flag.
     ///
     /// Horizontal scrolling moves text only; upstream's `ScrollRectHorizontally`
-    /// leaves image content where it is.
+    /// leaves image content where it is. The flag is deliberately left alone:
+    /// every caller writes a whole run, and rescanning the row for each cell
+    /// made a full-screen erase quadratic. A bulk caller calls
+    /// [`Row::update_contains_text`] once when its run is done.
     pub(crate) fn write_cell_raw(&mut self, column: i32, cell: OutputCell) {
         let idx = self.validate_column(column);
         self.cells[idx] = cell;
-        self.update_contains_text();
+    }
+
+    /// Writes one printed cell without rescanning the row for the flag.
+    ///
+    /// The print loop writes a whole run one character at a time; a full-row
+    /// scan per character made text output quadratic. A non-space cell makes
+    /// the row non-empty immediately. A space only needs the scan when the row
+    /// already reports text, because that space may have overwritten the last
+    /// non-space cell.
+    pub fn write_printed_cell(&mut self, column: i32, cell: OutputCell, insert: bool, has_text: bool) {
+        if insert {
+            self.write_cells_insert(column, std::slice::from_ref(&cell));
+            if has_text {
+                self.contains_text = true;
+            } else if self.contains_text {
+                self.update_contains_text();
+            }
+            return;
+        }
+
+        let idx = self.validate_column(column);
+        // Overwriting a blank cell with a space cannot change the flag, which
+        // is the common case while a screen fills up. Only a space over text
+        // may have removed the row's last non-space cell.
+        let might_clear = !has_text && self.contains_text && !self.cells[idx].is_whitespace();
+        self.cells[idx] = cell;
+        self.erase_image_cells(column, column + 1);
+        if has_text {
+            self.contains_text = true;
+        } else if might_clear {
+            self.update_contains_text();
+        }
+    }
+
+    /// Fills `start_column..=end_column` with `cell` in one slice write.
+    ///
+    /// A blank screen is a full-row fill per row; cloning the cell through
+    /// [`Row::write_cell_raw`] for every column made an erase quadratic.
+    pub(crate) fn fill_range(&mut self, start_column: i32, end_column: i32, cell: &OutputCell) {
+        if end_column < start_column {
+            return;
+        }
+        let start = self.validate_column(start_column);
+        let end = end_column.min(self.width - 1) as usize;
+        if end < start {
+            return;
+        }
+        self.cells[start..=end].fill(*cell);
+        self.erase_image_cells(start_column, end as i32 + 1);
+        if start == 0 && end == self.cells.len() - 1 {
+            self.contains_text = !cell.is_whitespace();
+        } else {
+            self.update_contains_text();
+        }
     }
 
     /// Writes cells starting at the given column.
@@ -259,7 +316,7 @@ impl Row {
 
         for i in 0..actual_count {
             let src_cell = source.get_cell(src_col + i as i32);
-            self.write_cell_raw(dest_col + i as i32, src_cell.clone());
+            self.write_cell_raw(dest_col + i as i32, *src_cell);
         }
 
         self.update_contains_text();
@@ -281,7 +338,13 @@ impl Row {
         self.trailing_width = source.trailing_width;
         self.scrollbar_data = source.scrollbar_data;
         self.line_rendition = source.line_rendition;
-        self.update_contains_text();
+        // The flag describes the cells, so a copy of every cell carries it.
+        // Rows of different widths leave cells untouched, and need the scan.
+        if count == self.cells.len() && count == source.cells.len() {
+            self.contains_text = source.contains_text;
+        } else {
+            self.update_contains_text();
+        }
     }
 
     /// Clears a cell at the given column, filling it with empty cells.
@@ -290,6 +353,34 @@ impl Row {
         self.cells[idx] = OutputCell::new();
         self.erase_image_cells(column, column + 1);
         self.update_contains_text();
+    }
+
+    /// Blanks every cell and resets the line metadata.
+    ///
+    /// A ring rotation moves the row that left the screen into a spare slot;
+    /// clearing it there keeps the ring's spare slots blank, so a diagnostic
+    /// read of the whole ring never finds a row that has left the screen.
+    pub(crate) fn blank(&mut self) {
+        let blank = OutputCell::from_char(' ');
+        for cell in &mut self.cells {
+            cell.clone_from(&blank);
+        }
+        self.reset_scroll_metadata();
+    }
+
+    /// Resets the line metadata after a scroll blanked the row's cells.
+    ///
+    /// A ring rotation makes the revealed row the one that used to be at the
+    /// far margin, so its wrap flag, rendition and image band belong to the
+    /// row that left, not to the blank line that arrived.
+    pub(crate) fn reset_scroll_metadata(&mut self) {
+        self.contains_text = false;
+        self.wrap = false;
+        self.double_byte_padded = false;
+        self.trailing_width = 0;
+        self.scrollbar_data = ScrollbarData::default();
+        self.line_rendition = LineRendition::SingleWidth;
+        self.image = None;
     }
 
     /// Clears cells in a range.
@@ -590,7 +681,11 @@ impl Row {
         column as usize
     }
 
-    fn update_contains_text(&mut self) {
+    /// Recomputes the row's `contains_text` flag from its cells.
+    ///
+    /// Callers that write through [`Row::write_cell_raw`] must call this once
+    /// after their run; the per-cell writers call it themselves.
+    pub(crate) fn update_contains_text(&mut self) {
         self.contains_text = self.cells.iter().any(|c| !c.is_whitespace());
     }
 
@@ -602,7 +697,7 @@ impl Row {
         for (i, cell) in cells.iter().enumerate() {
             let idx = start + i;
             if idx < self.cells.len() {
-                self.cells[idx] = cell.clone();
+                self.cells[idx] = *cell;
                 written += 1;
             } else {
                 break;
@@ -620,7 +715,7 @@ impl Row {
         for (offset, cell) in cells.iter().enumerate() {
             let idx = start + offset;
             if idx < self.cells.len() {
-                self.cells[idx] = cell.clone();
+                self.cells[idx] = *cell;
             }
         }
         self.erase_image_cells(start_column, start_column + cells.len() as i32);
@@ -638,7 +733,7 @@ impl Row {
             return;
         }
         for column in (start..end).rev() {
-            self.cells[column + count] = self.cells[column].clone();
+            self.cells[column + count] = self.cells[column];
         }
     }
 
@@ -737,6 +832,7 @@ mod tests {
         dest.copy_text_from(10, &source, 0, 2);
         assert_eq!(dest.get_chars_at(10), "H");
         assert_eq!(dest.get_chars_at(11), "i");
+        assert!(dest.contains_text(), "the bulk copy refreshes the flag");
     }
 
     #[test]
@@ -1024,7 +1120,7 @@ mod proptests {
             let mut row = Row::new(width);
             let cell = OutputCell::from_char('X');
             let col = col.min(width - 1);
-            row.write_cell(col, cell.clone());
+            row.write_cell(col, cell);
             prop_assert_eq!(row.get_cell(col), &cell);
         }
 

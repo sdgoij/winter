@@ -15,7 +15,17 @@
 ///
 /// This is a simplified implementation. For production use, consider
 /// using the `unicode-width` crate directly.
+#[inline]
 pub fn codepoint_width(cp: u32) -> u8 {
+    // The overwhelming majority of terminal output is ASCII; keep it out of
+    // the range match below.
+    if cp < 0x20 {
+        return 0;
+    }
+    if cp < 0x7F {
+        return 1;
+    }
+
     match cp {
         // CJK Unified Ideographs and extensions
         0x1100..=0x115F |   // Hangul Jamo
@@ -99,6 +109,8 @@ mod tests {
     fn test_control_width() {
         assert_eq!(codepoint_width(0x0000), 0);
         assert_eq!(codepoint_width(0x001F), 0);
+        assert_eq!(codepoint_width(0x007F), 0);
+        assert_eq!(codepoint_width(0x007E), 1);
     }
 
     #[test]

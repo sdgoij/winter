@@ -203,6 +203,47 @@ impl<T: Clone> VecDequeCompat<T> {
         self.data.get_mut(abs_idx)
     }
 
+    /// Returns two distinct logical entries mutably, in the order asked for.
+    ///
+    /// A row copy needs the source and the destination at the same time; going
+    /// through `get` twice would clone the source. `split_at_mut` gives both
+    /// halves without an allocation or an `unsafe` block.
+    /// Rotates the logical origin forward one slot.
+    ///
+    /// Logical index 0 becomes the old index 1, which is exactly what a
+    /// full-page scroll up needs: no row moves, only the origin does.
+    fn rotate_start_forward(&mut self) {
+        if self.len > 0 && !self.data.is_empty() {
+            self.start = (self.start + 1) % self.data.len();
+        }
+    }
+
+    /// Rotates the logical origin backward one slot, the reverse of
+    /// [`VecDequeCompat::rotate_start_forward`].
+    fn rotate_start_backward(&mut self) {
+        if self.len > 0 && !self.data.is_empty() {
+            self.start = (self.start + self.data.len() - 1) % self.data.len();
+        }
+    }
+
+    fn get_two_mut(&mut self, first: usize, second: usize) -> Option<(&mut T, &mut T)> {
+        if first >= self.len || second >= self.len || first == second || self.data.is_empty() {
+            return None;
+        }
+        let a = (self.start + first) % self.data.len();
+        let b = (self.start + second) % self.data.len();
+        if a == b {
+            return None;
+        }
+        if a < b {
+            let (head, tail) = self.data.split_at_mut(b);
+            Some((&mut head[a], &mut tail[0]))
+        } else {
+            let (head, tail) = self.data.split_at_mut(a);
+            Some((&mut tail[0], &mut head[b]))
+        }
+    }
+
     fn set(&mut self, index: usize, value: T) {
         if index < self.len {
             let abs_idx = (self.start + index) % self.data.len();
@@ -528,7 +569,7 @@ impl TextBuffer {
 
             let start = cells.len();
             for column in 0..limit {
-                cells.push(row.get_cell(column).clone());
+                cells.push(*row.get_cell(column));
             }
             if is_cursor_row {
                 cursor_offset = Some(start + cursor_column.clamp(0, (limit - 1).max(0)) as usize);
@@ -593,16 +634,14 @@ impl TextBuffer {
     pub fn fill_rect(&mut self, start_row: i32, start_col: i32, end_row: i32, end_col: i32, cell: &OutputCell) {
         for r in start_row..=end_row {
             if let Some(buffer_row) = self.get_buffer_row_mut_at_screen(r, start_col) {
-                for c in start_col..=end_col {
-                    buffer_row.row.write_cell_raw(c, cell.clone());
-                }
-                buffer_row.row.erase_image_cells(start_col, end_col + 1);
+                buffer_row.row.fill_range(start_col, end_col, cell);
             }
         }
         self.mutation_id += 1;
     }
 
     /// Returns the row at a screen line, mutably.
+    #[inline]
     pub fn get_row_at_screen_line_mut(&mut self, screen_line: i32) -> Option<&mut Row> {
         self.get_buffer_row_mut_at_screen(screen_line, 0)
             .map(|buffered| &mut buffered.row)
@@ -673,22 +712,39 @@ impl TextBuffer {
             return;
         }
 
-        if top == 0
-            && bottom == self.screen_height - 1
-            && self.scrollback_height > 0
-            && let Some(evicted) = self.get_row_at_screen_line(0).cloned()
-        {
-            self.scrollback.push_back(evicted);
-            while self.scrollback.len() > self.scrollback_height as usize {
-                self.scrollback.pop_front();
+        if top == 0 && bottom == self.screen_height - 1 {
+            // A full-page scroll moves the origin, not the rows. The row that
+            // was at the top moves into the scrollback (or is dropped when
+            // there is none), and a blank row takes its slot. Reusing the
+            // oldest scrollback row for that slot keeps a steady stream from
+            // allocating and copying a row per line.
+            if self.scrollback_height > 0 {
+                let capacity = self.scrollback_height as usize;
+                let mut replacement = if self.scrollback.len() >= capacity {
+                    self.scrollback
+                        .pop_front()
+                        .unwrap_or_else(|| Row::new(self.screen_width))
+                } else {
+                    Row::new(self.screen_width)
+                };
+                replacement.blank();
+                let index = self.scrollback_height as usize;
+                if let Some(buffered) = self.rows.get_mut(index) {
+                    let evicted = std::mem::replace(&mut buffered.row, replacement);
+                    self.scrollback.push_back(evicted);
+                }
             }
-        }
-
-        for row in top..bottom {
-            self.copy_row(row, row + 1);
+            self.rows.rotate_start_forward();
+        } else {
+            for row in top..bottom {
+                self.copy_row(row, row + 1);
+            }
         }
         let blank = OutputCell::from_char(' ');
         self.fill_rect(bottom, 0, bottom, self.screen_width - 1, &blank);
+        if let Some(row) = self.get_row_at_screen_line_mut(bottom) {
+            row.reset_scroll_metadata();
+        }
         self.mutation_id += 1;
     }
 
@@ -811,11 +867,26 @@ impl TextBuffer {
         if bottom <= top || top < 0 || bottom >= self.screen_height {
             return;
         }
-        for row in (top + 1..=bottom).rev() {
-            self.copy_row(row, row - 1);
+        if top == 0 && bottom == self.screen_height - 1 {
+            // The reverse of the full-page scroll up: the origin moves back
+            // one slot and the revealed top row is blanked. The old bottom
+            // row lands in the first spare slot and is cleared there.
+            self.rows.rotate_start_backward();
+            if self.scrollback_height > 0
+                && let Some(row) = self.rows.get_mut(0)
+            {
+                row.row.blank();
+            }
+        } else {
+            for row in (top + 1..=bottom).rev() {
+                self.copy_row(row, row - 1);
+            }
         }
         let blank = OutputCell::from_char(' ');
         self.fill_rect(top, 0, top, self.screen_width - 1, &blank);
+        if let Some(row) = self.get_row_at_screen_line_mut(top) {
+            row.reset_scroll_metadata();
+        }
         self.mutation_id += 1;
     }
 
@@ -972,14 +1043,19 @@ impl TextBuffer {
     }
 
     /// Copies a row from one position to another.
+    ///
+    /// The two rows are borrowed at once, so a scroll does not clone the source
+    /// row (whose cell vector is the width of the screen) for every line it
+    /// moves.
     pub fn copy_row(&mut self, dest_screen_line: i32, source_screen_line: i32) {
-        // Clone the source to avoid borrow conflict
-        let source_data = self.get_row_at_screen_line(source_screen_line).cloned();
-        if let Some(source_row) = source_data
-            && let Some(dest_row) = self.get_buffer_row_mut_at_screen(dest_screen_line, 0)
+        if (0..self.screen_height).contains(&dest_screen_line) && (0..self.screen_height).contains(&source_screen_line)
         {
-            dest_row.row.copy_from(&source_row);
-            dest_row.row.copy_image_from(&source_row);
+            let dest = (dest_screen_line + self.scrollback_height) as usize;
+            let source = (source_screen_line + self.scrollback_height) as usize;
+            if let Some((source_row, dest_row)) = self.rows.get_two_mut(source, dest) {
+                dest_row.row.copy_from(&source_row.row);
+                dest_row.row.copy_image_from(&source_row.row);
+            }
         }
         self.mutation_id += 1;
     }
@@ -1625,7 +1701,7 @@ fn rewrap_lines(lines: &[LogicalLine], width: i32) -> (Vec<Row>, Option<(i32, i3
             if line.cursor_offset == Some(offset) {
                 cursor = Some((rows.len() as i32, cells.len() as i32));
             }
-            cells.push(cell.clone());
+            cells.push(*cell);
         }
         if line.cursor_offset == Some(line.cells.len()) {
             cursor = Some((rows.len() as i32, cells.len() as i32));
@@ -1682,6 +1758,115 @@ mod tests {
 
     fn text_at(buffer: &TextBuffer, row: i32, column: i32) -> String {
         buffer.get_text_data_at(row, column).unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn a_full_page_scroll_rotates_the_screen_rows() {
+        let mut buffer = TextBuffer::with_dimensions(4, 3, 0);
+        write_text_at(&mut buffer, 0, 0, "top");
+        write_text_at(&mut buffer, 1, 0, "mid");
+        write_text_at(&mut buffer, 2, 0, "bot");
+
+        buffer.scroll_region_up(0, 2);
+
+        assert_eq!(buffer.get_row_at_screen_line(0).unwrap().get_text().trim_end(), "mid");
+        assert_eq!(buffer.get_row_at_screen_line(1).unwrap().get_text().trim_end(), "bot");
+        assert!(!buffer.get_row_at_screen_line(2).unwrap().contains_text());
+    }
+
+    #[test]
+    fn the_scrollback_keeps_the_newest_evicted_rows() {
+        let mut buffer = TextBuffer::with_dimensions(4, 2, 2);
+        write_text_at(&mut buffer, 0, 0, "a");
+        write_text_at(&mut buffer, 1, 0, "b");
+        buffer.scroll_region_up(0, 1);
+
+        write_text_at(&mut buffer, 1, 0, "c");
+        buffer.scroll_region_up(0, 1);
+
+        write_text_at(&mut buffer, 1, 0, "d");
+        buffer.scroll_region_up(0, 1);
+
+        assert_eq!(buffer.scrollback_row_text(0).unwrap().trim_end(), "b");
+        assert_eq!(buffer.scrollback_row_text(1).unwrap().trim_end(), "c");
+    }
+
+    #[test]
+    fn a_full_page_scroll_with_scrollback_rotates_only_the_screen() {
+        let mut buffer = TextBuffer::with_dimensions(4, 2, 3);
+        write_text_at(&mut buffer, 0, 0, "top");
+        write_text_at(&mut buffer, 1, 0, "bot");
+
+        buffer.scroll_region_up(0, 1);
+
+        assert_eq!(buffer.scrollback_row_text(0).unwrap().trim_end(), "top");
+        assert_eq!(buffer.get_row_at_screen_line(0).unwrap().get_text().trim_end(), "bot");
+        assert!(!buffer.get_row_at_screen_line(1).unwrap().contains_text());
+    }
+
+    #[test]
+    fn a_full_page_scroll_does_not_resurrect_a_row_after_the_ring_wraps() {
+        let mut buffer = TextBuffer::with_dimensions(3, 2, 1);
+        write_text_at(&mut buffer, 0, 0, "a");
+        write_text_at(&mut buffer, 1, 0, "b");
+
+        // Three scrolls on a three-slot ring: a stale slot would bring the
+        // original rows back on the third.
+        for _ in 0..3 {
+            buffer.scroll_region_up(0, 1);
+        }
+
+        assert!(!buffer.get_row_at_screen_line(0).unwrap().contains_text());
+        assert!(!buffer.get_row_at_screen_line(1).unwrap().contains_text());
+    }
+
+    #[test]
+    fn a_partial_scroll_copies_rows_after_a_full_page_rotation() {
+        let mut buffer = TextBuffer::with_dimensions(4, 3, 1);
+        write_text_at(&mut buffer, 0, 0, "a");
+        write_text_at(&mut buffer, 1, 0, "b");
+        write_text_at(&mut buffer, 2, 0, "c");
+
+        // A full-page scroll rotates the ring; the partial scroll below uses
+        // the copy path on that rotated origin.
+        buffer.scroll_region_up(0, 2);
+        buffer.scroll_region_up(0, 1);
+
+        assert_eq!(buffer.get_row_at_screen_line(0).unwrap().get_text().trim_end(), "c");
+        assert!(!buffer.get_row_at_screen_line(1).unwrap().contains_text());
+        assert!(!buffer.get_row_at_screen_line(2).unwrap().contains_text());
+    }
+
+    #[test]
+    fn a_full_page_scroll_clears_the_revealed_rows_metadata() {
+        let mut buffer = TextBuffer::with_dimensions(4, 2, 0);
+        {
+            let row = buffer.get_row_at_screen_line_mut(0).unwrap();
+            row.set_wrap(true);
+            row.set_line_rendition(LineRendition::DoubleWidth);
+        }
+
+        buffer.scroll_region_up(0, 1);
+
+        let bottom = buffer.get_row_at_screen_line(1).unwrap();
+        assert!(!bottom.is_wrap());
+        assert_eq!(bottom.line_rendition(), LineRendition::SingleWidth);
+    }
+
+    #[test]
+    fn a_full_page_scroll_down_clears_the_revealed_rows_metadata() {
+        let mut buffer = TextBuffer::with_dimensions(4, 2, 0);
+        {
+            let row = buffer.get_row_at_screen_line_mut(1).unwrap();
+            row.set_wrap(true);
+            row.set_line_rendition(LineRendition::DoubleWidth);
+        }
+
+        buffer.scroll_region_down(0, 1);
+
+        let top = buffer.get_row_at_screen_line(0).unwrap();
+        assert!(!top.is_wrap());
+        assert_eq!(top.line_rendition(), LineRendition::SingleWidth);
     }
 
     #[test]
@@ -2825,6 +3010,31 @@ mod tests {
     }
 
     #[test]
+    fn copy_row_carries_the_text_flag() {
+        let mut buffer = TextBuffer::with_dimensions(4, 2, 0);
+        write_text_at(&mut buffer, 1, 0, "ok");
+
+        buffer.copy_row(0, 1);
+
+        let row = buffer.get_row_at_screen_line(0).unwrap();
+        assert_eq!(row.get_text().trim_end(), "ok");
+        assert!(row.contains_text());
+    }
+
+    #[test]
+    fn scrolling_up_carries_the_text_flag_and_blanks_the_bottom() {
+        let mut buffer = TextBuffer::with_dimensions(4, 3, 3);
+        write_text_at(&mut buffer, 1, 0, "ok");
+
+        buffer.scroll_region_up(0, 2);
+
+        let top = buffer.get_row_at_screen_line(0).unwrap();
+        assert_eq!(top.get_text().trim_end(), "ok");
+        assert!(top.contains_text());
+        assert!(!buffer.get_row_at_screen_line(2).unwrap().contains_text());
+    }
+
+    #[test]
     fn copy_row_moves_the_image_band() {
         let mut buffer = TextBuffer::with_dimensions(4, 3, 0);
         {
@@ -2836,6 +3046,25 @@ mod tests {
 
         let image = buffer.get_row_at_screen_line(2).unwrap().image_slice().unwrap();
         assert_eq!(image.pixels(), &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn filling_a_rectangle_refreshes_contains_text_for_the_row() {
+        let mut buffer = TextBuffer::with_dimensions(8, 3, 0);
+        write_text_at(&mut buffer, 0, 0, "text");
+        write_text_at(&mut buffer, 1, 0, "more");
+
+        buffer.fill_rect(0, 0, 0, 7, &OutputCell::from_char(' '));
+        assert!(!buffer.get_row_at_screen_line(0).unwrap().contains_text());
+        assert!(buffer.get_row_at_screen_line(1).unwrap().contains_text());
+
+        // A partial fill cannot answer from the fill cell alone: text outside
+        // its columns keeps the row non-empty.
+        buffer.fill_rect(1, 1, 1, 2, &OutputCell::from_char(' '));
+        assert!(buffer.get_row_at_screen_line(1).unwrap().contains_text());
+
+        buffer.fill_rect(2, 3, 2, 4, &OutputCell::from_char('x'));
+        assert!(buffer.get_row_at_screen_line(2).unwrap().contains_text());
     }
 
     #[test]

@@ -35,7 +35,7 @@ impl CellBehavior {
 /// Ported from `OutputCell` in the Windows Terminal C++ buffer module.
 /// Stores character data (as a fixed-size UTF-8 buffer) and associated
 /// text attributes that determine how the cell is rendered.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputCell {
     /// Character data stored as a fixed-size UTF-8 buffer (up to 4 chars).
     chars: [u8; 4],
@@ -90,11 +90,19 @@ impl OutputCell {
     }
 
     /// Creates an output cell from a single character.
+    #[inline]
     pub fn from_char(c: char) -> Self {
+        let mut cell = Self::new();
+        // ASCII is the common case in a terminal stream; skip the UTF-8
+        // encoder and the buffer copy for it.
+        if (c as u32) < 0x80 {
+            cell.chars[0] = c as u8;
+            cell.chars_len = 1;
+            return cell;
+        }
         let mut buf = [0u8; 4];
         let encoded = c.encode_utf8(&mut buf);
         let len = encoded.len();
-        let mut cell = Self::new();
         cell.chars[..len].copy_from_slice(&buf[..len]);
         cell.chars_len = len as u8;
         cell
@@ -180,6 +188,7 @@ impl OutputCell {
     }
 
     /// Returns whether this cell is a whitespace character.
+    #[inline]
     pub fn is_whitespace(&self) -> bool {
         let s = self.chars();
         s.chars().all(|c| c.is_whitespace())
@@ -461,7 +470,7 @@ mod proptests {
     #[test]
     fn test_cell_clone_and_copy() {
         let cell = OutputCell::from_str("test");
-        let cloned = cell.clone();
+        let cloned = cell;
         assert_eq!(cell, cloned);
 
         let cell2 = OutputCell::from_str("test");

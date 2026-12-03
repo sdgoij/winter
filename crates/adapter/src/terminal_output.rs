@@ -270,7 +270,11 @@ impl TerminalOutput {
 
     /// Returns whether translation is needed.
     pub fn needs_translation(&self) -> bool {
-        self.gl_translation_table != charsets::ASCII || self.gr_translation_table != charsets::ASCII
+        // A pending SS2/SS3 changes the next character even when GL and GR are
+        // both ASCII, so a string printer that skips translation would miss it.
+        (2..=3).contains(&self.ss_set_number)
+            || self.gl_translation_table != charsets::ASCII
+            || self.gr_translation_table != charsets::ASCII
     }
 
     /// Enables GR translation.
@@ -435,6 +439,16 @@ mod tests {
         assert_eq!(output.translate_key('q'), '\u{2500}');
         // The shift was consumed, so the next character uses GL again.
         assert_eq!(output.translate_key('q'), 'q');
+    }
+
+    #[test]
+    fn a_pending_single_shift_asks_for_translation() {
+        let mut output = TerminalOutput::new(false);
+        output.designate_94_charset(2, VTID::from_byte(b'0'));
+        assert!(!output.needs_translation());
+
+        output.single_shift(2);
+        assert!(output.needs_translation());
     }
 
     #[test]
