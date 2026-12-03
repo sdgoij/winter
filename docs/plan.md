@@ -1147,7 +1147,25 @@ API. Non-blocking I/O and signal forwarding belong to the input layer.
   `api_sorter.rs`, `device_handle.rs`, `io_dispatchers.rs`, `object_handle.rs`,
   `object_header.rs`, `process_handle.rs`, `process_list.rs`,
   `wait_block.rs`, `wait_queue.rs`, `win_nt_control.rs`~~
-  - Not ported: the console-driver protocol and NT object metadata (ADR 015).
+  - Not ported: the console-driver protocol and NT object metadata (ADR 015);
+    ADR 097 brings them back into scope.
+
+### Console host (ADR 097)
+
+The data layer landed first; the driver and dispatchers need the console
+message ABI from the SDK's `conmsgl1.h`/`condrv.h` (`CONSOLE_MSG_L1`,
+`CONSOLE_MSG_HEADER`, `CD_IO_COMPLETE`), which is not in the repo and is the next
+block.
+
+- [x] `crates/types/src/wait_termination.rs` — `WaitTerminationReason`, the four
+  wait reasons as flags
+- [x] `crates/types/src/reply_data_type.rs` — `ReplyDataType`, write or read
+- [x] `crates/server/src/api_message_state.rs` — `ApiMessageState`, the message's
+  read/write offsets and buffer sizes (the buffers are the message's)
+- [ ] `ApiMessage` and `ApiSorter` — need the SDK message ABI above; the union
+  and the size table are its shapes
+- [ ] `ConDrvDeviceComm`, `Entrypoints`, `WinNTControl`, the API/Io dispatchers,
+  the wait queue/block and the handle tables — the `cfg(windows)` backend
 
 ### Cross-Platform PTY Abstraction
 

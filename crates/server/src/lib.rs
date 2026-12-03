@@ -14,11 +14,14 @@
 //!
 //! - [`console_shim_policy`] — `ConsoleShimPolicy`, the cmd and PowerShell
 //!   compatibility shims
+//! - [`api_message_state`] — `ApiMessageState`, where one console API message is
+//!   in reading its request and writing its reply
 //! - [`pty`] — the pty façade: `PtySize`, `PtyCommand` and the platform `Pty`
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client
 //!
-//! The two pty backends are the only modules allowed to use `unsafe`
-//! (ADR 016); everywhere else the workspace deny applies.
+//! The two pty backends are the only modules allowed to use `unsafe` today
+//! (ADR 016). ADR 097 brings the console host's own modules in behind a
+//! `conhost` feature; each of those carries its own `#[allow(unsafe_code)]`.
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -27,6 +30,7 @@ mod conpty;
 #[allow(unsafe_code)]
 mod posix_pty;
 
+pub mod api_message_state;
 pub mod console_shim_policy;
 pub mod device_comm;
 pub mod pty;

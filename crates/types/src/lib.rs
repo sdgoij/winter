@@ -25,6 +25,8 @@
 //! - [`color_table`] — 16-color palette management
 //! - [`virtual_key`] — the virtual-key codes a console input record carries
 //! - [`device_attributes`] — the DA1 attribute ids a response carries
+//! - [`wait_termination`] — `WaitTerminationReason`, why a console wait woke
+//! - [`reply_data_type`] — `ReplyDataType`, what a queued wait will reply with
 
 pub mod character_attrs;
 pub mod charsets;
@@ -39,6 +41,7 @@ pub mod input_record;
 pub mod line_rendition;
 pub mod mark_kind;
 pub mod paste;
+pub mod reply_data_type;
 pub mod sgr_stack;
 pub mod text_attribute;
 pub mod text_color;
@@ -46,6 +49,7 @@ pub mod theme_utils;
 pub mod underline_style;
 pub mod viewport;
 pub mod virtual_key;
+pub mod wait_termination;
 
 // Re-export key types.
 pub use character_attrs::CharacterAttributes;
@@ -62,8 +66,10 @@ pub use input_record::{
 pub use line_rendition::LineRendition;
 pub use mark_kind::MarkKind;
 pub use paste::{FilterOption, filter_string_for_paste};
+pub use reply_data_type::ReplyDataType;
 pub use sgr_stack::SgrStack;
 pub use text_attribute::TextAttribute;
 pub use text_color::{ColorType, TextColor};
 pub use underline_style::UnderlineStyle;
 pub use viewport::Viewport;
+pub use wait_termination::WaitTerminationReason;
