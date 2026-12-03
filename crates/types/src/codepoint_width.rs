@@ -53,6 +53,12 @@ pub fn codepoint_width(cp: u32) -> u8 {
         0x1100..=0x11FF |   // Hangul Jamo (repeated for clarity)
         0xA000..=0xA48F |   // Yi Syllables
         0xAC00..=0xD7AF |   // Hangul Syllables
+        0x1F000..=0x1F02F | // Mahjong Tiles
+        0x1F200..=0x1F2FF | // Enclosed Ideographic Supplement
+        0x1F300..=0x1F64F | // Misc Symbols and Pictographs, Emoticons
+        0x1F680..=0x1F6FF | // Transport and Map Symbols
+        0x1F900..=0x1F9FF | // Supplemental Symbols and Pictographs
+        0x1FA70..=0x1FAFF | // Symbols and Pictographs Extended-A
         0xF0000..=0xFFFFF => 2,
 
         // Combining marks and zero-width characters
@@ -61,7 +67,7 @@ pub fn codepoint_width(cp: u32) -> u8 {
         0x1DC0..=0x1DFF |   // Combining Diacritical Marks Supplement
         0x20D0..=0x20FF |   // Combining Diacritical Marks for Symbols
         0xFE00..=0xFE0F |   // Variation Selectors
-        0x1F000..=0x1FFFF => 0,
+        0xE0100..=0xE01EF => 0, // Variation Selectors Supplement
 
         // Control characters and space
         0x0000..=0x001F |   // C0 Controls
@@ -111,6 +117,17 @@ mod tests {
         assert_eq!(codepoint_width(0x001F), 0);
         assert_eq!(codepoint_width(0x007F), 0);
         assert_eq!(codepoint_width(0x007E), 1);
+    }
+
+    #[test]
+    fn test_emoji_width() {
+        // Pictographic emoji present as double width; the whole plane used to
+        // be listed as zero width, which drew every emoji in one cell.
+        assert_eq!(codepoint_width('🙂' as u32), 2);
+        assert_eq!(codepoint_width('🚀' as u32), 2);
+        assert_eq!(codepoint_width('🌍' as u32), 2);
+        // Variation selectors still have no width of their own.
+        assert_eq!(codepoint_width(0xFE0F), 0);
     }
 
     #[test]

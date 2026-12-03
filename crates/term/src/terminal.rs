@@ -162,8 +162,9 @@ impl Terminal {
             // are dispatched one at a time or as a run; a run keeps a
             // screenful of text out of the per-byte state machine.
             if self.state.state() == VtState::Ground {
+                let accept_c1 = self.state.parser_mode(ParserMode::AcceptC1);
                 let start = index;
-                while index < bytes.len() && is_printable(bytes[index]) {
+                while index < bytes.len() && is_printable(bytes[index], accept_c1) {
                     index += 1;
                 }
                 if index > start {
@@ -357,12 +358,21 @@ impl Terminal {
     }
 }
 
-/// Whether a byte is a plain printable ASCII character in the Ground state.
+/// Whether a byte is printed text in the Ground state.
 ///
-/// DEL is excluded because the parser treats it as a control, and bytes above
-/// ASCII may be the continuations of a UTF-8 sequence.
-const fn is_printable(byte: u8) -> bool {
-    matches!(byte, 0x20..=0x7E)
+/// DEL is excluded because the parser treats it as a control. Bytes above
+/// ASCII are part of UTF-8 text and belong to the run: the engine decodes a
+/// whole run at once, and only a run that is not valid UTF-8 — or that starts
+/// mid-character after a chunk boundary — falls back to the byte-at-a-time
+/// decoder. Leaving them out made every CJK or emoji character take the
+/// per-character path, which took the page lock and the margins once per
+/// character instead of once per line.
+///
+/// The C1 range is the exception. When C1 interpretation is enabled those
+/// bytes are controls converted to ESC plus their 7-bit equivalent, so they
+/// must not be batched as text.
+const fn is_printable(byte: u8, accept_c1: bool) -> bool {
+    byte >= 0x20 && byte != 0x7F && !(accept_c1 && byte <= 0x9F)
 }
 
 impl Default for Terminal {
@@ -417,6 +427,35 @@ mod tests {
         assert_eq!(buffer.get_text_data_at(0, 0), Some("a"));
         assert_eq!(buffer.get_text_data_at(0, 1), Some("\u{4e2d}"));
         assert_eq!(buffer.get_text_data_at(0, 3), Some("b"));
+    }
+
+    #[test]
+    fn a_run_batches_ascii_and_wide_text_together() {
+        let mut terminal = Terminal::new();
+        terminal.process_str("ab\u{4e2d}\u{1f642}cd");
+
+        let buffer = terminal.page_manager_mut().active_page().buffer();
+        let buffer = buffer.read().unwrap();
+        assert_eq!(buffer.get_text_data_at(0, 0), Some("a"));
+        assert_eq!(buffer.get_text_data_at(0, 1), Some("b"));
+        assert_eq!(buffer.get_text_data_at(0, 2), Some("\u{4e2d}"));
+        assert_eq!(buffer.get_text_data_at(0, 4), Some("\u{1f642}"));
+        assert_eq!(buffer.get_text_data_at(0, 6), Some("c"));
+        assert_eq!(buffer.get_text_data_at(0, 7), Some("d"));
+    }
+
+    #[test]
+    fn an_accepted_c1_byte_is_a_control_not_text() {
+        let mut terminal = Terminal::new();
+        // DECAC1 makes C1 bytes ESC plus their 7-bit equivalent, so 0x9B here
+        // is CSI and must not be batched into the print run.
+        terminal.process_bytes(b"\x1b 7\x9b31mX");
+
+        let buffer = terminal.page_manager_mut().active_page().buffer();
+        let buffer = buffer.read().unwrap();
+        assert_eq!(buffer.get_text_data_at(0, 0), Some("X"));
+        let after = buffer.get_text_data_at(0, 1).unwrap_or("");
+        assert!(after.is_empty(), "the C1 byte was printed: {after:?}");
     }
 
     #[test]
