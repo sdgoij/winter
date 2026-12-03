@@ -1152,9 +1152,9 @@ API. Non-blocking I/O and signal forwarding belong to the input layer.
 
 ### Console host (ADR 097)
 
-The vendored DDK headers under `dep/Console/` are the ABI source. `condrv.h`
-and `conmsgl1.h` are ported as data first, so the layouts are pinned by tests
-before any FFI is written.
+The vendored DDK headers under `dep/Console/` are the ABI source. `condrv.h`,
+the three `conmsglN.h` layers and the Win32 structures they embed are ported as
+data first, so the layouts are pinned by tests before any FFI is written.
 
 - [x] `crates/types/src/wait_termination.rs` — `WaitTerminationReason`, the four
   wait reasons as flags
@@ -1165,6 +1165,13 @@ before any FFI is written.
   `CONSOLE_IO_*`/object-type constants and the IOCTL codes
 - [x] `crates/server/src/console_abi/conmsgl1.rs` — the layer-1 messages, the
   `ConsoleMsgL1` header + body union, and the API numbers
+- [x] `crates/server/src/console_abi/conmsgl2.rs` — the layer-2 messages, the
+  `ConsoleMsgL2` header + body union, and the API numbers
+- [x] `crates/server/src/console_abi/conmsgl3.rs` — the layer-3 messages, the
+  `ConsoleMsgL3` header + body union, and the API numbers
+- [x] `crates/server/src/console_abi/wincon.rs` — the Win32 console structures a
+  message body embeds (`SMALL_RECT`, `CHAR_INFO`, `POINT`, `RECT`,
+  `CONSOLE_SELECTION_INFO`)
 - [ ] `ApiMessage` and `ApiSorter` — the message (with its input/output buffers)
   and the size table over this ABI
 - [ ] `ConDrvDeviceComm`, `Entrypoints`, `WinNTControl`, the API/Io dispatchers,
