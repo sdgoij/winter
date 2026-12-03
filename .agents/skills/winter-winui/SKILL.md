@@ -473,8 +473,9 @@ shells share (GTK uses it too).
   tab was remote opens a local one instead of ending.
 - The sharing runtime is a background tokio runtime; nothing async touches the
   UI thread. `pump_share` drains its channel in `tick`.
-- Stopping is final for a pane (starting consumes the tee's command receiver),
-  and the host's size is fixed at start because `Tee::resize` never reaches it.
+- Stopping closes the current host; the tee keeps its command channel, so the
+  Share action starts a new session on the same pane. The host's size is fixed
+  at start because `Tee::resize` never reaches it.
 
 ## Do not
 

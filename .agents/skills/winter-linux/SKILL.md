@@ -297,8 +297,9 @@ shells share.
 - A share window's content grows after it is mapped (the ticket arrives once the
   endpoint binds), so `refresh` raises the default height; GTK does not grow a
   mapped toplevel by itself, and the first version clipped the buttons.
-- Stopping is final for a pane (starting consumes the tee's command receiver),
-  and the host's size is fixed at start because `Tee::resize` never reaches it.
+- Stopping closes the current host; the tee keeps its command channel, so the
+  Share action starts a new session on the same pane. The host's size is fixed
+  at start because `Tee::resize` never reaches it.
 
 ## Traps
 

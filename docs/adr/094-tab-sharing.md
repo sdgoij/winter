@@ -129,10 +129,10 @@ asserts, as `goats` does for its world budget.
   halves are landed: the `share` feature (off by default) adds
   `ctrl+shift+s`/`ctrl+shift+a`, the ticket/roster panel, the remote tab sized to
   the welcome, and the detach-not-close exit rule. `cocoa` follows.
-- Two limits are named rather than hidden. Stopping a session is final for that
-  pane (starting consumes the tee's command receiver, so a restart needs a new
-  tab), and the host's size is fixed at start because `Tee::resize` does not
-  reach the `Host`; the resize policy is a later milestone.
+- Stopping a session closes its host, but the tee keeps the command channel, so
+  the share action can start a new session on the same pane. The host's size is
+  still fixed at start because `Tee::resize` does not reach the `Host`; the
+  resize policy is a later milestone.
 - The host's `serve_keyframe` treats the call as the cut: output buffered before
   it is already in the keyframe and is dropped rather than replayed. A shell
   cannot take its keyframe at the join's exact sequence — it must wait for a

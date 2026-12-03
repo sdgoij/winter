@@ -503,8 +503,8 @@ roster and each viewer's role, a remote tab is a `Control` over
 `RemoteConnection` sized to the host's welcome, and a remote tab's exit detaches
 instead of closing the window. The shell's sharing runtime lives on a
 background tokio thread and the UI polls it in `tick`; keyframes are taken at a
-parser boundary. Two limits are named rather than hidden: stopping is final for
-a pane because starting consumes the tee's command receiver, and the host's size
+parser boundary. Stopping closes the host but the tee keeps its command
+channel, so the action can start a new session on the same pane; the host's size
 is fixed at start because `Tee::resize` does not reach the `Host`. `gtk4` then
 landed the same milestone on the same day: a share window bound to its pane, an
 attach window, the same ordered keyframe cut, and the same two limits. `cocoa`

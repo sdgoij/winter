@@ -106,8 +106,8 @@ pub struct Hosting {
     pub error: Option<String>,
     /// Whether binding has finished (successfully or not).
     pub started: bool,
-    /// Whether the user ended the session. A pane is shared at most once per
-    /// run, because starting the host consumes the tee's command receiver.
+    /// Whether the user ended the session. A stopped session can start a new
+    /// host on the same pane.
     pub stopped: bool,
 }
 

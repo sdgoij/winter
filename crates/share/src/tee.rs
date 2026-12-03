@@ -3,7 +3,8 @@
 //! [`Tee`] wraps a pane's real `Connection`. It is inert until sharing starts;
 //! after that, `drain_into` flushes remote input into the wrapped connection and
 //! tees output to the sharing task. Both happen on the frame-loop thread, so the
-//! pty stays single-owner (ADR 094).
+//! pty stays single-owner (ADR 094). A stop closes the current host but leaves
+//! the command channel open, so a later start makes the tee publish again.
 //!
 //! The frame loop polls [`TeeHandle::try_event`] each frame. A `Join` means it
 //! should take `Control::rehydration` at a parser boundary and call
@@ -14,7 +15,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use winter::term_connection::Connection;
 
@@ -29,6 +30,14 @@ pub(crate) enum Command {
     Refuse(JoinId, String),
     SetRole(String, Role),
     Stop,
+    /// Binds a new host on the tee's input queue and answers with its ticket.
+    Start {
+        reach: Reach,
+        name: String,
+        columns: u16,
+        rows: u16,
+        reply: oneshot::Sender<Result<String, Error>>,
+    },
 }
 
 /// The connection the frame loop owns.
@@ -52,7 +61,8 @@ pub struct TeeHandle {
 impl Tee {
     /// Wraps `inner`, returning the connection and the handle that starts
     /// sharing. Calling `start` on the handle at any later point is what makes
-    /// the tee publish; before that it is a plain pass-through.
+    /// the tee publish; before that it is a plain pass-through. A start after a
+    /// stop makes it publish again.
     pub fn new(inner: Box<dyn Connection>) -> (Tee, TeeHandle) {
         let (commands, receiver) = mpsc::unbounded_channel();
         let (event_sender, events) = mpsc::unbounded_channel();
@@ -121,17 +131,28 @@ impl Connection for Tee {
 }
 
 impl TeeHandle {
-    /// Starts a host on `reach` and returns its ticket.
-    ///
-    /// The first call takes the command channel; a second call has nothing to
-    /// start and returns [`Error::Closed`].
+    /// The first call spawns the command task; every call, including one after
+    /// [`stop`](Self::stop), binds a new host on the same tee.
     pub async fn start(&mut self, reach: Reach, name: &str, columns: u16, rows: u16) -> Result<String, Error> {
-        let commands = self.receiver.take().ok_or(Error::Closed)?;
-        let host = Host::start_on_with(reach, name, columns, rows, Arc::clone(&self.input)).await?;
-        let ticket = host.ticket();
-        self.active.store(true, Ordering::Relaxed);
-        tokio::spawn(run(host, commands, self.event_sender.clone(), Arc::clone(&self.active)));
-        Ok(ticket)
+        if let Some(receiver) = self.receiver.take() {
+            tokio::spawn(run(
+                receiver,
+                self.event_sender.clone(),
+                Arc::clone(&self.active),
+                Arc::clone(&self.input),
+            ));
+        }
+        let (reply, reply_rx) = oneshot::channel();
+        self.commands
+            .send(Command::Start {
+                reach,
+                name: name.to_string(),
+                columns,
+                rows,
+                reply,
+            })
+            .map_err(|_| Error::Closed)?;
+        reply_rx.await.map_err(|_| Error::Closed)?
     }
 
     /// The next host event, if one has arrived.
@@ -154,7 +175,8 @@ impl TeeHandle {
         let _ = self.commands.send(Command::SetRole(name.to_string(), role));
     }
 
-    /// Stops sharing; the wrapped connection keeps running.
+    /// Stops the current host; the wrapped connection keeps running and the
+    /// tee can [`start`](Self::start) a new one.
     pub fn stop(&self) {
         self.active.store(false, Ordering::Relaxed);
         let _ = self.commands.send(Command::Stop);
@@ -167,36 +189,68 @@ impl TeeHandle {
 }
 
 async fn run(
-    mut host: Host,
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
     active: Arc<AtomicBool>,
+    input: Arc<Mutex<VecDeque<Vec<u8>>>>,
 ) {
-    loop {
-        tokio::select! {
-            command = commands.recv() => match command {
-                Some(Command::Publish(bytes)) => host.publish(&bytes),
-                Some(Command::ServeKeyframe(id, bytes)) => {
-                    let _ = host.serve_keyframe(id, &bytes);
-                }
-                Some(Command::Refuse(id, reason)) => host.refuse_join(id, &reason),
-                Some(Command::SetRole(name, role)) => {
-                    host.set_role(&name, role);
-                }
-                Some(Command::Stop) | None => break,
-            },
-            event = host.next_event() => match event {
-                Some(event) => {
-                    if events.send(event).is_err() {
-                        break;
+    while let Some(command) = commands.recv().await {
+        let Command::Start {
+            reach,
+            name,
+            columns,
+            rows,
+            reply,
+        } = command
+        else {
+            // A publish or role change with no host: there is nothing to
+            // deliver it to.
+            continue;
+        };
+
+        let mut host = match Host::start_on_with(reach, &name, columns, rows, Arc::clone(&input)).await {
+            Ok(host) => host,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                continue;
+            }
+        };
+        active.store(true, Ordering::Relaxed);
+        let _ = reply.send(Ok(host.ticket()));
+
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    Some(Command::Publish(bytes)) => host.publish(&bytes),
+                    Some(Command::ServeKeyframe(id, bytes)) => {
+                        let _ = host.serve_keyframe(id, &bytes);
                     }
-                }
-                None => break,
-            },
+                    Some(Command::Refuse(id, reason)) => host.refuse_join(id, &reason),
+                    Some(Command::SetRole(name, role)) => {
+                        host.set_role(&name, role);
+                    }
+                    Some(Command::Start { reply, .. }) => {
+                        // The UI starts one host at a time; a start that races a
+                        // stop is refused rather than replacing the host.
+                        let _ = reply.send(Err(Error::Closed));
+                    }
+                    Some(Command::Stop) | None => break,
+                },
+                event = host.next_event() => match event {
+                    Some(event) => {
+                        if events.send(event).is_err() {
+                            host.close().await;
+                            return;
+                        }
+                    }
+                    None => break,
+                },
+            }
         }
+
+        active.store(false, Ordering::Relaxed);
+        host.close().await;
     }
-    active.store(false, Ordering::Relaxed);
-    host.close().await;
 }
 
 #[cfg(test)]
@@ -322,5 +376,31 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         assert!(!program.written().starts_with(b"nope"), "a viewer stayed silent");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_tee_starts_a_new_host() {
+        let program = Queue::default();
+        let (tee, mut handle) = Tee::new(Box::new(program.clone()));
+        let mut host_control = Control::new(Box::new(tee), (20, 5));
+        program.feed(b"first");
+        host_control.pump();
+
+        let first = handle.start(Reach::Direct, "host", 20, 5).await.expect("a ticket");
+        handle.stop();
+
+        // The stop is queued before the start, so the task closes the first host
+        // and binds a new one: a stopped pane can share again.
+        let second = handle
+            .start(Reach::Direct, "host", 20, 5)
+            .await
+            .expect("a second ticket");
+        assert_ne!(first, second);
+
+        let (mut client, _) = attach(&mut handle, &host_control.rehydration(), &second).await;
+        let remote = client.take_connection().expect("a connection");
+        let mut viewer = Control::new(Box::new(remote), (20, 5));
+        viewer.set_answer_queries(false);
+        pump_until(&mut viewer, "first").await;
     }
 }

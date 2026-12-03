@@ -508,8 +508,8 @@ impl ShareWindow {
                 "This pane cannot be shared in this session.".to_string()
             }
         } else if snapshot.stopped {
-            "Sharing has ended. The shell kept running; a pane is shared once per run, so a new \
-             session needs a new tab."
+            "Sharing has ended. The shell kept running; the Share action starts a new session \
+             for this pane."
                 .to_string()
         } else if !snapshot.started {
             "Starting\u{2026}".to_string()
@@ -639,8 +639,8 @@ fn pane_in(tabs: &Tabs<Tab>, id: PaneId) -> Option<&Pane> {
 }
 
 impl Shell {
-    /// Starts a host on the focused pane if it has none, and reports whether a
-    /// shareable pane was found.
+    /// Starts a host on the focused pane, restarts one that stopped, and reports
+    /// whether a shareable pane was found.
     pub(crate) fn start_sharing(&mut self) -> bool {
         let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut()) else {
             return false;
@@ -650,7 +650,8 @@ impl Shell {
         if pane.remote {
             return false;
         }
-        if pane.hosting.is_none() {
+        let restart = pane.hosting.as_ref().is_some_and(|hosting| hosting.stopped);
+        if pane.hosting.is_none() || restart {
             let Some(handle) = pane.tee.take() else {
                 return false;
             };
@@ -818,12 +819,20 @@ impl Shell {
             };
             hosting.started = true;
             match result {
-                Ok(_) if hosting.stopped => handle.stop(),
+                Ok(_) if hosting.stopped => {
+                    // The user stopped while the endpoint was binding. Keep the
+                    // handle: the tee yields a new session on the next start.
+                    handle.stop();
+                    pane.tee = Some(handle);
+                }
                 Ok(ticket) => {
                     hosting.ticket = Some(ticket);
                     pane.tee = Some(handle);
                 }
-                Err(error) => hosting.error = Some(error),
+                Err(error) => {
+                    hosting.error = Some(error);
+                    pane.tee = Some(handle);
+                }
             }
             return;
         }

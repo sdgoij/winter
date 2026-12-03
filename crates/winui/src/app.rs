@@ -3007,12 +3007,13 @@ impl Shell {
         }
     }
 
-    /// Starts sharing the focused pane, or opens its details once it is shared.
+    /// Starts sharing the focused pane, restarts it after a stop, or opens its
+    /// details once it is shared.
     ///
     /// The notice drawn over the pane is the always-visible surface: starting a
     /// share never opens a dialog, so a pane is never shared without the user
     /// seeing it. Invoking the action again on the shared pane opens the
-    /// ticket/roster dialog.
+    /// ticket/roster dialog; a stopped session starts a new host.
     #[cfg(feature = "share")]
     fn toggle_share(&mut self) {
         let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut()) else {
@@ -3023,12 +3024,8 @@ impl Shell {
         if pane.remote {
             return;
         }
-        if let Some(hosting) = pane.hosting.as_ref() {
-            // Stopping is final for a pane, so a session that has ended has no
-            // details to show.
-            if !hosting.stopped {
-                self.share_open = true;
-            }
+        if pane.hosting.as_ref().is_some_and(|hosting| !hosting.stopped) {
+            self.share_open = true;
             return;
         }
         let Some(handle) = pane.tee.take() else {
@@ -3238,12 +3235,20 @@ impl Shell {
             };
             hosting.started = true;
             match result {
-                Ok(_) if hosting.stopped => handle.stop(),
+                Ok(_) if hosting.stopped => {
+                    // The user stopped while the endpoint was binding. Keep the
+                    // handle: the tee yields a new session on the next start.
+                    handle.stop();
+                    pane.tee = Some(handle);
+                }
                 Ok(ticket) => {
                     hosting.ticket = Some(ticket);
                     pane.tee = Some(handle);
                 }
-                Err(error) => hosting.error = Some(error),
+                Err(error) => {
+                    hosting.error = Some(error);
+                    pane.tee = Some(handle);
+                }
             }
             return;
         }
@@ -5078,8 +5083,8 @@ fn share_panel(hosting: Option<&sharing_ui::Hosting>, remote: bool, sender: &Loc
         Some(hosting) if hosting.stopped => children.push(
             TextBlock::new()
                 .text(
-                    "Sharing has ended. The shell kept running; a pane is shared once per run, \
-                     so a new session needs a new tab.",
+                    "Sharing has ended. The shell kept running; the Share action starts a new \
+                     session for this pane.",
                 )
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
