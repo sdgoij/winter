@@ -16,6 +16,9 @@
 //!   compatibility shims
 //! - [`api_message_state`] — `ApiMessageState`, where one console API message is
 //!   in reading its request and writing its reply
+//! - [`console_abi`] — the driver's message ABI, from the vendored DDK headers:
+//!   `condrv` (IO structures and control codes) and `conmsgl1` (layer-1
+//!   requests)
 //! - [`pty`] — the pty façade: `PtySize`, `PtyCommand` and the platform `Pty`
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client
 //!
@@ -31,6 +34,7 @@ mod conpty;
 mod posix_pty;
 
 pub mod api_message_state;
+pub mod console_abi;
 pub mod console_shim_policy;
 pub mod device_comm;
 pub mod pty;
