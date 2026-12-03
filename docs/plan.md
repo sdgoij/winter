@@ -1189,8 +1189,12 @@ data first, so the layouts are pinned by tests before any FFI is written.
   client handles opened on the driver
 - [x] `crates/server/src/io_sorter.rs` — `IoSorter`, the routing from a driver
   IO to its routine; the routines are the `IoRoutines` boundary
-- [ ] `Entrypoints`, the API/Io dispatcher routines, the wait queue/block and
-  the handle tables — the rest of the `cfg(windows)` backend
+- [x] `crates/server/src/object_handle.rs` — `ConsoleHandleData`, a client
+  handle's access, sharing, type and read continuation
+- [x] `crates/server/src/object_header.rs` — `ConsoleObjectHeader`, the handle
+  count and the four share rules
+- [ ] `ProcessHandle`/`ProcessList`, the wait queue/block, `Entrypoints` and the
+  API/Io dispatcher routines — the rest of the `cfg(windows)` backend
 
 ### Cross-Platform PTY Abstraction
 

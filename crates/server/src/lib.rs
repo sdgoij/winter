@@ -21,6 +21,10 @@
 //! - [`api_sorter`] — `ApiSorter`, the request table, size validation and
 //!   dispatch
 //! - [`io_sorter`] — `IoSorter`, the routing from a driver IO to its routine
+//! - [`object_handle`] — `ConsoleHandleData`, one client handle on a console
+//!   object
+//! - [`object_header`] — `ConsoleObjectHeader`, the handle count and sharing
+//!   rules of one object
 //! - [`console_abi`] — the driver's message ABI, from the vendored DDK headers:
 //!   `condrv` (IO structures and control codes), `conmsgl1`, `conmsgl2` and
 //!   `conmsgl3` (the request layers) and `wincon` (the Win32 structures)
@@ -60,6 +64,8 @@ pub mod console_abi;
 pub mod console_shim_policy;
 pub mod device_comm;
 pub mod io_sorter;
+pub mod object_handle;
+pub mod object_header;
 pub mod pty;
 
 #[cfg(test)]

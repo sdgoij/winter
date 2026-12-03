@@ -13,6 +13,7 @@ description = "Console server — the API surface a client process talks to"
 conhost = []
 
 [dependencies]
+host.workspace = true
 types.workspace = true
 
 [target.'cfg(windows)'.dependencies]
