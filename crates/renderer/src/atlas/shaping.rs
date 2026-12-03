@@ -8,6 +8,16 @@ use crate::atlas::common::{FontId, ShapedGlyph};
 
 /// Turns text into glyphs for one font face.
 pub trait ShapingBackend {
+    /// Returns the face that has a glyph for `text`.
+    ///
+    /// The engine asks once per cell, before shaping, so a backend with
+    /// fallback can name a different face for each cell (a system fallback, as
+    /// DirectWrite provides, or a face chain). The default keeps every cell on
+    /// the primary face, which is what a single-face backend does.
+    fn face_for(&self, _text: &str) -> FontId {
+        FontId(0)
+    }
+
     /// Shapes `text` for `font`, returning its glyphs in display order.
     fn shape(&self, text: &str, font: FontId) -> Vec<ShapedGlyph>;
 }

@@ -10,15 +10,14 @@
 //! high-DPI monitor gets physical pixels rather than a stretched image.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use renderer::renderer::Renderer;
 use renderer::{
-    AtlasEngine, CellSizeInDIP, FontDueRasterizer, FontInfo, IBackend, RenderSettings, Settings, SharedBackend,
-    SoftwareBackend,
+    AtlasEngine, CellSizeInDIP, FontInfo, IBackend, RenderSettings, Settings, SharedBackend, SoftwareBackend,
 };
 use server::pty::{PtyCommand, PtySize};
 use term::input::{Key, MouseButton, MouseEvent, MouseEventKind, WheelAxis};
@@ -52,6 +51,7 @@ use super::settings::{SettingsCommand, SettingsMessage, SettingsWindow};
 use super::surface::Surface;
 use super::wheel::{self, Wheel};
 use super::wsl;
+use crate::font::{DwriteFonts, DwriteRasterizer, DwriteShaper};
 use winter::trace;
 #[cfg(feature = "share")]
 use winter_share::bridge as sharing_ui;
@@ -177,7 +177,7 @@ const CLOSE_HOVER_MIX: f32 = 0.18;
 const MAX_CELLS: i32 = 1024;
 
 /// Runs the WinUI 3 shell until its window closes.
-pub fn run() -> windows_core::Result<()> {
+pub fn run() -> core100::Result<()> {
     App::run_component::<Shell>(())
 }
 
@@ -529,7 +529,6 @@ pub(super) struct Shell {
     link_at: Option<(f64, f64)>,
     /// The message hook the wheel arrives through; kept alive for the session.
     _wheel: Option<Wheel>,
-    face: PathBuf,
     /// The face size in DIPs, from the settings file.
     font_size: f32,
     /// The cell size in physical pixels at the current composition scale.
@@ -695,13 +694,12 @@ impl Component for Shell {
         let settings = loaded.settings;
         let profiles = offered_profiles(&settings);
 
-        let face = face_path();
-        let fonts = font_setup(&face, font_size, 1.0, grid);
+        let fonts = font_setup(font_size, 1.0, grid);
         let cell = fonts.settings.font.cell_size;
 
         let panel = ElementRef::<SwapChainPanel>::new();
         let surface = Rc::new(RefCell::new(None::<Surface>));
-        let first_pane = spawn_pane(PaneId(0), &template, grid, font_size, 1.0, &face, &surface).expect("a shell");
+        let first_pane = spawn_pane(PaneId(0), &template, grid, font_size, 1.0, &surface).expect("a shell");
         let tab = Tab {
             id: 0,
             panes: vec![first_pane],
@@ -850,7 +848,6 @@ impl Component for Shell {
             link_hover: false,
             link_at: None,
             _wheel: None,
-            face,
             font_size,
             cell,
             scale: 1.0,
@@ -2033,15 +2030,10 @@ impl Shell {
                 continue;
             };
             for pane in &mut tab.panes {
-                let fonts = font_setup(&self.face, self.font_size, scale, pane.grid);
+                let fonts = font_setup(self.font_size, scale, pane.grid);
                 self.cell = fonts.settings.font.cell_size;
-                let (renderer, shared) = renderer_for(
-                    fonts,
-                    pane.grid,
-                    Rc::clone(&self.surface),
-                    &self.face,
-                    Rc::clone(&pane.offset),
-                );
+                let (renderer, shared) =
+                    renderer_for(fonts, pane.grid, Rc::clone(&self.surface), Rc::clone(&pane.offset));
                 pane.renderer = renderer;
                 pane.shared = shared;
             }
@@ -2407,15 +2399,7 @@ impl Shell {
     fn add_tab(&mut self, terminal: TerminalSettings) {
         let title = terminal.title.clone();
         let id = PaneId(self.next_pane);
-        let Some(pane) = spawn_pane(
-            id,
-            &terminal,
-            self.grid,
-            self.font_size,
-            self.scale,
-            &self.face,
-            &self.surface,
-        ) else {
+        let Some(pane) = spawn_pane(id, &terminal, self.grid, self.font_size, self.scale, &self.surface) else {
             return;
         };
         self.next_pane += 1;
@@ -2455,15 +2439,7 @@ impl Shell {
         };
 
         let id = PaneId(self.next_pane);
-        let Some(pane) = spawn_pane(
-            id,
-            &terminal,
-            cells,
-            self.font_size,
-            self.scale,
-            &self.face,
-            &self.surface,
-        ) else {
+        let Some(pane) = spawn_pane(id, &terminal, cells, self.font_size, self.scale, &self.surface) else {
             return;
         };
         let Some(tab) = self.tabs.active_mut() else {
@@ -3270,9 +3246,9 @@ impl Shell {
         // answer (ADR 094).
         control.set_answer_queries(false);
 
-        let fonts = font_setup(&self.face, self.font_size, self.scale, cells);
+        let fonts = font_setup(self.font_size, self.scale, cells);
         let offset = Rc::new(Cell::new((0, 0)));
-        let (renderer, shared) = renderer_for(fonts, cells, Rc::clone(&self.surface), &self.face, Rc::clone(&offset));
+        let (renderer, shared) = renderer_for(fonts, cells, Rc::clone(&self.surface), Rc::clone(&offset));
         self.next_pane += 1;
 
         let tab_id = self.next_tab;
@@ -4025,8 +4001,8 @@ fn pointer_cell(x: f64, y: f64, grid: (i32, i32), cell: (u16, u16), scale: f32) 
 struct Fonts {
     font: FontInfo,
     settings: Settings,
-    shaper: FontDueRasterizer,
-    rasterizer: FontDueRasterizer,
+    /// Faces, fallback and rasterisation, shared by the shaper and the backend.
+    dwrite: Rc<RefCell<DwriteFonts>>,
 }
 
 /// Starts a terminal and its renderer for one pane.
@@ -4036,7 +4012,6 @@ fn spawn_pane(
     cells: (i32, i32),
     font_size: f32,
     scale: f32,
-    face: &Path,
     surface: &Rc<RefCell<Option<Surface>>>,
 ) -> Option<Pane> {
     let session = spawn_shell(&terminal.command, pty_size(cells)).ok()?;
@@ -4047,9 +4022,9 @@ fn spawn_pane(
     let mut control = Control::new(connection, cells);
     control.apply_scheme(terminal.scheme.as_ref());
 
-    let fonts = font_setup(face, font_size, scale, cells);
+    let fonts = font_setup(font_size, scale, cells);
     let offset = Rc::new(Cell::new((0, 0)));
-    let (renderer, shared) = renderer_for(fonts, cells, Rc::clone(surface), face, Rc::clone(&offset));
+    let (renderer, shared) = renderer_for(fonts, cells, Rc::clone(surface), Rc::clone(&offset));
     Some(Pane {
         id,
         control,
@@ -4079,25 +4054,21 @@ fn renderer_for(
     fonts: Fonts,
     grid: (i32, i32),
     surface: Rc<RefCell<Option<Surface>>>,
-    face: &Path,
     offset: Rc<Cell<(i32, i32)>>,
 ) -> (Renderer<TerminalData>, Option<SharedBackend>) {
-    let Fonts {
-        font,
-        settings,
-        shaper,
-        rasterizer,
-    } = fonts;
+    let Fonts { font, settings, dwrite } = fonts;
 
     let (backend, shared): (Box<dyn IBackend>, Option<SharedBackend>) = if software_renderer() {
-        let shared = SharedBackend::new(SoftwareBackend::with_rasterizer(Box::new(rasterizer)));
+        let shared = SharedBackend::new(SoftwareBackend::with_rasterizer(Box::new(DwriteRasterizer(Rc::clone(
+            &dwrite,
+        )))));
         (Box::new(shared.clone()), Some(shared))
     } else {
-        (Box::new(GpuBackend::new(surface, offset, face)), None)
+        (Box::new(GpuBackend::new(surface, offset, Rc::clone(&dwrite))), None)
     };
 
     let mut engine = AtlasEngine::with_settings(settings, backend);
-    engine.set_shaping(Box::new(shaper));
+    engine.set_shaping(Box::new(DwriteShaper(dwrite)));
 
     let mut renderer = Renderer::new(
         TerminalData::new(font, RenderSettings::new(), grid.0, grid.1),
@@ -4118,23 +4089,25 @@ fn software_renderer() -> bool {
     }
 }
 
-/// Finds a monospace face and the metrics the atlas paints with at `scale`.
-fn font_setup(face: &Path, base_size: f32, scale: f32, grid: (i32, i32)) -> Fonts {
+/// Loads the faces the atlas paints with at `scale`.
+fn font_setup(base_size: f32, scale: f32, grid: (i32, i32)) -> Fonts {
     let scale = finite_scale(scale);
     let size = base_size * scale;
 
-    let shaper = FontDueRasterizer::from_file(face, size).expect("Consolas is installed");
-    let rasterizer = FontDueRasterizer::from_file(face, size).expect("Consolas is installed");
-
-    let advance = shaper.advance_width('M');
+    let dwrite = Rc::new(RefCell::new(
+        DwriteFonts::new(size).expect("DirectWrite and a monospace face are installed"),
+    ));
+    let family = dwrite.borrow().family().to_string();
+    let advance = dwrite.borrow().advance_of('M');
     let cell_w = (advance.ceil() as u16).max(1);
     let cell_h = (size * 1.25).ceil() as u16;
-    let descender = (size * 0.25).ceil().max(1.0) as u16;
+    let descender = dwrite.borrow().vertical_metrics().1.ceil().max(1.0) as u16;
+    let descender = descender.min(cell_h.saturating_sub(1)).max(1);
     let baseline = cell_h.saturating_sub(descender);
 
     let mut font = FontInfo::default();
     font.set_from_engine(
-        "Consolas".to_string(),
+        family.clone(),
         0,
         400,
         65001,
@@ -4148,7 +4121,7 @@ fn font_setup(face: &Path, base_size: f32, scale: f32, grid: (i32, i32)) -> Font
 
     let settings = Settings {
         font: renderer::FontSettings {
-            font_name: "Consolas".to_string(),
+            font_name: family,
             font_size: size,
             cell_size: (cell_w, cell_h),
             font_weight: 400,
@@ -4172,19 +4145,7 @@ fn font_setup(face: &Path, base_size: f32, scale: f32, grid: (i32, i32)) -> Font
         ..Settings::default()
     };
 
-    Fonts {
-        font,
-        settings,
-        shaper,
-        rasterizer,
-    }
-}
-
-/// The installed face the shell paints with.
-fn face_path() -> PathBuf {
-    PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
-        .join("Fonts")
-        .join("consola.ttf")
+    Fonts { font, settings, dwrite }
 }
 
 /// Hands the renderer the palette the pane paints with.

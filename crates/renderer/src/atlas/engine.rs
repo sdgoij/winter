@@ -20,7 +20,7 @@ use crate::render_engine::{RenderEngine, RenderResult, StartPaint};
 use crate::render_frame_info::{GridLineSet, RenderFrameInfo};
 use crate::render_settings::RenderSettings;
 
-use super::common::{FontId, FontSettings, GridLineRange, RenderingPayload, Settings, ShapedRow};
+use super::common::{FontSettings, GridLineRange, RenderingPayload, Settings, ShapedRow};
 use super::shaping::{CellShaping, ShapingBackend};
 
 /// Converts a `COLORREF` (`0x00BBGGRR`) to the bitmap's `0xAARRGGBB`.
@@ -290,8 +290,12 @@ impl RenderEngine for AtlasEngine {
         let mut column = u16::try_from(coord.x()).unwrap_or(0);
 
         for cluster in clusters {
-            let glyphs = self.shaping.shape(cluster.text(), FontId(0));
-            self.payload.rows[row].push_glyphs(FontId(0), &glyphs, column);
+            // The face is chosen per cell: a shaper with fallback picks the one
+            // that has the glyph, and the run records it so the backend draws
+            // with the same face that shaped it.
+            let font = self.shaping.face_for(cluster.text());
+            let glyphs = self.shaping.shape(cluster.text(), font);
+            self.payload.rows[row].push_glyphs(font, &glyphs, column);
             self.payload.rows[row].line_rendition = self.rendition;
 
             for _ in 0..cluster.columns().max(0) {
@@ -485,7 +489,7 @@ impl RenderEngine for AtlasEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atlas::common::MiscellaneousSettings;
+    use crate::atlas::common::{FontId, MiscellaneousSettings, ShapedGlyph};
     use crate::render_frame_info::GridLines;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -630,6 +634,43 @@ mod tests {
             .paint_buffer_line(&[Cluster::new("A", 1)], Point::new(0, 0), false)
             .expect("line");
         assert_eq!(engine.payload().rows[0].glyph_count(), 1);
+    }
+
+    /// A shaper that sends every non-ASCII cell to face 1.
+    struct FallbackShaper;
+
+    impl ShapingBackend for FallbackShaper {
+        fn face_for(&self, text: &str) -> FontId {
+            if !text.is_ascii() { FontId(1) } else { FontId(0) }
+        }
+
+        fn shape(&self, text: &str, _font: FontId) -> Vec<ShapedGlyph> {
+            text.chars()
+                .map(|ch| ShapedGlyph {
+                    glyph_index: u16::try_from(ch as u32).unwrap_or(0xFFFD),
+                    advance: 1.0,
+                    offset: (0.0, 0.0),
+                    color: None,
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn each_cluster_is_shaped_with_the_face_the_shaper_names() {
+        let (mut engine, _log) = engine();
+        engine.set_shaping(Box::new(FallbackShaper));
+        engine.paint_background().expect("background");
+        engine
+            .paint_buffer_line(&[Cluster::new("A", 1), Cluster::new("中", 2)], Point::new(0, 0), false)
+            .expect("line");
+
+        let row = &engine.payload().rows[0];
+        assert_eq!(row.mappings.len(), 2);
+        assert_eq!(row.mappings[0].font, FontId(0));
+        assert_eq!(row.mappings[1].font, FontId(1));
+        assert_eq!(row.glyph_indices[0], u16::from(b'A'));
+        assert_eq!(row.glyph_indices[1], u16::try_from('中' as u32).unwrap());
     }
 
     #[test]

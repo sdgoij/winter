@@ -174,9 +174,10 @@ tests pass.
   `winter`'s `sound` sink does the same for `Beep` (ADR 033); `napi`'s crate
   root declares one for the FFI glue `napi-derive` generates (ADR 084); the
   `winui`
-  shell's `surface`, `wheel`, `icon` and `profile_icon` modules do for Direct2D,
-  the wheel hook, the window icon and a program's icon (ADRs 041, 047, 058,
-  066); `cocoa` declares one for the AppKit and Metal boundary — its window,
+  shell's `surface`, `gpu`, `font`, `wheel`, `icon`, `profile_icon` and
+  `shell_exec` modules do for Direct2D and DirectWrite, the wheel hook, the
+  window icon, a program's icon and an extension's URL (ADRs 041, 047, 058, 063,
+  066, 086); `cocoa` declares one for the AppKit and Metal boundary — its window,
   menu, bitmap, layer and device calls (ADRs 072, 073); and `gtk4`'s `gl`
   module declares one for resolving libGL/libEGL's entry points and the OpenGL
   calls over GTK's context (ADR 076). The two

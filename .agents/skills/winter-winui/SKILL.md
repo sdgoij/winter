@@ -16,6 +16,7 @@ change it without rediscovering the traps.
 |---|---|
 | `app.rs` | `Shell` component, one pane tree per tab, the timer, chords, pointer and wheel dispatch |
 | `surface.rs` | D3D11 device, composition swap chain, Direct2D blit (permitted `unsafe`) |
+| `font.rs` | DirectWrite faces, system fallback (`MapCharacters`), shaping and the software rasteriser (permitted `unsafe`, ADR 063) |
 | `wheel.rs` | `WH_MOUSE_LL` hook and Shift state (permitted `unsafe`) |
 | `settings.rs` | The settings `ContentDialog` over `config::Draft` |
 | `extension.rs` | The extensions `Host`, the event pump and what the extensions dialog lists (ADR 086) |
@@ -481,7 +482,7 @@ shells share (GTK uses it too).
 
 - Add a second renderer, swap chain or pty pump thread. The connection is not
   `Send`; the timer polls every pty on the UI thread.
-- Put `unsafe` outside `surface.rs`, `gpu.rs`, `wheel.rs`, `cursor.rs`,
+- Put `unsafe` outside `surface.rs`, `gpu.rs`, `font.rs`, `wheel.rs`, `cursor.rs`,
   `icon.rs`, `profile_icon.rs` and `shell_exec.rs`; each call needs a `SAFETY:`
   note.
 - Put Windows-only logic in `input`, `view`, `tabs` or `term_control`.

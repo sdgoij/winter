@@ -30,7 +30,12 @@ registry.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
-windows-core = "0.100"
+# The UI framework's core (0.100) and the DirectWrite bindings' core (0.62) are
+# different crate versions. The DirectWrite `implement` macro expands to paths
+# through `windows_core`, so that name has to be 0.62; the framework's result
+# types are reached through the `core100` alias.
+core100 = { package = "windows-core", version = "0.100" }
+windows-core = "0.62"
 windows-numerics = "0.3.1"
 windows-reactor = { package = "windows-reactor-pre", version = "0.108" }
 windows = { version = "0.62", features = [

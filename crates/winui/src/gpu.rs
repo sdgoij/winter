@@ -10,7 +10,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use renderer::IBackend;
@@ -19,37 +18,38 @@ use renderer::atlas::common::{
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1SolidColorBrush};
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FACE_TYPE_TRUETYPE, DWRITE_FONT_SIMULATIONS_NONE, DWriteCreateFactory,
-    IDWriteFactory, IDWriteFontFace, IDWriteFontFile,
-};
-use windows::core::{HSTRING, Result};
 
 use super::surface::Surface;
+use crate::font::DwriteFonts;
 
 /// Cell metrics used when the payload carries none.
 const DEFAULT_CELL_WIDTH: u32 = 8;
 const DEFAULT_CELL_HEIGHT: u32 = 16;
 
-/// The GPU backend: the pane's D3D device, one brush and one font face.
+/// The GPU backend: the pane's D3D device, one brush and the face set the
+/// shaper resolved.
 pub struct GpuBackend {
     surface: Rc<RefCell<Option<Surface>>>,
     /// Where this pane's grid sits in the swap chain, in device pixels.
     offset: Rc<Cell<(i32, i32)>>,
-    face_path: PathBuf,
-    face: Option<IDWriteFontFace>,
+    /// The faces the shaper used, so a run is drawn with the face that shaped
+    /// it; fallback faces live here too.
+    fonts: Rc<RefCell<DwriteFonts>>,
     brush: Option<ID2D1SolidColorBrush>,
     images: HashMap<u64, ID2D1Bitmap1>,
 }
 
 impl GpuBackend {
     /// Creates a backend that paints into `surface` once the panel has one.
-    pub fn new(surface: Rc<RefCell<Option<Surface>>>, offset: Rc<Cell<(i32, i32)>>, face_path: &Path) -> Self {
+    pub fn new(
+        surface: Rc<RefCell<Option<Surface>>>,
+        offset: Rc<Cell<(i32, i32)>>,
+        fonts: Rc<RefCell<DwriteFonts>>,
+    ) -> Self {
         Self {
             surface,
             offset,
-            face_path: face_path.to_path_buf(),
-            face: None,
+            fonts,
             brush: None,
             images: HashMap::new(),
         }
@@ -59,9 +59,6 @@ impl GpuBackend {
         if self.brush.is_none() {
             self.brush = surface.create_solid_brush().ok();
             surface.set_grayscale_text();
-        }
-        if self.face.is_none() {
-            self.face = create_font_face(&self.face_path).ok();
         }
     }
 
@@ -109,44 +106,54 @@ impl GpuBackend {
             (offset_x, offset_y),
         );
 
-        // 3. Text, one run per colour change so SGR colours stay on their cells.
-        let Some(face) = self.face.as_ref() else {
-            return;
-        };
+        // 3. Text, one run per colour change so SGR colours stay on their cells,
+        //    and one face per run so a fallback cell is drawn with the face that
+        //    shaped it.
         let em_size = payload.settings.font.font_size;
         let baseline = baseline(payload, cell_height);
         for (row_index, row) in payload.rows.iter().enumerate() {
             let row_index = row_index as u16;
             let origin_y = row_index as f32 * cell_height as f32 + baseline as f32;
-            let mut start = 0;
-            while start < row.glyph_indices.len() {
-                let colour = cell_colors(payload, row.glyph_columns[start], row_index).1;
-                let mut end = start + 1;
-                while end < row.glyph_indices.len()
-                    && cell_colors(payload, row.glyph_columns[end], row_index).1 == colour
-                {
-                    end += 1;
-                }
-
-                let mut advances = Vec::with_capacity(end - start);
-                for index in start..end {
-                    let column = row.glyph_columns[index];
-                    let next = if index + 1 < end {
-                        row.glyph_columns[index + 1]
-                    } else {
-                        column + 1
-                    };
-                    advances.push(f32::from(next.saturating_sub(column)) * cell_width as f32);
-                }
-
-                let origin = windows_numerics::Vector2 {
-                    X: f32::from(row.glyph_columns[start]) * cell_width as f32 + offset_x as f32,
-                    Y: origin_y + offset_y as f32,
+            for mapping in &row.mappings {
+                let Some(face) = self.fonts.borrow().face(mapping.font) else {
+                    continue;
                 };
-                surface.set_brush_color(&brush, color_from_argb(colour));
-                let _ =
-                    surface.draw_glyph_run(&brush, origin, face, em_size, &row.glyph_indices[start..end], &advances);
-                start = end;
+                let from = mapping.glyphs_from;
+                let to = mapping.glyphs_to.min(row.glyph_indices.len());
+                let mut start = from;
+                while start < to {
+                    let colour = cell_colors(payload, row.glyph_columns[start], row_index).1;
+                    let mut end = start + 1;
+                    while end < to && cell_colors(payload, row.glyph_columns[end], row_index).1 == colour {
+                        end += 1;
+                    }
+
+                    let mut advances = Vec::with_capacity(end - start);
+                    for index in start..end {
+                        let column = row.glyph_columns[index];
+                        let next = if index + 1 < end {
+                            row.glyph_columns[index + 1]
+                        } else {
+                            column.saturating_add(1)
+                        };
+                        advances.push(f32::from(next.saturating_sub(column)) * cell_width as f32);
+                    }
+
+                    let origin = windows_numerics::Vector2 {
+                        X: f32::from(row.glyph_columns[start]) * cell_width as f32 + offset_x as f32,
+                        Y: origin_y + offset_y as f32,
+                    };
+                    surface.set_brush_color(&brush, color_from_argb(colour));
+                    let _ = surface.draw_glyph_run(
+                        &brush,
+                        origin,
+                        &face,
+                        em_size,
+                        &row.glyph_indices[start..end],
+                        &advances,
+                    );
+                    start = end;
+                }
             }
         }
 
@@ -187,7 +194,6 @@ impl GpuBackend {
 
 impl IBackend for GpuBackend {
     fn release_resources(&mut self) {
-        self.face = None;
         self.brush = None;
         self.images.clear();
     }
@@ -215,25 +221,6 @@ impl IBackend for GpuBackend {
 
     fn requires_continuous_redraw(&mut self) -> bool {
         false
-    }
-}
-
-/// Loads the pane's font file as a DirectWrite face.
-fn create_font_face(path: &Path) -> Result<IDWriteFontFace> {
-    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-    let path = HSTRING::from(path.to_string_lossy().as_ref());
-    // SAFETY: the path is a valid HSTRING for the duration of the call, and no
-    // last-write time is requested.
-    let file: IDWriteFontFile = unsafe { factory.CreateFontFileReference(&path, None)? };
-    // SAFETY: the file is a live font file reference; face zero is the face the
-    // shell asked for.
-    unsafe {
-        factory.CreateFontFace(
-            DWRITE_FONT_FACE_TYPE_TRUETYPE,
-            &[Some(file)],
-            0,
-            DWRITE_FONT_SIMULATIONS_NONE,
-        )
     }
 }
 

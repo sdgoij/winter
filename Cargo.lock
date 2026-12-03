@@ -6139,6 +6139,7 @@ dependencies = [
  "utils",
  "windows",
  "windows-core 0.100.0",
+ "windows-core 0.62.2",
  "windows-numerics",
  "windows-reactor-pre",
  "windows-sys 0.61.2",

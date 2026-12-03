@@ -160,29 +160,37 @@ impl SoftwareBackend {
         let baseline = baseline(payload, cell_height);
 
         for (row_index, row) in payload.rows.iter().enumerate() {
-            for (glyph, &column) in row.glyph_indices.iter().zip(&row.glyph_columns) {
-                let (_, foreground) = cell_colors(payload, column, row_index as u16);
-                let Some(bitmap) = rasterizer.rasterize(FontId(0), *glyph) else {
-                    continue;
-                };
+            // Glyphs are grouped by face; a cell that fell back to another
+            // face must be rasterised from that face, not from the primary.
+            for mapping in &row.mappings {
+                let from = mapping.glyphs_from;
+                let to = mapping.glyphs_to.min(row.glyph_indices.len());
+                for index in from..to {
+                    let glyph = row.glyph_indices[index];
+                    let column = row.glyph_columns[index];
+                    let (_, foreground) = cell_colors(payload, column, row_index as u16);
+                    let Some(bitmap) = rasterizer.rasterize(mapping.font, glyph) else {
+                        continue;
+                    };
 
-                let (origin_x, origin_y) = glyph_origin(
-                    column,
-                    row_index as u16,
-                    cell_width,
-                    cell_height,
-                    baseline,
-                    bitmap.left,
-                    bitmap.top,
-                );
+                    let (origin_x, origin_y) = glyph_origin(
+                        column,
+                        row_index as u16,
+                        cell_width,
+                        cell_height,
+                        baseline,
+                        bitmap.left,
+                        bitmap.top,
+                    );
 
-                for y in 0..bitmap.height {
-                    for x in 0..bitmap.width {
-                        let index = y as usize * bitmap.width as usize + x as usize;
-                        if let Some(&coverage) = bitmap.coverage.get(index)
-                            && coverage > 0
-                        {
-                            self.blend_pixel(origin_x + x as i32, origin_y + y as i32, foreground, coverage);
+                    for y in 0..bitmap.height {
+                        for x in 0..bitmap.width {
+                            let pixel = y as usize * bitmap.width as usize + x as usize;
+                            if let Some(&coverage) = bitmap.coverage.get(pixel)
+                                && coverage > 0
+                            {
+                                self.blend_pixel(origin_x + x as i32, origin_y + y as i32, foreground, coverage);
+                            }
                         }
                     }
                 }
@@ -389,6 +397,42 @@ mod tests {
         assert_eq!(backend.pixel(0, 12), Some(0xFFFF_FFFF));
         assert_eq!(backend.pixel(0, 0), Some(0xFF00_0000));
         assert_eq!(backend.pixel(8, 12), Some(0xFF00_0000));
+    }
+
+    #[test]
+    fn a_fallback_run_is_rasterised_with_its_own_face() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use crate::atlas::common::ShapedGlyph;
+
+        /// Records which face each glyph was rasterised from.
+        struct Recorder(Rc<RefCell<Vec<(FontId, u16)>>>);
+
+        impl GlyphRasterizer for Recorder {
+            fn rasterize(&mut self, font: FontId, glyph_index: u16) -> Option<GlyphBitmap> {
+                self.0.borrow_mut().push((font, glyph_index));
+                None
+            }
+        }
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut backend = SoftwareBackend::with_rasterizer(Box::new(Recorder(Rc::clone(&seen))));
+        let mut payload = payload();
+        payload.rows[0].push_glyphs(
+            FontId(1),
+            &[ShapedGlyph {
+                glyph_index: 0x4E2D,
+                advance: 2.0,
+                offset: (0.0, 0.0),
+                color: None,
+            }],
+            1,
+        );
+
+        backend.render(&mut payload);
+
+        assert_eq!(*seen.borrow(), vec![(FontId(0), u16::from(b'A')), (FontId(1), 0x4E2D)]);
     }
 
     #[test]

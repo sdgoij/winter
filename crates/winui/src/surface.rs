@@ -14,9 +14,10 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext,
-    ID2D1Factory1, ID2D1Image, ID2D1SolidColorBrush,
+    D2D1_COLOR_BITMAP_GLYPH_SNAP_OPTION_DEFAULT, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap,
+    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1DeviceContext7, ID2D1Factory1, ID2D1Image,
+    ID2D1SolidColorBrush, ID2D1SvgGlyphStyle,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
@@ -43,6 +44,10 @@ pub struct Surface {
     _d2d_device: ID2D1Device,
     swap_chain: IDXGISwapChain1,
     context: ID2D1DeviceContext,
+    /// The same context as a device context 7, which is where Direct2D draws a
+    /// glyph run with its colour font bitmaps. `None` on a runtime without it,
+    /// where the run is drawn as outlines instead.
+    colored: Option<ID2D1DeviceContext7>,
     _target: Option<ID2D1Bitmap1>,
     width: u32,
     height: u32,
@@ -104,6 +109,7 @@ impl Surface {
         let d2d_device = unsafe { d2d_factory.CreateDevice(&dxgi)? };
         // SAFETY: the options value is a defined constant.
         let context = unsafe { d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? };
+        let colored = context.cast::<ID2D1DeviceContext7>().ok();
 
         let target = create_target(&context, &swap_chain)?;
 
@@ -113,6 +119,7 @@ impl Surface {
             _d2d_device: d2d_device,
             swap_chain,
             context,
+            colored,
             _target: Some(target),
             width,
             height,
@@ -173,14 +180,12 @@ impl Surface {
     }
 
     /// Returns the swap chain as the interface `windows-reactor` attaches.
-    pub fn swap_chain(&self) -> windows_core::IUnknown {
+    pub fn swap_chain(&self) -> core100::IUnknown {
         let raw = self.swap_chain.as_raw();
         // SAFETY: a live COM interface is never null; `to_owned` calls `AddRef`,
         // so the returned handle owns a reference of its own.
         let borrowed = unsafe {
-            windows_core::InterfaceRef::<windows_core::IUnknown>::from_raw(
-                NonNull::new(raw).expect("a swap chain is non-null"),
-            )
+            core100::InterfaceRef::<core100::IUnknown>::from_raw(NonNull::new(raw).expect("a swap chain is non-null"))
         };
         borrowed.to_owned()
     }
@@ -416,10 +421,25 @@ impl Surface {
             bidiLevel: 0,
         };
         // SAFETY: the run borrows the two slices for the duration of the call,
-        // and the brush belongs to this context's device.
+        // and the brush belongs to this context's device. The colour-aware
+        // entry point renders a colour font's bitmaps; the plain one renders
+        // its outline glyph and is the fallback on an older runtime.
         unsafe {
-            self.context
-                .DrawGlyphRun(origin, &run, None, brush, DWRITE_MEASURING_MODE_NATURAL);
+            if let Some(colored) = self.colored.as_ref() {
+                colored.DrawGlyphRunWithColorSupport(
+                    origin,
+                    &run,
+                    None,
+                    brush,
+                    None::<&ID2D1SvgGlyphStyle>,
+                    0,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                    D2D1_COLOR_BITMAP_GLYPH_SNAP_OPTION_DEFAULT,
+                );
+            } else {
+                self.context
+                    .DrawGlyphRun(origin, &run, None, brush, DWRITE_MEASURING_MODE_NATURAL);
+            }
         }
         Ok(())
     }
