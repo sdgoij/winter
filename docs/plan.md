@@ -1103,9 +1103,17 @@ and `tracing` follow. Each module lands with its tests and its declaration in
 
 ### Screen Buffer Management
 
-- [ ] `tests/host/scrollbar_state.rs` — Scrollbar computation for various buffer/window sizes
-- [ ] `tests/host/buffer_switching.rs` — Alternate/main buffer switching
-- [ ] `tests/host/font_updates.rs` — Font changes propagate correctly
+These exercise the scrollbar and control that live in `winter`, so they land in
+`crates/winter/tests/` rather than a separate `tests/` crate.
+
+- [x] `crates/winter/tests/scrollbar_state.rs` — the thumb's fractions and
+  pixels across document, viewport and track sizes, the press/drag mapping, and
+  the prompt-mark ticks
+- [x] `crates/winter/tests/buffer_switching.rs` — the alternate screen starts
+  blank, is discarded on leave, and the main screen returns across repeated
+  round trips
+- [x] `crates/winter/tests/font_updates.rs` — a cell-size change reaches the
+  grid and the backend, and text written after it wraps at the new width
 
 ---
 
