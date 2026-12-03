@@ -138,11 +138,19 @@ jobs:
       - name: Build the archives and the published registry
         run: cargo run -p registry --bin registry-publish -- extensions _site/extensions
       - uses: actions/configure-pages@v5
+      # The artifact is named for the run attempt, because `deploy-pages`
+      # requires exactly one artifact of the name it is given across *all*
+      # attempts of the run. With the default name a failed deploy leaves its
+      # artifact behind, and the re-run that was meant to recover reports
+      # "Multiple artifacts named github-pages".
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
+          name: github-pages-${{ github.run_attempt }}
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
 
   # Everything below is a release, and a release is a tag. `if` on every job
   # keeps a push to `main` from spending four more runners.
