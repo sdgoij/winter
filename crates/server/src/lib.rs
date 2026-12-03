@@ -20,6 +20,7 @@
 //!   that serve it
 //! - [`api_sorter`] — `ApiSorter`, the request table, size validation and
 //!   dispatch
+//! - [`io_sorter`] — `IoSorter`, the routing from a driver IO to its routine
 //! - [`console_abi`] — the driver's message ABI, from the vendored DDK headers:
 //!   `condrv` (IO structures and control codes), `conmsgl1`, `conmsgl2` and
 //!   `conmsgl3` (the request layers) and `wincon` (the Win32 structures)
@@ -58,6 +59,7 @@ pub mod api_sorter;
 pub mod console_abi;
 pub mod console_shim_policy;
 pub mod device_comm;
+pub mod io_sorter;
 pub mod pty;
 
 #[cfg(test)]

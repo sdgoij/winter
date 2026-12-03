@@ -1187,8 +1187,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `NtOpenFile` lookup, with `UnicodeString` and `ObjectAttributes`
 - [x] `crates/server/src/device_handle.rs` — `DeviceHandle`, the server and
   client handles opened on the driver
-- [ ] `Entrypoints`, the API/Io dispatchers, the wait queue/block and the
-  handle tables — the rest of the `cfg(windows)` backend
+- [x] `crates/server/src/io_sorter.rs` — `IoSorter`, the routing from a driver
+  IO to its routine; the routines are the `IoRoutines` boundary
+- [ ] `Entrypoints`, the API/Io dispatcher routines, the wait queue/block and
+  the handle tables — the rest of the `cfg(windows)` backend
 
 ### Cross-Platform PTY Abstraction
 

@@ -125,7 +125,7 @@ impl ApiMessagePacket {
 }
 
 /// A completed console IO with a zeroed status, upstream's `CD_IO_COMPLETE{}`.
-fn zeroed_complete() -> CdIoComplete {
+pub(crate) fn zeroed_complete() -> CdIoComplete {
     CdIoComplete {
         identifier: Luid::INVALID,
         io_status: IoStatusBlock {
@@ -183,6 +183,14 @@ impl<'a> ApiMessage<'a> {
     /// The message header, for the driver and for tests to fill.
     pub fn header_mut(&mut self) -> &mut ConsoleMsgHeader {
         self.packet.header_mut()
+    }
+
+    /// The layer-1 body, for the routines that amend it before replying.
+    #[allow(unsafe_code)]
+    pub fn body_l1_mut(&mut self) -> &mut ConsoleMsgBodyL1 {
+        // SAFETY: the body follows the header in the request arm; the packet is
+        // zeroed on construction and the driver fills the arm the header names.
+        unsafe { &mut self.packet.payload.message.body.l1 }
     }
 
     /// `ReadMessageInput`. Reads `buffer.len()` bytes starting `offset` bytes

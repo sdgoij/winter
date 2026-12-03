@@ -28,6 +28,8 @@ impl HResult {
     pub const E_UNEXPECTED: Self = Self(0x8000_FFFFu32 as i32);
     /// `E_HANDLE`, an invalid handle.
     pub const E_HANDLE: Self = Self(0x8007_0006u32 as i32);
+    /// `E_NOT_VALID_STATE`, an operation against corrupt or closed state.
+    pub const E_NOT_VALID_STATE: Self = Self(0x8007_0009u32 as i32);
 
     /// Whether the result reports success, upstream's `SUCCEEDED`.
     pub const fn is_success(self) -> bool {
