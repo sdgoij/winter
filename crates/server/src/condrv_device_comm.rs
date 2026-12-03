@@ -90,7 +90,7 @@ impl IDeviceComm for ConDrvDeviceComm {
         )
     }
 
-    fn read_io(&self, reply: Option<&ApiMessage<'_>>, message: &mut ApiMessage<'_>) -> HResult {
+    fn read_io(&self, reply: Option<&ApiMessage>, message: &mut ApiMessage) -> HResult {
         let (input, input_size) = match reply {
             Some(reply) => (
                 ptr::from_ref(&reply.complete).cast::<c_void>(),

@@ -20,6 +20,7 @@
 
 use core::ffi::c_void;
 use core::ptr;
+use std::rc::Rc;
 
 use types::{HResult, NtStatus};
 
@@ -30,6 +31,7 @@ use crate::console_abi::condrv::{
 };
 use crate::console_abi::conmsgl1::ConsoleMsgBodyL1;
 use crate::console_abi::conmsgl1::ConsoleMsgHeader;
+use crate::console_abi::conmsgl1::{ConsoleGetConsoleInputMsg, ConsoleReadConsoleMsg, ConsoleWriteConsoleMsg};
 use crate::console_abi::conmsgl2::{ConsoleCreateScreenBufferMsg, ConsoleMsgBodyL2};
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
 use crate::device_comm::IDeviceComm;
@@ -142,21 +144,24 @@ pub(crate) fn zeroed_complete() -> CdIoComplete {
 
 /// `CONSOLE_API_MSG`, one console API request and the buffers serving it.
 #[derive(Clone)]
-pub struct ApiMessage<'a> {
+pub struct ApiMessage {
     /// `Complete`, the completion returned to the driver.
     pub complete: CdIoComplete,
     /// `State`, the read and write positions.
     pub state: ApiMessageState,
     /// `Descriptor` and the request payload.
     pub packet: ApiMessagePacket,
-    device_comm: &'a dyn IDeviceComm,
+    device_comm: Rc<dyn IDeviceComm>,
     input_buffer: Option<Vec<u8>>,
     output_buffer: Option<Vec<u8>>,
 }
 
-impl<'a> ApiMessage<'a> {
+impl ApiMessage {
     /// `CONSOLE_API_MSG()`, with the device comm the message is served through.
-    pub fn new(device_comm: &'a dyn IDeviceComm) -> Self {
+    ///
+    /// Upstream holds a raw pointer. The port shares ownership instead, so a
+    /// message copied into a wait block keeps the comm alive.
+    pub fn new(device_comm: Rc<dyn IDeviceComm>) -> Self {
         Self {
             complete: zeroed_complete(),
             state: ApiMessageState::default(),
@@ -191,6 +196,59 @@ impl<'a> ApiMessage<'a> {
         // SAFETY: the body follows the header in the request arm; the packet is
         // zeroed on construction and the driver fills the arm the header names.
         unsafe { &mut self.packet.payload.message.body.l1 }
+    }
+
+    /// The `GetConsoleInput` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_input(&self) -> ConsoleGetConsoleInputMsg {
+        // SAFETY: the header names the arm, and the packet is zeroed then filled
+        // by the driver.
+        unsafe { self.packet.payload.message.body.l1.get_console_input }
+    }
+
+    /// The `GetConsoleInput` body, for amending the reply.
+    #[allow(unsafe_code)]
+    pub fn get_console_input_mut(&mut self) -> &mut ConsoleGetConsoleInputMsg {
+        // SAFETY: as `get_console_input`.
+        unsafe { &mut self.packet.payload.message.body.l1.get_console_input }
+    }
+
+    /// The `ReadConsole` body.
+    #[allow(unsafe_code)]
+    pub fn read_console(&self) -> ConsoleReadConsoleMsg {
+        // SAFETY: as `get_console_input`.
+        unsafe { self.packet.payload.message.body.l1.read_console }
+    }
+
+    /// The `ReadConsole` body, for amending the reply.
+    #[allow(unsafe_code)]
+    pub fn read_console_mut(&mut self) -> &mut ConsoleReadConsoleMsg {
+        // SAFETY: as `get_console_input`.
+        unsafe { &mut self.packet.payload.message.body.l1.read_console }
+    }
+
+    /// The `WriteConsole` body.
+    #[allow(unsafe_code)]
+    pub fn write_console(&self) -> ConsoleWriteConsoleMsg {
+        // SAFETY: as `get_console_input`.
+        unsafe { self.packet.payload.message.body.l1.write_console }
+    }
+
+    /// The `WriteConsole` body, for amending the reply.
+    #[allow(unsafe_code)]
+    pub fn write_console_mut(&mut self) -> &mut ConsoleWriteConsoleMsg {
+        // SAFETY: as `get_console_input`.
+        unsafe { &mut self.packet.payload.message.body.l1.write_console }
+    }
+
+    /// The reply payload, once `get_output_buffer` has allocated it.
+    pub fn output_buffer(&self) -> Option<&[u8]> {
+        self.output_buffer.as_deref()
+    }
+
+    /// `CompleteIo` through the device comm the message was created with.
+    pub fn complete_io(&self) -> HResult {
+        self.device_comm.complete_io(&self.complete)
     }
 
     /// `ReadMessageInput`. Reads `buffer.len()` bytes starting `offset` bytes
@@ -295,16 +353,16 @@ mod tests {
     use crate::test_device::{Operation, TestDevice};
     use core::mem::size_of;
 
-    fn message_with_request(device: &TestDevice, input_size: u32, output_size: u32) -> ApiMessage<'_> {
-        let mut message = ApiMessage::new(device);
+    fn message_with_request(device: &Rc<TestDevice>, input_size: u32, output_size: u32) -> ApiMessage {
+        let mut message = ApiMessage::new(device.clone());
         message.packet.descriptor.input_size = input_size;
         message.packet.descriptor.output_size = output_size;
         message
     }
     #[test]
     fn a_new_message_is_zeroed_and_empty() {
-        let device = TestDevice::default();
-        let message = ApiMessage::new(&device);
+        let device = Rc::new(TestDevice::default());
+        let message = ApiMessage::new(device.clone());
 
         assert_eq!(message.state, ApiMessageState::default());
         assert_eq!(message.packet.descriptor, CdIoDescriptor::default());
@@ -327,10 +385,10 @@ mod tests {
 
     #[test]
     fn the_input_buffer_reads_what_the_request_left() {
-        let device = TestDevice {
+        let device = Rc::new(TestDevice {
             fill: 0xab,
             ..TestDevice::default()
-        };
+        });
         let mut message = message_with_request(&device, 32, 0);
         message.state.read_offset = 8;
 
@@ -354,7 +412,7 @@ mod tests {
 
     #[test]
     fn the_input_buffer_is_read_once() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let mut message = message_with_request(&device, 16, 0);
 
         let _ = message.get_input_buffer();
@@ -365,7 +423,7 @@ mod tests {
 
     #[test]
     fn an_offset_past_the_request_is_a_failure() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let mut message = message_with_request(&device, 16, 16);
         message.state.read_offset = 17;
 
@@ -375,7 +433,7 @@ mod tests {
 
     #[test]
     fn the_output_buffer_is_sized_and_zeroed() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let mut message = message_with_request(&device, 0, 16);
         message.state.write_offset = 4;
 
@@ -390,7 +448,7 @@ mod tests {
 
     #[test]
     fn an_offset_past_the_reply_is_a_failure() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let mut message = message_with_request(&device, 0, 16);
         message.state.write_offset = 17;
 
@@ -399,7 +457,7 @@ mod tests {
 
     #[test]
     fn releasing_a_successful_reply_writes_it() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let mut message = message_with_request(&device, 0, 16);
         message.state.write_offset = 4;
 
@@ -424,7 +482,7 @@ mod tests {
 
     #[test]
     fn releasing_a_failed_reply_writes_nothing() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let mut message = message_with_request(&device, 0, 16);
 
         let _ = message.get_output_buffer();
@@ -437,7 +495,7 @@ mod tests {
 
     #[test]
     fn releasing_forgets_the_input_buffer() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let mut message = message_with_request(&device, 8, 0);
 
         let _ = message.get_input_buffer();
@@ -450,7 +508,7 @@ mod tests {
 
     #[test]
     fn reading_an_offset_starts_from_the_read_position() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let mut message = message_with_request(&device, 0, 0);
         message.state.read_offset = 12;
 
@@ -463,8 +521,8 @@ mod tests {
 
     #[test]
     fn the_reply_status_and_information_are_set() {
-        let device = TestDevice::default();
-        let mut message = ApiMessage::new(&device);
+        let device = Rc::new(TestDevice::default());
+        let mut message = ApiMessage::new(device.clone());
 
         message.set_reply_status(NtStatus::BUFFER_TOO_SMALL);
         message.set_reply_information(0x1234);
@@ -475,7 +533,7 @@ mod tests {
 
     #[test]
     fn a_clone_owns_its_buffers() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let mut message = message_with_request(&device, 8, 8);
 
         let _ = message.get_input_buffer();

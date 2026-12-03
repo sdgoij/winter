@@ -33,7 +33,7 @@ pub trait IDeviceComm {
 
     /// `ReadIo`. Blocks for the next client request, completing `reply` if it
     /// is still pending, and fills `message` with the request.
-    fn read_io(&self, reply: Option<&ApiMessage<'_>>, message: &mut ApiMessage<'_>) -> HResult;
+    fn read_io(&self, reply: Option<&ApiMessage>, message: &mut ApiMessage) -> HResult;
 
     /// `CompleteIo`. Returns a finished message to the driver.
     fn complete_io(&self, completion: &CdIoComplete) -> HResult;

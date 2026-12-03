@@ -490,11 +490,11 @@ static LAYER_TABLE: [&[ApiDescriptor]; 3] = [&LAYER1, &LAYER2, &LAYER3];
 pub trait ApiRoutines {
     /// Calls one routine, returning its `HRESULT` and whether the reply will
     /// pend, upstream's `ReplyPending`.
-    fn call(&self, routine: ConsoleApiRoutine, message: &mut ApiMessage<'_>) -> (HResult, bool);
+    fn call(&self, routine: ConsoleApiRoutine, message: &mut ApiMessage) -> (HResult, bool);
 }
 
 /// The reply body's address, upstream's `&Message->u`.
-fn reply_body_pointer(message: &mut ApiMessage<'_>) -> *mut c_void {
+fn reply_body_pointer(message: &mut ApiMessage) -> *mut c_void {
     let payload = ptr::addr_of_mut!(message.packet.payload) as *mut u8;
     payload.wrapping_add(size_of::<ConsoleMsgHeader>()).cast::<c_void>()
 }
@@ -506,10 +506,10 @@ impl ApiSorter {
     /// `ConsoleDispatchRequest`. Validates the request, dispatches it, and
     /// returns the message when it may be completed inline. `None` means the
     /// routine will complete it later.
-    pub fn console_dispatch_request<'message, 'comm>(
+    pub fn console_dispatch_request<'message>(
         routines: &dyn ApiRoutines,
-        message: &'message mut ApiMessage<'comm>,
-    ) -> Option<&'message mut ApiMessage<'comm>> {
+        message: &'message mut ApiMessage,
+    ) -> Option<&'message mut ApiMessage> {
         let header = message.header();
         let layer_number = (header.api_number >> 24).wrapping_sub(1);
         let api_number = header.api_number & 0x00ff_ffff;
@@ -566,6 +566,7 @@ mod tests {
     use crate::console_abi::conmsgl3::ConsoleApiNumberL3;
     use crate::test_device::TestDevice;
     use std::cell::RefCell;
+    use std::rc::Rc;
 
     #[derive(Default)]
     struct RecordingRoutines {
@@ -575,14 +576,14 @@ mod tests {
     }
 
     impl ApiRoutines for RecordingRoutines {
-        fn call(&self, routine: ConsoleApiRoutine, _: &mut ApiMessage<'_>) -> (HResult, bool) {
+        fn call(&self, routine: ConsoleApiRoutine, _: &mut ApiMessage) -> (HResult, bool) {
             self.calls.borrow_mut().push(routine);
             (self.result, self.pending)
         }
     }
 
-    fn request(device: &TestDevice, api_number: u32, descriptor_size: u32, input_size: u32) -> ApiMessage<'_> {
-        let mut message = ApiMessage::new(device);
+    fn request(device: &Rc<TestDevice>, api_number: u32, descriptor_size: u32, input_size: u32) -> ApiMessage {
+        let mut message = ApiMessage::new(device.clone());
         message.packet.descriptor.input_size = input_size;
         message.header_mut().api_number = api_number;
         message.header_mut().api_descriptor_size = descriptor_size;
@@ -616,7 +617,7 @@ mod tests {
 
     #[test]
     fn a_valid_request_dispatches_and_positions_the_reply() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines::default();
         let mut message = request(
             &device,
@@ -641,7 +642,7 @@ mod tests {
 
     #[test]
     fn a_pending_routine_defers_the_completion() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines {
             pending: true,
             ..RecordingRoutines::default()
@@ -661,7 +662,7 @@ mod tests {
 
     #[test]
     fn a_zero_layer_is_an_illegal_function() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines::default();
         let mut message = request(&device, 0, 0, 0);
 
@@ -674,7 +675,7 @@ mod tests {
 
     #[test]
     fn a_layer_past_the_table_is_an_illegal_function() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines::default();
         let mut message = request(&device, 0x0400_0000, 0, 8);
 
@@ -687,7 +688,7 @@ mod tests {
 
     #[test]
     fn an_index_past_the_layer_is_an_illegal_function() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines::default();
         let mut message = request(&device, 0x0100_000a, 0, 8);
 
@@ -700,7 +701,7 @@ mod tests {
 
     #[test]
     fn a_request_shorter_than_the_header_is_an_illegal_function() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines::default();
         let mut message = request(&device, ConsoleApiNumberL1::GET_CP.0, 0, 7);
 
@@ -713,7 +714,7 @@ mod tests {
 
     #[test]
     fn a_descriptor_larger_than_the_body_is_an_illegal_function() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines::default();
         let body_size = size_of::<ApiMessageBody>() as u32;
         let mut message = request(
@@ -732,7 +733,7 @@ mod tests {
 
     #[test]
     fn a_descriptor_past_the_input_is_an_illegal_function() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines::default();
         let header_size = size_of::<ConsoleMsgHeader>() as u32;
         let mut message = request(&device, ConsoleApiNumberL1::GET_CP.0, 12, header_size + 8);
@@ -746,7 +747,7 @@ mod tests {
 
     #[test]
     fn a_descriptor_smaller_than_the_required_size_is_an_illegal_function() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines::default();
         let header_size = size_of::<ConsoleMsgHeader>() as u32;
         // SetConsoleTitle needs one byte; the client sent none.
@@ -761,7 +762,7 @@ mod tests {
 
     #[test]
     fn a_deprecated_request_reaches_the_deprecated_routine() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines::default();
         let header_size = size_of::<ConsoleMsgHeader>() as u32;
         let mut message = request(
@@ -779,7 +780,7 @@ mod tests {
 
     #[test]
     fn buffer_too_small_reaches_the_client_unchanged() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines {
             result: HResult(NtStatus::BUFFER_TOO_SMALL.0),
             ..RecordingRoutines::default()
@@ -799,7 +800,7 @@ mod tests {
 
     #[test]
     fn a_failed_routine_converts_its_hresult() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let routines = RecordingRoutines {
             result: HResult::E_FAIL,
             ..RecordingRoutines::default()

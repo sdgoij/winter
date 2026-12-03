@@ -23,7 +23,7 @@ use crate::console_abi::conmsgl1::{ConsoleApiNumberL1, ConsoleReadConsoleMsg, Co
 
 /// The message to complete inline, or `None` when its routine will complete it
 /// later. Borrows the message it names.
-pub type IoReply<'message, 'comm> = Option<&'message mut ApiMessage<'comm>>;
+pub type IoReply<'message> = Option<&'message mut ApiMessage>;
 
 /// The IO routines `IoSorter` dispatches to, upstream's `IoDispatchers`.
 ///
@@ -32,43 +32,28 @@ pub type IoReply<'message, 'comm> = Option<&'message mut ApiMessage<'comm>>;
 pub trait IoRoutines {
     /// `ConsoleDispatchRequest`, a user-defined IO that carries a console API
     /// request.
-    fn console_dispatch_request<'message, 'comm>(
-        &self,
-        message: &'message mut ApiMessage<'comm>,
-    ) -> IoReply<'message, 'comm>;
+    fn console_dispatch_request<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message>;
 
     /// `ConsoleHandleConnectionRequest`.
-    fn console_handle_connection_request<'message, 'comm>(
-        &self,
-        message: &'message mut ApiMessage<'comm>,
-    ) -> IoReply<'message, 'comm>;
+    fn console_handle_connection_request<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message>;
 
     /// `ConsoleClientDisconnectRoutine`.
-    fn console_client_disconnect_routine<'message, 'comm>(
-        &self,
-        message: &'message mut ApiMessage<'comm>,
-    ) -> IoReply<'message, 'comm>;
+    fn console_client_disconnect_routine<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message>;
 
     /// `ConsoleCreateObject`.
-    fn console_create_object<'message, 'comm>(
-        &self,
-        message: &'message mut ApiMessage<'comm>,
-    ) -> IoReply<'message, 'comm>;
+    fn console_create_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message>;
 
     /// `ConsoleCloseObject`.
-    fn console_close_object<'message, 'comm>(
-        &self,
-        message: &'message mut ApiMessage<'comm>,
-    ) -> IoReply<'message, 'comm>;
+    fn console_close_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message>;
 }
 
 /// Completes a raw read or write through one layer-1 routine, as upstream does
 /// for the two cases.
-fn complete_raw<'message, 'comm>(
+fn complete_raw<'message>(
     api: &dyn ApiRoutines,
-    message: &'message mut ApiMessage<'comm>,
+    message: &'message mut ApiMessage,
     routine: ConsoleApiRoutine,
-) -> IoReply<'message, 'comm> {
+) -> IoReply<'message> {
     let (result, reply_pending) = api.call(routine, message);
     if reply_pending {
         return None;
@@ -84,11 +69,11 @@ pub struct IoSorter;
 impl IoSorter {
     /// `ServiceIoOperation`. Resets the message, then routes it by its
     /// descriptor's function code.
-    pub fn service_io_operation<'message, 'comm>(
+    pub fn service_io_operation<'message>(
         api: &dyn ApiRoutines,
         io: &dyn IoRoutines,
-        message: &'message mut ApiMessage<'comm>,
-    ) -> IoReply<'message, 'comm> {
+        message: &'message mut ApiMessage,
+    ) -> IoReply<'message> {
         message.state = ApiMessageState::default();
         message.complete = zeroed_complete();
         message.complete.identifier = message.packet.descriptor.identifier;
@@ -131,6 +116,7 @@ mod tests {
     use crate::console_abi::condrv::Luid;
     use crate::test_device::TestDevice;
     use std::cell::RefCell;
+    use std::rc::Rc;
     use types::HResult;
 
     struct RecordingApi {
@@ -150,7 +136,7 @@ mod tests {
     }
 
     impl ApiRoutines for RecordingApi {
-        fn call(&self, routine: ConsoleApiRoutine, _: &mut ApiMessage<'_>) -> (HResult, bool) {
+        fn call(&self, routine: ConsoleApiRoutine, _: &mut ApiMessage) -> (HResult, bool) {
             self.calls.borrow_mut().push(routine);
             (self.result, self.pending)
         }
@@ -162,42 +148,27 @@ mod tests {
     }
 
     impl IoRoutines for RecordingIo {
-        fn console_dispatch_request<'message, 'comm>(
-            &self,
-            message: &'message mut ApiMessage<'comm>,
-        ) -> IoReply<'message, 'comm> {
+        fn console_dispatch_request<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
             self.calls.borrow_mut().push("user");
             Some(message)
         }
 
-        fn console_handle_connection_request<'message, 'comm>(
-            &self,
-            message: &'message mut ApiMessage<'comm>,
-        ) -> IoReply<'message, 'comm> {
+        fn console_handle_connection_request<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
             self.calls.borrow_mut().push("connect");
             Some(message)
         }
 
-        fn console_client_disconnect_routine<'message, 'comm>(
-            &self,
-            message: &'message mut ApiMessage<'comm>,
-        ) -> IoReply<'message, 'comm> {
+        fn console_client_disconnect_routine<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
             self.calls.borrow_mut().push("disconnect");
             Some(message)
         }
 
-        fn console_create_object<'message, 'comm>(
-            &self,
-            message: &'message mut ApiMessage<'comm>,
-        ) -> IoReply<'message, 'comm> {
+        fn console_create_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
             self.calls.borrow_mut().push("create");
             Some(message)
         }
 
-        fn console_close_object<'message, 'comm>(
-            &self,
-            message: &'message mut ApiMessage<'comm>,
-        ) -> IoReply<'message, 'comm> {
+        fn console_close_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
             self.calls.borrow_mut().push("close");
             Some(message)
         }
@@ -205,7 +176,7 @@ mod tests {
 
     /// The write body of a message under test.
     #[allow(unsafe_code)]
-    fn write_body(message: &ApiMessage<'_>) -> ConsoleWriteConsoleMsg {
+    fn write_body(message: &ApiMessage) -> ConsoleWriteConsoleMsg {
         // SAFETY: the test set the write function, so the write arm is the live
         // one.
         unsafe { message.packet.payload.message.body.l1.write_console }
@@ -213,14 +184,14 @@ mod tests {
 
     /// The read body of a message under test.
     #[allow(unsafe_code)]
-    fn read_body(message: &ApiMessage<'_>) -> ConsoleReadConsoleMsg {
+    fn read_body(message: &ApiMessage) -> ConsoleReadConsoleMsg {
         // SAFETY: the test set the read function, so the read arm is the live
         // one.
         unsafe { message.packet.payload.message.body.l1.read_console }
     }
 
-    fn request(device: &TestDevice, function: u32) -> ApiMessage<'_> {
-        let mut message = ApiMessage::new(device);
+    fn request(device: &Rc<TestDevice>, function: u32) -> ApiMessage {
+        let mut message = ApiMessage::new(device.clone());
         message.packet.descriptor.function = function;
         message.packet.descriptor.identifier = Luid {
             low_part: 7,
@@ -231,7 +202,7 @@ mod tests {
 
     #[test]
     fn the_preamble_clears_the_message_and_keeps_the_identifier() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let api = RecordingApi::default();
         let io = RecordingIo::default();
         let mut message = request(&device, 0xffff_ffff);
@@ -264,7 +235,7 @@ mod tests {
         ];
 
         for (function, expected) in cases {
-            let device = TestDevice::default();
+            let device = Rc::new(TestDevice::default());
             let api = RecordingApi::default();
             let io = RecordingIo::default();
             let mut message = request(&device, function);
@@ -279,7 +250,7 @@ mod tests {
 
     #[test]
     fn a_raw_write_becomes_a_write_console_request() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let api = RecordingApi::default();
         let io = RecordingIo::default();
         let mut message = request(&device, CONSOLE_IO_RAW_WRITE);
@@ -297,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_raw_read_becomes_a_read_console_request_with_ctrl_z() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let api = RecordingApi::default();
         let io = RecordingIo::default();
         let mut message = request(&device, CONSOLE_IO_RAW_READ);
@@ -315,7 +286,7 @@ mod tests {
 
     #[test]
     fn a_pending_raw_read_is_completed_later() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let api = RecordingApi {
             pending: true,
             ..RecordingApi::default()
@@ -331,7 +302,7 @@ mod tests {
 
     #[test]
     fn a_raw_flush_reaches_the_flush_routine() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let api = RecordingApi::default();
         let io = RecordingIo::default();
         let mut message = request(&device, CONSOLE_IO_RAW_FLUSH);
@@ -348,7 +319,7 @@ mod tests {
 
     #[test]
     fn a_raw_write_failure_converts_its_hresult() {
-        let device = TestDevice::default();
+        let device = Rc::new(TestDevice::default());
         let api = RecordingApi {
             result: HResult::E_FAIL,
             ..RecordingApi::default()

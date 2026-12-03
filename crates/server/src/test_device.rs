@@ -41,7 +41,7 @@ impl IDeviceComm for TestDevice {
         HResult::S_OK
     }
 
-    fn read_io(&self, _: Option<&ApiMessage<'_>>, _: &mut ApiMessage<'_>) -> HResult {
+    fn read_io(&self, _: Option<&ApiMessage>, _: &mut ApiMessage) -> HResult {
         HResult::S_OK
     }
 
