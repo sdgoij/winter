@@ -22,6 +22,8 @@
 //! - [`settings`] — `Settings`, the console's configurable values
 //! - [`alias`] — the `doskey`-style command aliases and their expansion
 //! - [`input_key_info`] — `InputKeyInfo`, one key press and its modifiers
+//! - [`input_read_handle_data`] — `InputReadHandleData`, the continuation a
+//!   read keeps across calls and the count of readers on the handle
 //! - [`scrolling`] — `Scrolling`, the wheel and scroll-key handling
 //! - [`selection_state`] — `SelectionState`, the console's selection state
 //! - [`selection`] — the selection operations that move that state
@@ -35,6 +37,7 @@ pub mod console_information;
 pub mod history;
 pub mod input_buffer;
 pub mod input_key_info;
+pub mod input_read_handle_data;
 pub mod input_state_machine_engine;
 pub mod read_data_cooked;
 pub mod registry;
