@@ -1199,6 +1199,8 @@ data first, so the layouts are pinned by tests before any FFI is written.
   attached client's ids, policies, process handle and connection information
 - [x] `crates/server/src/process_list.rs` — `ConsoleProcessList`, the attached
   processes, the process-list output and the Ctrl-event records
+- [x] `crates/server/src/input_record_wire.rs` — the console API's
+  `INPUT_RECORD` bytes, encoded from and decoded into `types::InputRecord`
 - [ ] the wait queue/block, `Entrypoints` and the API/Io dispatcher routines —
   what remains of the `cfg(windows)` backend
 

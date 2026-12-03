@@ -21,6 +21,8 @@
 //! - [`api_sorter`] — `ApiSorter`, the request table, size validation and
 //!   dispatch
 //! - [`io_sorter`] — `IoSorter`, the routing from a driver IO to its routine
+//! - [`input_record_wire`] — the console API's `INPUT_RECORD` bytes, encoded from
+//!   and decoded into `types::InputRecord`
 //! - [`object_handle`] — `ConsoleHandleData`, one client handle on a console
 //!   object
 //! - [`object_header`] — `ConsoleObjectHeader`, the handle count and sharing
@@ -73,6 +75,7 @@ pub mod api_sorter;
 pub mod console_abi;
 pub mod console_shim_policy;
 pub mod device_comm;
+pub mod input_record_wire;
 pub mod io_sorter;
 pub mod object_handle;
 pub mod object_header;

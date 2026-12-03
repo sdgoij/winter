@@ -161,6 +161,11 @@ impl MouseEventFlags {
     pub const fn bits(self) -> u8 {
         self.0
     }
+
+    /// Returns a flag set from the raw `dwEventFlags` bits.
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
 }
 
 /// The `dwButtonState` bits and wheel deltas of a mouse record.
@@ -287,6 +292,13 @@ mod tests {
         assert_eq!(record.position, (3, 4));
         assert!(record.event_flags.contains(MouseEventFlags::MOVED));
         assert!(!record.event_flags.contains(MouseEventFlags::WHEELED));
+    }
+
+    #[test]
+    fn mouse_flags_round_trip_through_their_bits() {
+        let flags = MouseEventFlags::MOVED.union(MouseEventFlags::WHEELED);
+
+        assert_eq!(MouseEventFlags::from_bits(flags.bits()), flags);
     }
 
     #[test]
