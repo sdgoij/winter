@@ -1193,8 +1193,14 @@ data first, so the layouts are pinned by tests before any FFI is written.
   handle's access, sharing, type and read continuation
 - [x] `crates/server/src/object_header.rs` — `ConsoleObjectHeader`, the handle
   count and the four share rules
-- [ ] `ProcessHandle`/`ProcessList`, the wait queue/block, `Entrypoints` and the
-  API/Io dispatcher routines — the rest of the `cfg(windows)` backend
+- [x] `crates/server/src/process_policy.rs` — `ConsoleProcessPolicy`, the
+  read/write restrictions a client's token implies
+- [x] `crates/server/src/process_handle.rs` — `ConsoleProcessHandle`, one
+  attached client's ids, policies, process handle and connection information
+- [x] `crates/server/src/process_list.rs` — `ConsoleProcessList`, the attached
+  processes, the process-list output and the Ctrl-event records
+- [ ] the wait queue/block, `Entrypoints` and the API/Io dispatcher routines —
+  what remains of the `cfg(windows)` backend
 
 ### Cross-Platform PTY Abstraction
 

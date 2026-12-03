@@ -33,7 +33,8 @@
 //!   `IDeviceComm`, the console driver endpoint
 //!
 //! With the `conhost` feature, a Windows build adds the driver seam:
-//! `ConDrvDeviceComm`, `WinNTControl` and `DeviceHandle` (ADR 097).
+//! `ConDrvDeviceComm`, `WinNTControl`, `DeviceHandle`, `ConsoleProcessPolicy`,
+//! `ConsoleProcessHandle` and `ConsoleProcessList` (ADR 097).
 //!
 //! The two pty backends are the only modules allowed to use `unsafe` today
 //! (ADR 016). ADR 097 brings the console host's own modules in behind a
@@ -51,6 +52,15 @@ pub mod device_handle;
 #[cfg(unix)]
 #[allow(unsafe_code)]
 mod posix_pty;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod process_handle;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod process_list;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod process_policy;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod win_nt_control;

@@ -80,8 +80,9 @@ impl IDeviceComm for TestDevice {
         HResult::S_OK
     }
 
-    fn put_handle(&self, _: *const c_void) -> usize {
-        0
+    fn put_handle(&self, handle: *const c_void) -> usize {
+        // ConDrv passes the pointer value through as the handle number.
+        handle as usize
     }
 
     fn get_handle(&self, _: usize) -> *mut c_void {
