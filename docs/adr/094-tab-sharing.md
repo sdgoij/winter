@@ -125,10 +125,14 @@ asserts, as `goats` does for its world budget.
   alternate screen after a join shows the viewer a blank main screen. Images
   drawn before the join are also absent. Both are named follow-ups.
 - The feature is not done before the shell integration milestone (M4); M1–M3
-  live behind the feature and are tested without a window. M4's WinUI and GTK
-  halves are landed: the `share` feature (off by default) adds
-  `ctrl+shift+s`/`ctrl+shift+a`, the ticket/roster panel, the remote tab sized to
-  the welcome, and the detach-not-close exit rule. `cocoa` follows.
+  live behind the feature and are tested without a window. M4 landed in `winui`
+  and `gtk4`: the `share` feature (off by default) adds `ctrl+shift+s` and
+  `ctrl+shift+a`, the ticket/roster panel, the remote tab sized to the welcome,
+  and the detach-not-close exit rule. The action starts a host without opening a
+  dialog and draws a translucent notice at the shared pane's bottom-right: the
+  status, a copy button whose glyph pulses into a check, and a close button that
+  ends the session. Invoking the action again opens the roster. `cocoa` landed
+  the same milestone with the same notice and its own roster and attach windows.
 - Stopping a session closes its host, but the tee keeps the command channel, so
   the share action can start a new session on the same pane. The host's size is
   still fixed at start because `Tee::resize` does not reach the `Host`; the

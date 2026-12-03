@@ -43,6 +43,8 @@ use objc2_quartz_core::{CALayer, CAMetalLayer, CATransaction};
 use self::chrome::STRIP_HEIGHT;
 use self::shell::Shell;
 use self::view::{PaletteView, TerminalView};
+#[cfg(feature = "share")]
+use winter::layout::PaneId;
 
 pub(crate) mod chrome;
 pub(crate) mod extension;
@@ -53,6 +55,8 @@ pub(crate) mod keys;
 pub(crate) mod metal;
 pub(crate) mod panels;
 pub(crate) mod settings;
+#[cfg(feature = "share")]
+pub(crate) mod share;
 pub(crate) mod shell;
 pub(crate) mod view;
 
@@ -80,7 +84,30 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: every window and control here is created on the main thread,
     // which AppKit requires, and each is retained by the controller or by its
     // superview.
-    let (window, view, search, previous, next, count, palette, palette_field) = unsafe {
+    struct MainViews {
+        window: Retained<NSWindow>,
+        view: Retained<TerminalView>,
+        search: Retained<NSSearchField>,
+        previous: Retained<NSButton>,
+        next: Retained<NSButton>,
+        count: Retained<NSTextField>,
+        palette: Retained<PaletteView>,
+        palette_field: Retained<NSSearchField>,
+        #[cfg(feature = "share")]
+        notice: share::Notice,
+    }
+    let MainViews {
+        window,
+        view,
+        search,
+        previous,
+        next,
+        count,
+        palette,
+        palette_field,
+        #[cfg(feature = "share")]
+        notice,
+    } = unsafe {
         let window = NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
             NSRect::new(NSPoint::new(0.0, 0.0), initial),
@@ -154,7 +181,28 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         view.addSubview(&palette);
         palette.setHidden(true);
 
-        (window, view, search, previous, next, count, palette, palette_field)
+        #[cfg(feature = "share")]
+        let notice = {
+            // Below the palette, above the grid and the extension cards, so a
+            // shared pane's status is never hidden by the shell's own chrome
+            // (ADR 094).
+            let notice = share::Notice::new(Rc::clone(&shell), mtm);
+            view.addSubview_positioned_relativeTo(notice.view(), NSWindowOrderingMode::Below, Some(&palette));
+            notice
+        };
+
+        MainViews {
+            window,
+            view,
+            search,
+            previous,
+            next,
+            count,
+            palette,
+            palette_field,
+            #[cfg(feature = "share")]
+            notice,
+        }
     };
 
     set_appearance(&window, shell.borrow().prefers_dark());
@@ -171,6 +219,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         layers,
         palette,
         palette_field.clone(),
+        #[cfg(feature = "share")]
+        notice,
         mtm,
     );
 
@@ -240,6 +290,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os("WINTER_OPEN_PALETTE").is_some() {
         shell.borrow_mut().toggle_palette();
         controller.sync_palette();
+    }
+    #[cfg(feature = "share")]
+    if std::env::var_os("WINTER_OPEN_SHARE").is_some() {
+        shell.borrow_mut().start_sharing();
+    }
+    #[cfg(feature = "share")]
+    if std::env::var_os("WINTER_OPEN_ATTACH").is_some() {
+        shell.borrow_mut().attach_requested = true;
     }
     if std::env::var_os("WINTER_SPLIT").is_some() {
         shell.borrow_mut().split_pane(winter::layout::Axis::Horizontal);
@@ -472,6 +530,14 @@ struct ControllerIvars {
     palette: Retained<PaletteView>,
     palette_field: Retained<NSSearchField>,
     palette_shown: Cell<bool>,
+    /// The in-pane notice that says which pane is shared.
+    #[cfg(feature = "share")]
+    notice: RefCell<share::Notice>,
+    /// The roster and attach windows, while they are open.
+    #[cfg(feature = "share")]
+    roster: RefCell<Option<share::RosterWindow>>,
+    #[cfg(feature = "share")]
+    attach: RefCell<Option<share::AttachWindow>>,
     /// The palette row the card last painted, so a wheel that moved the
     /// selection redraws it on the next tick (ADR 093).
     palette_row: Cell<usize>,
@@ -560,6 +626,8 @@ define_class!(
             self.sync_find();
             self.sync_palette();
             self.sync_panels(mtm);
+            #[cfg(feature = "share")]
+            self.sync_share(mtm);
             if tick.redraw {
                 self.ivars().view.setNeedsDisplay(true);
             }
@@ -844,6 +912,7 @@ impl Controller {
         layers: Option<Layers>,
         palette: Retained<PaletteView>,
         palette_field: Retained<NSSearchField>,
+        #[cfg(feature = "share")] notice: share::Notice,
         mtm: MainThreadMarker,
     ) -> Retained<Self> {
         let dark = shell.borrow().prefers_dark();
@@ -858,6 +927,12 @@ impl Controller {
             palette,
             palette_field,
             palette_shown: Cell::new(false),
+            #[cfg(feature = "share")]
+            notice: RefCell::new(notice),
+            #[cfg(feature = "share")]
+            roster: RefCell::new(None),
+            #[cfg(feature = "share")]
+            attach: RefCell::new(None),
             palette_row: Cell::new(0),
             panels: RefCell::new(Vec::new()),
             panels_built: Cell::new(0),
@@ -1065,6 +1140,79 @@ impl Controller {
                 }
             }
         }
+    }
+
+    /// Fits the share notice to the shell's active tab and services the
+    /// windows the shell's sharing actions asked for.
+    #[cfg(feature = "share")]
+    fn sync_share(&self, mtm: MainThreadMarker) {
+        let state = self.ivars().shell.borrow().notice();
+        self.ivars().notice.borrow_mut().apply(state.as_ref());
+
+        let (roster, attach, done) = {
+            let mut shell = self.ivars().shell.borrow_mut();
+            (
+                shell.take_share_window_request(),
+                shell.take_attach_request(),
+                shell.take_attach_done(),
+            )
+        };
+        if let Some(pane) = roster {
+            self.show_roster(pane, mtm);
+        }
+        if attach {
+            self.show_attach(mtm);
+        }
+        if done && let Some(window) = self.ivars().attach.borrow_mut().take() {
+            window.close();
+        }
+
+        let gone = {
+            let roster = self.ivars().roster.borrow();
+            if let Some(window) = roster.as_ref() {
+                let shell = self.ivars().shell.borrow();
+                let hosting = shell.hosting(window.pane);
+                window.refresh(hosting);
+                hosting.is_none()
+            } else {
+                false
+            }
+        };
+        if gone && let Some(window) = self.ivars().roster.borrow_mut().take() {
+            window.close();
+        }
+        if let Some(window) = self.ivars().attach.borrow().as_ref() {
+            let (enabled, status) = {
+                let shell = self.ivars().shell.borrow();
+                let (enabled, status) = shell.attach_status();
+                (enabled, status.map(str::to_string))
+            };
+            window.refresh(enabled, status.as_deref());
+        }
+    }
+
+    /// Shows the roster for `pane`, reusing a window already bound to it.
+    #[cfg(feature = "share")]
+    fn show_roster(&self, pane: PaneId, mtm: MainThreadMarker) {
+        let mut roster = self.ivars().roster.borrow_mut();
+        if let Some(window) = roster.as_ref().filter(|window| window.pane == pane) {
+            window.show();
+            return;
+        }
+        if let Some(window) = roster.take() {
+            window.close();
+        }
+        *roster = Some(share::RosterWindow::open(Rc::clone(&self.ivars().shell), pane, mtm));
+    }
+
+    /// Shows the attach window, replacing one already open.
+    #[cfg(feature = "share")]
+    fn show_attach(&self, mtm: MainThreadMarker) {
+        let mut attach = self.ivars().attach.borrow_mut();
+        if let Some(window) = attach.take() {
+            window.close();
+        }
+        *attach = Some(share::AttachWindow::open(Rc::clone(&self.ivars().shell), mtm));
     }
 
     /// Closes the palette and gives the keyboard back to the pane.

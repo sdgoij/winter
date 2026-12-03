@@ -462,9 +462,9 @@ skill). The shape:
   viewer that prints the screen, driven by the same harness the shells use.
 - **Gate.** `just gate`, whose `test-rehydrate` and `test-share` recipes run the
   keyframe and transport corpora with their features on; the Windows host is
-  native (`windows-native-first`). The WinUI shell's `share` feature is in the
-  gate now that M4 has landed: `just clippy` and `just test-share` build
-  `winter-winui --features share`.
+  native (`windows-native-first`). Every shell's `share` feature is in the gate
+  now that M4 has landed: `just clippy` and `just test-share` build
+  `winter-winui`, `winter-gtk4` and `winter-cocoa` with `--features share`.
 
 ## Milestones
 
@@ -508,7 +508,8 @@ channel, so the action can start a new session on the same pane; the host's size
 is fixed at start because `Tee::resize` does not reach the `Host`. `gtk4` then
 landed the same milestone on the same day: a share window bound to its pane, an
 attach window, the same ordered keyframe cut, and the same two limits. `cocoa`
-is the remaining shell.
+then landed it with the in-pane notice the later shell UI settled on, plus a
+roster window and an attach window.
 
 ## Open questions
 

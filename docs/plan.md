@@ -1399,7 +1399,8 @@ profile by name. The rest of `src/cascadia` remains.
   `transport` features. M4 landed in `winui` behind the shell's `share`
   feature: the share/attach actions, the ticket-and-roster panel, the remote tab
   sized to the host, and the detach-on-exit rule. `gtk4` landed the same
-  milestone with a share window and an attach window; `cocoa` remains.
+  milestone with a share window and an attach window; `cocoa` landed it with the
+  in-pane share notice, a roster window and an attach window.
 
 ### Terminal Control
 

@@ -35,6 +35,7 @@ clippy:
     cargo clippy -p winter-share --all-targets --features transport -- -D warnings
     cargo clippy -p winter-winui --all-targets --features share -- -D warnings
     cargo clippy -p winter-gtk4 --all-targets --features share -- -D warnings
+    cargo clippy -p winter-cocoa --all-targets --features share -- -D warnings
 
 # Licences, advisories, yanked crates and sources (needs `cargo-deny`).
 deny:
@@ -47,13 +48,14 @@ test-rehydrate:
     cargo test -p winter --features rehydrate
 
 # The sharing transport: iroh and the loopback attach tests, behind a feature so
-# the default workspace build is empty (ADR 094). The WinUI and GTK shells'
-# integrations join it now that M4 has landed; on Windows the GTK crate is empty,
-# and Linux builds it as the shell.
+# the default workspace build is empty (ADR 094). The WinUI, GTK and macOS
+# shells' integrations join it now that M4 has landed; each shell crate is empty
+# on the platforms it does not serve.
 test-share:
     cargo test -p winter-share --features transport
     cargo test -p winter-winui --features share
     cargo test -p winter-gtk4 --features share
+    cargo test -p winter-cocoa --features share
 
 # The workspace suite.
 test:

@@ -6049,9 +6049,11 @@ dependencies = [
  "settings",
  "tempfile",
  "term",
+ "tokio",
  "types",
  "utils",
  "winter",
+ "winter-share",
 ]
 
 [[package]]

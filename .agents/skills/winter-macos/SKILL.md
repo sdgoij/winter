@@ -29,6 +29,7 @@ belongs there.
 | `extension.rs` | The `Host` the extension engine calls, the event pump, the discovery list the extensions window shows, and the load gate. |
 | `extension_window.rs` | The extensions window: a switch per extension, the master switch, and why a row is not running |
 | `panels.rs` | Extension panels: a native control per declarative node, the card and dock layout, and the action that returns an interaction to the shell |
+| `share.rs` | The in-pane share notice, the roster window and the attach window |
 | `keys.rs` | Virtual-key codes and layout-character selection |
 
 The module declares the workspace's `unsafe` exemption for the AppKit and Metal
@@ -53,6 +54,14 @@ Only one `objc2` 0.6 tree is in the workspace now (the egui shell and its
 `winit` 0.30 are gone, ADR 079); import protocols from the direct
 `objc2-foundation` dependency and implement `NSObjectProtocol` on every
 `define_class!` class that conforms to an AppKit protocol.
+
+Tab sharing is behind the crate's `share` feature, which is off by default so an
+ordinary build does not carry iroh and tokio:
+
+```sh
+cargo build -p app --features share
+cargo test -p winter-cocoa --features share
+```
 
 ## Package
 
@@ -120,7 +129,10 @@ opens the settings window on the same run (written as
 `winter-shot-settings.png`), `WINTER_OPEN_EXTENSIONS=1` opens the extensions
 window (`winter-shot-extensions.png`; `=search` opens it on the Search tab,
 which is the one that fetches), `WINTER_OPEN_FIND=1` opens the find bar
-over the pane and `WINTER_OPEN_PALETTE=1` opens the command palette. `WINTER_SPLIT=1`
+over the pane and `WINTER_OPEN_PALETTE=1` opens the command palette.
+`WINTER_OPEN_SHARE=1` starts a share on the first pane, so a frame shows the
+status notice at its bottom-right; `WINTER_OPEN_ATTACH=1` opens the attach
+window. `WINTER_SPLIT=1`
 splits the first tab, so a frame shows two panes, their prompts, the divider and
 the focused pane's border. With `WINTER_EXT=1 WINTER_EXTENSIONS=extensions`,
 `WINTER_OPEN_PANEL=1` runs the panel demo's card command and `=side` runs its
