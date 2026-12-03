@@ -27,6 +27,10 @@
 //!   object
 //! - [`object_header`] — `ConsoleObjectHeader`, the handle count and sharing
 //!   rules of one object
+//! - [`wait_routine`] — `IWaitRoutine`, what a queued request calls back
+//! - [`wait_block`] — `ConsoleWaitBlock`, one queued console request
+//! - [`wait_queue`] — `ConsoleWaitQueue`, the blocks waiting on a process or an
+//!   object
 //! - [`console_abi`] — the driver's message ABI, from the vendored DDK headers:
 //!   `condrv` (IO structures and control codes), `conmsgl1`, `conmsgl2` and
 //!   `conmsgl3` (the request layers) and `wincon` (the Win32 structures)
@@ -80,6 +84,9 @@ pub mod io_sorter;
 pub mod object_handle;
 pub mod object_header;
 pub mod pty;
+pub mod wait_block;
+pub mod wait_queue;
+pub mod wait_routine;
 
 #[cfg(test)]
 #[allow(unsafe_code)]

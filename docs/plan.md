@@ -1201,8 +1201,14 @@ data first, so the layouts are pinned by tests before any FFI is written.
   processes, the process-list output and the Ctrl-event records
 - [x] `crates/server/src/input_record_wire.rs` — the console API's
   `INPUT_RECORD` bytes, encoded from and decoded into `types::InputRecord`
-- [ ] the wait queue/block, `Entrypoints` and the API/Io dispatcher routines —
-  what remains of the `cfg(windows)` backend
+- [x] `crates/server/src/wait_routine.rs` — `IWaitRoutine`, what a queued
+  request calls back with when it can finish
+- [x] `crates/server/src/wait_block.rs` — `ConsoleWaitBlock`, one queued
+  request, its waiter, its message and its two queues
+- [x] `crates/server/src/wait_queue.rs` — `ConsoleWaitQueue`, the blocks
+  waiting on a process or an object, and the notification sweep
+- [ ] `Entrypoints` and the API/Io dispatcher routines — what remains of the
+  `cfg(windows)` backend
 
 ### Cross-Platform PTY Abstraction
 
