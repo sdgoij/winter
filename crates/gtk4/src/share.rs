@@ -1,13 +1,16 @@
-//! The GTK share and attach windows (ADR 094).
+//! The GTK share notice and attach window (ADR 094).
 //!
 //! The transport lives in `winter_share::bridge`; this module is only widgets.
-//! A share window is bound to the pane it was opened for, so switching tabs
-//! does not move it, and the shell refreshes it once a tick (the roster changes
-//! while the window is up). The attach window is one entry, one Join button and
+//! A shared pane draws a translucent notice at its bottom-right with the status,
+//! a copy button and a close button; the palette action that starts a share
+//! never opens a window, so a share is always visible. Pressing the action again
+//! on an already-shared pane opens the roster window, which stays bound to the
+//! pane it was opened for. The attach window is one entry, one Join button and
 //! the line that says what the join said.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{ApplicationWindow, gdk, glib};
@@ -20,12 +23,155 @@ use winter::view::View;
 use winter_share::bridge as sharing_ui;
 use winter_share::{Person, Role, TeeHandle};
 
-use super::{Control, Pane, Shell, Tab, Tabs, fonts, remote_cells, renderer_for};
+use super::{Control, Pane, PaneRect, Shell, Tab, Tabs, fonts, remote_cells, renderer_for};
 
 /// The share window's opening size in logical pixels; the height fits the hint,
 /// the ticket and a roster row without scrolling.
 const SHARE_WIDTH: i32 = 520;
 const SHARE_HEIGHT: i32 = 320;
+/// The inset between a pane's edge and its share notice, in logical pixels.
+const NOTICE_MARGIN: i32 = 12;
+/// How long the copy button shows its check, in milliseconds.
+const NOTICE_COPIED: Duration = Duration::from_millis(900);
+/// The copy button's crossfade between the copy and check glyphs, in ms.
+const NOTICE_FADE: u32 = 150;
+
+/// The in-pane notice that a pane is shared.
+pub(crate) struct ShareNotice {
+    /// The card over the pane, at the shared pane's bottom-right.
+    widget: gtk::Box,
+    /// The status: `Sharing`, `Starting share…` or a failure.
+    label: gtk::Label,
+    /// The copy button's two glyphs, crossfaded on a copy.
+    icons: gtk::Stack,
+    /// Puts the ticket on the clipboard.
+    copy: gtk::Button,
+    /// Ends the session.
+    close: gtk::Button,
+    /// The pane the notice describes, while it is visible.
+    pane: Option<PaneId>,
+    /// When the ticket was last copied, for the check.
+    copied_at: Option<Instant>,
+    /// The status the label already shows, so a frame only rewrites on change.
+    shown: String,
+}
+
+impl ShareNotice {
+    /// Wires the buttons to the shell; called once the window's `Rc` exists.
+    pub(crate) fn connect(&self, owner: Weak<RefCell<Shell>>) {
+        let copy_owner = owner.clone();
+        self.copy.connect_clicked(move |_| {
+            if let Some(shell) = copy_owner.upgrade()
+                && let Ok(mut shell) = shell.try_borrow_mut()
+            {
+                shell.copy_notice_ticket();
+            }
+        });
+        self.close.connect_clicked(move |_| {
+            if let Some(shell) = owner.upgrade()
+                && let Ok(mut shell) = shell.try_borrow_mut()
+            {
+                shell.stop_notice_sharing();
+            }
+        });
+    }
+
+    /// Whether `point` is over the visible notice.
+    pub(crate) fn contains(&self, overlay: &gtk::Overlay, point: (f64, f64)) -> bool {
+        self.widget.is_visible() && super::contains(&self.widget, overlay, point)
+    }
+}
+
+/// Builds the share notice, hidden until a pane is shared.
+pub(crate) fn notice_view(overlay: &gtk::Overlay) -> ShareNotice {
+    let label = gtk::Label::new(Some("Sharing"));
+    label.set_xalign(0.0);
+
+    let copy_glyph = gtk::Image::from_icon_name("edit-copy-symbolic");
+    let check_glyph = gtk::Image::from_icon_name("object-select-symbolic");
+    let icons = gtk::Stack::new();
+    icons.set_transition_type(gtk::StackTransitionType::Crossfade);
+    icons.set_transition_duration(NOTICE_FADE);
+    icons.add_named(&copy_glyph, Some("copy"));
+    icons.add_named(&check_glyph, Some("check"));
+    icons.set_visible_child_name("copy");
+
+    let copy = gtk::Button::new();
+    copy.set_child(Some(&icons));
+    copy.add_css_class("flat");
+    copy.set_tooltip_text(Some("Copy ticket"));
+    copy.set_focus_on_click(false);
+
+    let close = gtk::Button::from_icon_name("window-close-symbolic");
+    close.add_css_class("flat");
+    close.set_tooltip_text(Some("Stop sharing"));
+    close.set_focus_on_click(false);
+
+    let card = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    card.add_css_class("winter-share-notice");
+    card.set_halign(gtk::Align::End);
+    card.set_valign(gtk::Align::End);
+    card.set_margin_end(NOTICE_MARGIN);
+    card.set_margin_bottom(NOTICE_MARGIN);
+    card.append(&label);
+    card.append(&copy);
+    card.append(&close);
+    card.set_visible(false);
+    overlay.add_overlay(&card);
+
+    ShareNotice {
+        widget: card,
+        label,
+        icons,
+        copy,
+        close,
+        pane: None,
+        copied_at: None,
+        shown: String::new(),
+    }
+}
+
+/// Runs the share action: starts a share on the focused pane, or opens the
+/// roster window when that pane already shares.
+pub(crate) fn share_command(shell: &Rc<RefCell<Shell>>, parent: &ApplicationWindow) {
+    let shared = shell
+        .borrow()
+        .tabs
+        .active()
+        .and_then(|tab| tab.focused_pane())
+        .is_some_and(notice_visible);
+    if shared {
+        show_share(shell, parent);
+        return;
+    }
+    shell.borrow_mut().start_sharing();
+}
+
+/// Whether `pane` should draw its notice.
+fn notice_visible(pane: &Pane) -> bool {
+    pane.hosting.as_ref().is_some_and(|hosting| !hosting.stopped)
+}
+
+/// The status line the notice shows.
+fn notice_text(hosting: &sharing_ui::Hosting) -> String {
+    if hosting.ticket.is_some() {
+        "Sharing".to_string()
+    } else if let Some(error) = &hosting.error {
+        format!("Share failed: {error}")
+    } else {
+        "Starting share\u{2026}".to_string()
+    }
+}
+
+/// The margins from the overlay's bottom-right to `pane`'s, in logical pixels.
+fn notice_margins(area: PaneRect, pane: PaneRect) -> (i32, i32) {
+    let end = (area.x + area.width - (pane.x + pane.width)).max(0.0);
+    let bottom = (area.y + area.height - (pane.y + pane.height)).max(0.0);
+    (
+        end.round() as i32 + NOTICE_MARGIN,
+        bottom.round() as i32 + NOTICE_MARGIN,
+    )
+}
 
 /// A share window's widgets, kept so a tick can update them in place.
 pub(crate) struct ShareWindow {
@@ -764,5 +910,127 @@ impl Shell {
         if window.status.text().as_str() != status {
             window.status.set_text(&status);
         }
+    }
+}
+
+impl Shell {
+    /// Updates the in-pane share notice from the active tab.
+    pub(crate) fn refresh_notice(&mut self) {
+        let Some((id, text, has_ticket)) = self.notice_state() else {
+            self.hide_notice();
+            return;
+        };
+        self.share_notice.pane = Some(id);
+        if self.share_notice.shown != text {
+            self.share_notice.label.set_text(&text);
+            self.share_notice.shown = text;
+        }
+        self.share_notice.copy.set_visible(has_ticket);
+        if let Some(rect) = self.pane_rect(id) {
+            let (end, bottom) = notice_margins(self.pane_area(), rect);
+            self.share_notice.widget.set_margin_end(end);
+            self.share_notice.widget.set_margin_bottom(bottom);
+        }
+        let confirming = self
+            .share_notice
+            .copied_at
+            .is_some_and(|at| at.elapsed() < NOTICE_COPIED);
+        self.share_notice
+            .icons
+            .set_visible_child_name(if confirming { "check" } else { "copy" });
+        if confirming {
+            self.share_notice.copy.add_css_class("copied");
+        } else {
+            self.share_notice.copy.remove_css_class("copied");
+        }
+        self.share_notice.widget.set_visible(true);
+    }
+
+    /// The pane the notice describes: the focused pane when it is the host,
+    /// else the tab's first host.
+    fn notice_state(&self) -> Option<(PaneId, String, bool)> {
+        let tab = self.tabs.active()?;
+        let pane = tab
+            .focused_pane()
+            .filter(|pane| notice_visible(pane))
+            .or_else(|| tab.panes.iter().find(|pane| notice_visible(pane)))?;
+        let hosting = pane.hosting.as_ref()?;
+        Some((pane.id, notice_text(hosting), hosting.ticket.is_some()))
+    }
+
+    /// Hides the notice and forgets the pane it described.
+    fn hide_notice(&mut self) {
+        self.share_notice.pane = None;
+        self.share_notice.copied_at = None;
+        self.share_notice.widget.set_visible(false);
+    }
+
+    /// Copies the noticed pane's ticket and starts the check.
+    fn copy_notice_ticket(&mut self) {
+        let Some(id) = self.share_notice.pane else {
+            return;
+        };
+        let has_ticket = pane_in(&self.tabs, id)
+            .and_then(|pane| pane.hosting.as_ref())
+            .is_some_and(|hosting| hosting.ticket.is_some());
+        if !has_ticket {
+            return;
+        }
+        self.copy_ticket(id);
+        self.share_notice.copied_at = Some(Instant::now());
+    }
+
+    /// Ends the noticed pane's session and hides the notice.
+    fn stop_notice_sharing(&mut self) {
+        let Some(id) = self.share_notice.pane else {
+            return;
+        };
+        self.stop_sharing(id);
+        self.hide_notice();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notice_sits_at_the_panes_bottom_right() {
+        let area = PaneRect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        assert_eq!(notice_margins(area, area), (NOTICE_MARGIN, NOTICE_MARGIN));
+
+        let left = PaneRect {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 600.0,
+        };
+        assert_eq!(notice_margins(area, left), (400 + NOTICE_MARGIN, NOTICE_MARGIN));
+
+        let top = PaneRect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 300.0,
+        };
+        assert_eq!(notice_margins(area, top), (NOTICE_MARGIN, 300 + NOTICE_MARGIN));
+    }
+
+    #[test]
+    fn the_status_keeps_the_ticket_out_of_the_notice() {
+        let mut hosting = sharing_ui::Hosting::starting();
+        assert_eq!(notice_text(&hosting).as_str(), "Starting share\u{2026}");
+
+        hosting.ticket = Some("ticket#0123456789abcdef".to_string());
+        assert_eq!(notice_text(&hosting).as_str(), "Sharing");
+
+        let mut failed = sharing_ui::Hosting::starting();
+        failed.error = Some("no network".to_string());
+        assert_eq!(notice_text(&failed).as_str(), "Share failed: no network");
     }
 }

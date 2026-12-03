@@ -33,7 +33,7 @@ One module owns:
 | extensions | `extension.rs`: the `Host`, the event pump and the extensions window (ADR 086) |
 | clipboard | `gdk::Clipboard`; the read is asynchronous |
 | a11y | the visible screen as the pane's accessible description |
-| sharing | `share.rs`: the share and attach windows over `winter_share::bridge` (ADR 094) |
+| sharing | `share.rs`: the share notice, the roster window and the attach window over `winter_share::bridge` (ADR 094) |
 
 ## Build
 
@@ -118,8 +118,9 @@ XDG_RUNTIME_DIR=/tmp/xdg-w WAYLAND_DISPLAY=winter-test \
 `WINTER_OPEN_SETTINGS=1` also writes `/tmp/shot-settings.png` (the sibling of
 the requested path with `-settings`), `WINTER_OPEN_FIND=1` opens the find bar,
 `WINTER_OPEN_PALETTE=1` opens the command palette, `WINTER_SPLIT=1` splits the
-first tab, `WINTER_OPEN_SHARE=1` starts a host on the focused pane and writes
-`-share.png`, and `WINTER_OPEN_ATTACH=1` opens the attach window and writes
+first tab, `WINTER_OPEN_SHARE=1` starts a host on the focused pane and draws its
+bottom-right notice in the main shot (an open roster window is captured as
+`-share.png`), and `WINTER_OPEN_ATTACH=1` opens the attach window and writes
 `-attach.png` (its field is prefilled from the clipboard). A correct first frame with a split shows two prompts with a
 one-pixel divider, a focus border and one scrollbar gutter per pane.
 
@@ -277,9 +278,16 @@ it on (`cargo build -p app --features share`), the gate builds it with
 `-p winter-gtk4 --features share`, and `winter_share::bridge` holds the part the
 shells share.
 
-- `ctrl+shift+s` opens a share window for the focused pane and starts its host;
-  `ctrl+shift+a` opens the attach window. The window is bound to the pane it was
-  opened for, not to the focus, and the shell refreshes it once a tick.
+- `ctrl+shift+s` (or the palette's "Share this tab" row) starts a share on the
+  focused pane and draws a translucent notice at that pane's bottom-right with
+  the status, a copy button whose glyph crossfades to a check, and a close
+  button that ends the session. Pressing the action again opens the roster
+  window, which stays bound to the pane it was opened for; the shell refreshes
+  it once a tick. `ctrl+shift+a` opens the attach window.
+- The notice is a `GtkStack` of the copy and check glyphs in a flat button;
+  `refresh_notice` drives it from `Hosting` and positions it with the shared
+  pane's rectangle, so a split puts it on the right pane. `over_panel` treats it
+  like a card, so a press or wheel on the notice never reaches the terminal.
 - The pane keeps its `TeeHandle`, so the keyframe the shell takes after draining
   the pty and the tee's publishes travel on one ordered channel. Take it only at
   `Control::is_at_boundary`; retry on a later tick otherwise.

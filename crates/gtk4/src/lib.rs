@@ -156,6 +156,22 @@ const CHROME_CSS: &str = r#"
 .winter-palette .palette-row.selected {
     background-color: alpha(currentColor, 0.18);
 }
+.winter-share-notice {
+    padding: 6px 10px;
+    border-radius: 8px;
+    background-color: rgba(26, 28, 34, 0.82);
+    border: 1px solid alpha(currentColor, 0.3);
+    color: #f2f2f5;
+}
+.winter-share-notice button {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 2px;
+    color: inherit;
+}
+.winter-share-notice button.copied {
+    background-color: rgba(46, 160, 86, 0.9);
+}
 "#;
 
 /// The title bar's stylesheet, with the desktop's palette appended.
@@ -395,6 +411,10 @@ fn activate(app: &Application) {
     chrome_area.set_vexpand(true);
     chrome_area.set_can_target(false);
     overlay.add_overlay(&chrome_area);
+    // The share notice sits over the pane's bottom-right, below the palette so
+    // the palette still paints above it (ADR 094).
+    #[cfg(feature = "share")]
+    let share_notice = share::notice_view(&overlay);
     let commands_view = palette_view(&overlay);
     let command_entry = commands_view.entry.clone();
     // The side docks sit outside the overlay, so a side panel is a widget in the
@@ -479,6 +499,8 @@ fn activate(app: &Application) {
         #[cfg(feature = "share")]
         sharing: sharing_ui::Sharing::new(),
         #[cfg(feature = "share")]
+        share_notice,
+        #[cfg(feature = "share")]
         share_window: None,
         #[cfg(feature = "share")]
         attach_window: None,
@@ -493,6 +515,11 @@ fn activate(app: &Application) {
     }));
 
     shell.borrow_mut().palette_view.owner = Rc::downgrade(&shell);
+    #[cfg(feature = "share")]
+    {
+        let owner = Rc::downgrade(&shell);
+        shell.borrow_mut().share_notice.connect(owner);
+    }
     {
         // The list's own scroller would consume the wheel first, so the card
         // captures it and the wheel moves the selection like the arrows do
@@ -1017,7 +1044,7 @@ fn activate(app: &Application) {
             }
             #[cfg(feature = "share")]
             if share {
-                crate::share::show_share(&shell, &parent);
+                crate::share::share_command(&shell, &parent);
             }
             #[cfg(feature = "share")]
             if attach {
@@ -1048,7 +1075,7 @@ fn activate(app: &Application) {
     }
     #[cfg(feature = "share")]
     if std::env::var_os("WINTER_OPEN_SHARE").is_some() {
-        crate::share::show_share(&shell, &window);
+        crate::share::share_command(&shell, &window);
     }
     #[cfg(feature = "share")]
     if std::env::var_os("WINTER_OPEN_ATTACH").is_some() {
@@ -1638,13 +1665,17 @@ struct Shell {
     /// The sharing runtime and the attachments it reports.
     #[cfg(feature = "share")]
     sharing: Option<sharing_ui::Sharing>,
+    /// The in-pane notice that says which pane is shared.
+    #[cfg(feature = "share")]
+    share_notice: share::ShareNotice,
     /// The open share window, bound to the pane it was opened for.
     #[cfg(feature = "share")]
     share_window: Option<share::ShareWindow>,
     /// The open attach window.
     #[cfg(feature = "share")]
     attach_window: Option<share::AttachWindow>,
-    /// The timer should open the share window for the focused pane.
+    /// The timer should start a share, or open the roster window when the pane
+    /// already shares.
     #[cfg(feature = "share")]
     share_requested: bool,
     /// The timer should open the attach window.
@@ -1750,6 +1781,7 @@ impl Shell {
             self.pump_share();
             self.refresh_share();
             self.refresh_attach();
+            self.refresh_notice();
         }
 
         if now.duration_since(self.blink_at) >= BLINK {
@@ -2720,9 +2752,18 @@ impl Shell {
     /// A side dock is outside the overlay and never answers; its own scroller
     /// owns the pointer there.
     fn over_panel(&self) -> bool {
-        self.panels
+        if self
+            .panels
             .values()
             .any(|panel| contains(&panel.widget, &self.palette_view.overlay, self.pointer_at))
+        {
+            return true;
+        }
+        #[cfg(feature = "share")]
+        if self.share_notice.contains(&self.palette_view.overlay, self.pointer_at) {
+            return true;
+        }
+        false
     }
 
     /// Handles a press in the pane, returning whether it was consumed.
