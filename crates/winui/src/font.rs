@@ -8,6 +8,11 @@
 //! bitmaps reach the screen because the GPU backend draws the run with
 //! `DrawGlyphRunWithColorSupport`.
 //!
+//! The software rasteriser is coverage only. A colour glyph is therefore drawn
+//! monochrome on the `WINTER_SOFTWARE_RENDERER=1` path: Segoe UI Emoji stores
+//! its colour as COLR layers, which a coverage mask cannot carry, so matching
+//! the GPU path there means painting those layers, not fixing the rasteriser.
+//!
 //! Faces are numbered by [`FontId`]; the same number travels with each glyph run
 //! in the rendering payload, so the text path, the software rasteriser and the
 //! Direct2D backend all agree on which face a glyph belongs to.

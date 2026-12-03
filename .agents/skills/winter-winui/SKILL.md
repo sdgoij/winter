@@ -56,6 +56,20 @@ fractions; the find bar is wrapped at the focused pane's rectangle.
   `paint_frame` makes `GpuBackend` borrow the same cell again and aborts —
   release builds exit with `0xc0000409`.
 
+## The software path
+
+`WINTER_SOFTWARE_RENDERER=1` switches a pane to `SoftwareBackend`: it paints an
+`0xAARRGGBB` buffer on the CPU and blits it. `DwriteRasterizer` supplies
+coverage masks from `CreateGlyphRunAnalysis`, so glyphs are antialiased the same
+way the D2D path draws them with grayscale AA.
+
+The cost is that colour emoji are monochrome here. Segoe UI Emoji is a
+COLR/COLRv1 font (`GetGlyphImageFormats2` reports `0x105`), and its colour lives
+in palette layers that a coverage mask cannot carry; the default GPU backend
+draws them with `DrawGlyphRunWithColorSupport`. Making the CPU path match means
+painting those COLR layers (and flattening COLRv1 gradients) ourselves — a
+deliberate piece of work, not a rasteriser bug.
+
 ## Before a build or a live check
 
 - Kill a running session first. `cargo build -p winter` fails with
