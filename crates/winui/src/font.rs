@@ -8,10 +8,10 @@
 //! bitmaps reach the screen because the GPU backend draws the run with
 //! `DrawGlyphRunWithColorSupport`.
 //!
-//! The software rasteriser is coverage only. A colour glyph is therefore drawn
-//! monochrome on the `WINTER_SOFTWARE_RENDERER=1` path: Segoe UI Emoji stores
-//! its colour as COLR layers, which a coverage mask cannot carry, so matching
-//! the GPU path there means painting those layers, not fixing the rasteriser.
+//! The software rasteriser has two shapes: a coverage mask for ordinary text,
+//! and, for a colour glyph, the solid COLR layers DirectWrite exposes through
+//! `TranslateColorGlyphRun`, composited into straight-alpha pixels. That keeps
+//! the colour fonts' palette on the `WINTER_SOFTWARE_RENDERER=1` path too.
 //!
 //! Faces are numbered by [`FontId`]; the same number travels with each glyph run
 //! in the rendering payload, so the text path, the software rasteriser and the
@@ -26,23 +26,29 @@ use std::sync::{Arc, Mutex};
 
 use renderer::atlas::common::{FontId, ShapedGlyph};
 use renderer::atlas::shaping::{ShapedCell, ShapingBackend};
-use renderer::atlas::software::{GlyphBitmap, GlyphRasterizer};
+use renderer::atlas::software::{ColorBitmap, GlyphBitmap, GlyphRasterizer};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_RUN, DWRITE_GLYPH_RUN_DESCRIPTION,
-    DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_MATRIX, DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_RENDERING_MODE_NATURAL,
-    DWRITE_STRIKETHROUGH, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_UNDERLINE,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFont,
-    IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace3, IDWriteFontFallback, IDWriteInlineObject,
-    IDWriteLocalizedStrings, IDWriteNumberSubstitution, IDWritePixelSnapping_Impl, IDWriteTextAnalysisSource,
-    IDWriteTextAnalysisSource_Impl, IDWriteTextFormat, IDWriteTextRenderer, IDWriteTextRenderer_Impl,
+    DWRITE_COLOR_F, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_RUN,
+    DWRITE_GLYPH_RUN_DESCRIPTION, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_MATRIX, DWRITE_MEASURING_MODE,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
+    DWRITE_RENDERING_MODE_NATURAL, DWRITE_STRIKETHROUGH, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_UNDERLINE, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
+    IDWriteFactory2, IDWriteFont, IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace3, IDWriteFontFace4,
+    IDWriteFontFallback, IDWriteInlineObject, IDWriteLocalizedStrings, IDWriteNumberSubstitution,
+    IDWritePixelSnapping_Impl, IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl, IDWriteTextFormat,
+    IDWriteTextRenderer, IDWriteTextRenderer_Impl,
 };
 use windows::core::{BOOL, HSTRING, IUnknown, Interface, OutRef, Ref, Result};
 
 /// The families tried, in order, for the cell grid.
 const PREFERRED_FAMILIES: [&str; 4] = ["Consolas", "Cascadia Mono", "Cascadia Code", "Courier New"];
+
+/// The `DWRITE_GLYPH_IMAGE_FORMATS` bits that mean a face can paint colour:
+/// COLR, SVG, PNG, BGRA and the COLRv1 paint tree. The vector bit (`0x1`) is set
+/// by every font and is not colour.
+const COLOUR_FORMATS: i32 = 0x4 | 0x8 | 0x10 | 0x20 | 0x100;
 
 /// One loaded face and the metrics the caller needs without asking DWrite again.
 struct Face {
@@ -67,6 +73,9 @@ pub struct DwriteFonts {
     coverage: HashMap<char, usize>,
     /// Text formats for the families that have been laid out, by family name.
     formats: HashMap<String, IDWriteTextFormat>,
+    /// Whether each face carries colour glyphs, so monochrome text skips
+    /// translation.
+    colour_faces: HashMap<usize, bool>,
 }
 
 impl DwriteFonts {
@@ -118,6 +127,7 @@ impl DwriteFonts {
             by_family: HashMap::from([(family_name, 0)]),
             coverage: HashMap::new(),
             formats: HashMap::new(),
+            colour_faces: HashMap::new(),
         })
     }
 
@@ -229,6 +239,134 @@ impl DwriteFonts {
             }
         }
         Some(cells)
+    }
+
+    /// Rasterises a colour glyph into straight-alpha pixels.
+    ///
+    /// DirectWrite flattens a COLR glyph into solid-colour layers — an emoji is
+    /// several glyphs painted in palette colours. Each layer glyph is rasterised
+    /// as usual and composited in order, so the CPU path keeps a colour font's
+    /// palette. A monochrome glyph either translates to one run in the text
+    /// colour or fails to translate; both return `None` and the caller paints it
+    /// from its coverage mask instead.
+    pub fn rasterize_color(&mut self, font: FontId, glyph: u16) -> Option<ColorBitmap> {
+        if !self.colour_face(font) {
+            return None;
+        }
+        let face = self.face(font)?;
+        let advance = self.advance(font, glyph);
+        let indices = [glyph];
+        let advances = [advance];
+        let run = DWRITE_GLYPH_RUN {
+            fontFace: ManuallyDrop::new(Some(face)),
+            fontEmSize: self.em_size,
+            glyphCount: 1,
+            glyphIndices: indices.as_ptr(),
+            glyphAdvances: advances.as_ptr(),
+            glyphOffsets: std::ptr::null(),
+            isSideways: BOOL(0),
+            bidiLevel: 0,
+        };
+        // SAFETY: the run borrows the two stack arrays for the call, and the
+        // enumerator keeps what it needs for its own lifetime.
+        let enumerator = unsafe {
+            self.factory
+                .TranslateColorGlyphRun(0.0, 0.0, &run, None, DWRITE_MEASURING_MODE_NATURAL, None, 0)
+        }
+        .ok()?;
+
+        // One painted glyph per layer, in paint order.
+        struct Layer {
+            color: u32,
+            glyph: u16,
+            x: f32,
+            y: f32,
+        }
+        let mut layers = Vec::new();
+        loop {
+            // SAFETY: the enumerator is live; each run is valid until the next
+            // move.
+            let more = unsafe { enumerator.MoveNext() }.ok()?;
+            if !more.as_bool() {
+                break;
+            }
+            let run = unsafe { &*enumerator.GetCurrentRun().ok()? };
+            let color = argb_from_color_f(run.runColor);
+            let mut pen = 0.0f32;
+            for index in 0..run.glyphRun.glyphCount as usize {
+                // SAFETY: the run holds `glyphCount` elements for the call.
+                let glyph = unsafe { *run.glyphRun.glyphIndices.add(index) };
+                let advance = unsafe { *run.glyphRun.glyphAdvances.add(index) };
+                let (dx, dy) = if run.glyphRun.glyphOffsets.is_null() {
+                    (0.0, 0.0)
+                } else {
+                    // SAFETY: offsets run parallel to the glyph indices.
+                    let offset = unsafe { &*run.glyphRun.glyphOffsets.add(index) };
+                    (offset.advanceOffset, offset.ascenderOffset)
+                };
+                layers.push(Layer {
+                    color,
+                    glyph,
+                    x: run.baselineOriginX + pen + dx,
+                    y: run.baselineOriginY + dy,
+                });
+                pen += advance;
+            }
+        }
+        if layers.is_empty() {
+            return None;
+        }
+
+        // Rasterise every layer, then size one bitmap that holds them all.
+        let mut painted = Vec::with_capacity(layers.len());
+        let (mut left, mut top, mut right, mut bottom) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for layer in layers {
+            let Some(bitmap) = self.rasterize(font, layer.glyph) else {
+                continue;
+            };
+            let x = layer.x.round() as i32 + bitmap.left;
+            let y = layer.y.round() as i32 + bitmap.top;
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + bitmap.width as i32);
+            bottom = bottom.max(y + bitmap.height as i32);
+            painted.push((layer.color, x, y, bitmap));
+        }
+        if painted.is_empty() {
+            return None;
+        }
+        let width = u32::try_from(right - left).ok()?;
+        let height = u32::try_from(bottom - top).ok()?;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let mut pixels = vec![0u32; width as usize * height as usize];
+        for (color, x, y, bitmap) in painted {
+            let column = x - left;
+            let row = y - top;
+            for py in 0..bitmap.height as i32 {
+                for px in 0..bitmap.width as i32 {
+                    let coverage = bitmap.coverage[(py * bitmap.width as i32 + px) as usize];
+                    if coverage == 0 {
+                        continue;
+                    }
+                    let dx = column + px;
+                    let dy = row + py;
+                    if dx < 0 || dy < 0 || dx >= width as i32 || dy >= height as i32 {
+                        continue;
+                    }
+                    let index = dy as usize * width as usize + dx as usize;
+                    pixels[index] = blend_over(pixels[index], color, coverage);
+                }
+            }
+        }
+        Some(ColorBitmap {
+            width,
+            height,
+            left,
+            top,
+            pixels,
+        })
     }
 
     /// Rasterises one glyph into a coverage mask.
@@ -418,7 +556,26 @@ impl DwriteFonts {
         Some(format)
     }
 
-    /// The font's glyph for `ch`, or zero when the face has none.
+    /// Whether `font` has colour glyphs, asked once per face.
+    fn colour_face(&mut self, font: FontId) -> bool {
+        if let Some(&has) = self.colour_faces.get(&font.0) {
+            return has;
+        }
+        let has = self
+            .faces
+            .get(font.0)
+            .and_then(|entry| entry.face.cast::<IDWriteFontFace4>().ok())
+            .map(|face| {
+                // SAFETY: the face is live and the query reads only.
+                let formats = unsafe { face.GetGlyphImageFormats2() }.0;
+                formats & COLOUR_FORMATS != 0
+            })
+            .unwrap_or(false);
+        self.colour_faces.insert(font.0, has);
+        has
+    }
+
+    /// The face's glyph for `ch`, or zero when the face has none.
     fn glyph_index(&self, font: FontId, ch: char) -> u16 {
         let Some(entry) = self.faces.get(font.0) else {
             return 0;
@@ -471,6 +628,10 @@ impl GlyphRasterizer for DwriteRasterizer {
     fn rasterize(&mut self, font: FontId, glyph_index: u16) -> Option<GlyphBitmap> {
         self.0.borrow_mut().rasterize(font, glyph_index)
     }
+
+    fn rasterize_color(&mut self, font: FontId, glyph_index: u16) -> Option<ColorBitmap> {
+        self.0.borrow_mut().rasterize_color(font, glyph_index)
+    }
 }
 
 /// The family name of a font, for the fallback cache.
@@ -495,6 +656,31 @@ fn first_name(names: &IDWriteLocalizedStrings) -> Option<String> {
     // terminator.
     unsafe { names.GetString(0, &mut buffer) }.ok()?;
     Some(String::from_utf16_lossy(&buffer[..length]))
+}
+
+/// A DirectWrite colour as straight `0xAARRGGBB`.
+fn argb_from_color_f(color: DWRITE_COLOR_F) -> u32 {
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (channel(color.a) << 24) | (channel(color.r) << 16) | (channel(color.g) << 8) | channel(color.b)
+}
+
+/// Composites `source` (straight alpha) over `destination` at `coverage`.
+fn blend_over(destination: u32, source: u32, coverage: u8) -> u32 {
+    let source_alpha = ((source >> 24) & 0xFF) * u32::from(coverage) / 255;
+    if source_alpha == 0 {
+        return destination;
+    }
+    let destination_alpha = (destination >> 24) & 0xFF;
+    let out_alpha = source_alpha + destination_alpha * (255 - source_alpha) / 255;
+    if out_alpha == 0 {
+        return 0;
+    }
+    let channel = |shift: u32| -> u32 {
+        let s = (source >> shift) & 0xFF;
+        let d = (destination >> shift) & 0xFF;
+        (s * source_alpha + d * destination_alpha * (255 - source_alpha) / 255) / out_alpha
+    };
+    (out_alpha << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
 /// One glyph run a text layout drew.
@@ -749,5 +935,42 @@ mod tests {
         };
         let cell_width = fonts.advance_of('M');
         assert_eq!(fonts.shape_cells("", cell_width), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_colour_glyph_rasterises_to_colour_pixels() {
+        let Ok(mut fonts) = DwriteFonts::new(32.0) else {
+            return;
+        };
+        let face = fonts.face_for("🙂");
+        if face.0 == 0 {
+            return;
+        }
+        let glyph = fonts.shape("🙂", face)[0].glyph_index;
+        if glyph == 0 {
+            return;
+        }
+        let Some(bitmap) = fonts.rasterize_color(face, glyph) else {
+            return;
+        };
+        // An opaque pixel with some colour is what the COLR layers compose to.
+        assert!(
+            bitmap
+                .pixels
+                .iter()
+                .any(|pixel| (pixel >> 24) != 0 && (pixel & 0x00FF_FFFF) != 0)
+        );
+    }
+
+    #[test]
+    fn a_monochrome_glyph_has_no_colour_layers() {
+        let Ok(mut fonts) = DwriteFonts::new(32.0) else {
+            return;
+        };
+        let glyph = fonts.shape("A", FontId(0))[0].glyph_index;
+        if glyph == 0 {
+            return;
+        }
+        assert!(fonts.rasterize_color(FontId(0), glyph).is_none());
     }
 }

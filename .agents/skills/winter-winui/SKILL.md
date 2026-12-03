@@ -63,12 +63,14 @@ fractions; the find bar is wrapped at the focused pane's rectangle.
 coverage masks from `CreateGlyphRunAnalysis`, so glyphs are antialiased the same
 way the D2D path draws them with grayscale AA.
 
-The cost is that colour emoji are monochrome here. Segoe UI Emoji is a
-COLR/COLRv1 font (`GetGlyphImageFormats2` reports `0x105`), and its colour lives
-in palette layers that a coverage mask cannot carry; the default GPU backend
-draws them with `DrawGlyphRunWithColorSupport`. Making the CPU path match means
-painting those COLR layers (and flattening COLRv1 gradients) ourselves — a
-deliberate piece of work, not a rasteriser bug.
+Colour glyphs take a second path. Segoe UI Emoji is a COLR/COLRv1 font
+(`GetGlyphImageFormats2` reports `0x105`); DirectWrite exposes its COLR layers
+through `IDWriteFactory2::TranslateColorGlyphRun`, and
+`DwriteFonts::rasterize_color` rasterises each solid layer glyph and composites
+it into straight-alpha pixels. The software backend blends those over the cell
+background instead of tinting a coverage mask, so emoji keep their palette on
+the CPU path. A monochrome glyph has no colour layers and stays on the coverage
+path.
 
 ## Before a build or a live check
 

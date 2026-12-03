@@ -29,6 +29,31 @@ pub struct GlyphBitmap {
 pub trait GlyphRasterizer {
     /// Rasterises one glyph of `font` into a coverage mask.
     fn rasterize(&mut self, font: FontId, glyph_index: u16) -> Option<GlyphBitmap>;
+
+    /// Rasterises a colour glyph into straight-alpha `0xAARRGGBB` pixels.
+    ///
+    /// A backend that only has coverage masks returns `None`, and the glyph is
+    /// then drawn from [`GlyphRasterizer::rasterize`] in the cell's foreground
+    /// colour. That is right for monochrome text and loses a colour font's
+    /// palette, which is why this exists.
+    fn rasterize_color(&mut self, _font: FontId, _glyph_index: u16) -> Option<ColorBitmap> {
+        None
+    }
+}
+
+/// A rasterised colour glyph in straight-alpha `0xAARRGGBB` pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorBitmap {
+    /// Bitmap width in pixels.
+    pub width: u32,
+    /// Bitmap height in pixels.
+    pub height: u32,
+    /// Left bearing relative to the pen position.
+    pub left: i32,
+    /// Top offset relative to the baseline; negative means above it.
+    pub top: i32,
+    /// Row-major pixels, `0xAARRGGBB` with straight alpha.
+    pub pixels: Vec<u32>,
 }
 
 const DEFAULT_CELL_WIDTH: u32 = 8;
@@ -141,6 +166,35 @@ impl SoftwareBackend {
         *destination = 0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
     }
 
+    /// Composites a straight-alpha source pixel over the destination.
+    fn blend_color_pixel(&mut self, x: i32, y: i32, source: u32) {
+        if x < 0 || y < 0 {
+            return;
+        }
+        let (x, y) = (x as u32, y as u32);
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let index = y as usize * self.width as usize + x as usize;
+        let Some(destination) = self.pixels.get_mut(index) else {
+            return;
+        };
+
+        let source_alpha = (source >> 24) & 0xFF;
+        let destination_alpha = (*destination >> 24) & 0xFF;
+        let out_alpha = source_alpha + destination_alpha * (255 - source_alpha) / 255;
+        if out_alpha == 0 {
+            *destination = 0;
+            return;
+        }
+        let blend = |shift: u32| -> u32 {
+            let s = (source >> shift) & 0xFF;
+            let d = (*destination >> shift) & 0xFF;
+            (s * source_alpha + d * destination_alpha * (255 - source_alpha) / 255) / out_alpha
+        };
+        *destination = (out_alpha << 24) | (blend(16) << 16) | (blend(8) << 8) | blend(0);
+    }
+
     fn render_backgrounds(&mut self, payload: &RenderingPayload, cell_width: u32, cell_height: u32) {
         let (columns, rows) = payload.settings.viewport_cell_count;
         for row in 0..rows {
@@ -169,6 +223,32 @@ impl SoftwareBackend {
                     let glyph = row.glyph_indices[index];
                     let column = row.glyph_columns[index];
                     let (_, foreground) = cell_colors(payload, column, row_index as u16);
+
+                    // A colour glyph carries its own pixels and is drawn over
+                    // the background, not tinted with the cell foreground.
+                    if let Some(color) = rasterizer.rasterize_color(mapping.font, glyph) {
+                        let (origin_x, origin_y) = glyph_origin(
+                            column,
+                            row_index as u16,
+                            cell_width,
+                            cell_height,
+                            baseline,
+                            color.left,
+                            color.top,
+                        );
+                        for y in 0..color.height {
+                            for x in 0..color.width {
+                                let pixel = y as usize * color.width as usize + x as usize;
+                                if let Some(&source) = color.pixels.get(pixel)
+                                    && (source >> 24) != 0
+                                {
+                                    self.blend_color_pixel(origin_x + x as i32, origin_y + y as i32, source);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
                     let Some(bitmap) = rasterizer.rasterize(mapping.font, glyph) else {
                         continue;
                     };
@@ -397,6 +477,36 @@ mod tests {
         assert_eq!(backend.pixel(0, 12), Some(0xFFFF_FFFF));
         assert_eq!(backend.pixel(0, 0), Some(0xFF00_0000));
         assert_eq!(backend.pixel(8, 12), Some(0xFF00_0000));
+    }
+
+    #[test]
+    fn a_colour_glyph_paints_its_own_pixels() {
+        /// Paints one opaque orange pixel and refuses the coverage path.
+        struct ColourRasterizer;
+
+        impl GlyphRasterizer for ColourRasterizer {
+            fn rasterize(&mut self, _font: FontId, _glyph_index: u16) -> Option<GlyphBitmap> {
+                panic!("a colour glyph must not take the coverage path");
+            }
+
+            fn rasterize_color(&mut self, _font: FontId, _glyph_index: u16) -> Option<ColorBitmap> {
+                Some(ColorBitmap {
+                    width: 1,
+                    height: 1,
+                    left: 0,
+                    top: 0,
+                    pixels: vec![0xFFFF_8000],
+                })
+            }
+        }
+
+        let mut backend = SoftwareBackend::with_rasterizer(Box::new(ColourRasterizer));
+        let mut payload = payload();
+
+        backend.render(&mut payload);
+
+        // The opaque source replaces the background at the baseline cell.
+        assert_eq!(backend.pixel(0, 12), Some(0xFFFF_8000));
     }
 
     #[test]
