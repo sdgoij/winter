@@ -170,6 +170,27 @@ impl InputBuffer {
         self.storage.drain(..take).collect()
     }
 
+    /// Removes the next record, splitting a repeated key press into single
+    /// presses.
+    ///
+    /// Upstream's `InputBuffer::Read(..., Stream = true)` hands a key that was
+    /// coalesced with repeat count `N` over `N` calls, each standing for one
+    /// press. The raw character read is the stream consumer, so it takes this
+    /// path rather than [`read`](Self::read).
+    pub fn read_streamed(&mut self) -> Option<InputRecord> {
+        if let InputRecord::Key(key) = self.storage.front()?
+            && key.repeat_count > 1
+        {
+            let mut single = *key;
+            single.repeat_count = 1;
+            if let Some(InputRecord::Key(stored)) = self.storage.front_mut() {
+                stored.repeat_count -= 1;
+            }
+            return Some(InputRecord::Key(single));
+        }
+        self.storage.pop_front()
+    }
+
     /// Drops every pending record.
     pub fn flush(&mut self) {
         self.storage.clear();
@@ -262,6 +283,44 @@ mod tests {
         assert_eq!(buffer.len(), 1);
         let record = buffer.peek(1)[0].key().copied().unwrap_or_default();
         assert_eq!(record.repeat_count, 2);
+    }
+
+    #[test]
+    fn a_streamed_read_splits_a_repeated_key() {
+        let mut buffer = InputBuffer::new();
+        buffer.write(InputRecord::Key(KeyEventRecord::pressed('a')));
+        buffer.write(InputRecord::Key(KeyEventRecord::pressed('a')));
+        buffer.write(InputRecord::Key(KeyEventRecord::pressed('a')));
+
+        for _ in 0..3 {
+            let record = buffer.read_streamed().expect("a press");
+            assert_eq!(
+                record.key().map(|key| (key.character, key.repeat_count)),
+                Some(('a', 1))
+            );
+        }
+        assert!(buffer.read_streamed().is_none());
+    }
+
+    #[test]
+    fn a_streamed_read_removes_whole_records_when_they_do_not_repeat() {
+        let mut buffer = InputBuffer::new();
+        buffer.write(InputRecord::Key(KeyEventRecord::pressed('a')));
+        buffer.write(InputRecord::Key(KeyEventRecord::pressed('b')));
+
+        assert_eq!(
+            buffer
+                .read_streamed()
+                .and_then(|record| record.key().map(|key| key.character)),
+            Some('a')
+        );
+        assert_eq!(
+            buffer
+                .read_streamed()
+                .and_then(|record| record.key().map(|key| key.character)),
+            Some('b')
+        );
+        assert!(buffer.read_streamed().is_none());
     }
 
     #[test]

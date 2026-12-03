@@ -14,6 +14,12 @@
 //!   yet read, their modes and their coalescing rules
 //! - [`read_data_cooked`] — `CookedReadData`, the edit line and history popups
 //!   behind a cooked read
+//! - [`read_data`] — the completion contract the cooked, raw and direct reads
+//!   share, where `None` is a wait
+//! - [`read_data_raw`] — `RawReadData`, characters with no edit line
+//! - [`read_data_direct`] — `DirectReadData`, the input events themselves
+//! - [`stream`] — `GetChar`/`ReadCharacterInput`, the raw character read the
+//!   raw read drives
 //! - [`input_state_machine_engine`] — `InputStateMachineEngine`, the grammar
 //!   that turns an application's VT input into console records
 //! - [`console_information`] — `ConsoleInformation`, the console's shared state
@@ -39,7 +45,10 @@ pub mod input_buffer;
 pub mod input_key_info;
 pub mod input_read_handle_data;
 pub mod input_state_machine_engine;
+pub mod read_data;
 pub mod read_data_cooked;
+pub mod read_data_direct;
+pub mod read_data_raw;
 pub mod registry;
 pub mod screen_info;
 pub mod scrolling;
@@ -47,4 +56,5 @@ pub mod selection;
 pub mod selection_input;
 pub mod selection_state;
 pub mod settings;
+pub mod stream;
 pub mod utils;

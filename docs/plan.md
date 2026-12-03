@@ -19,7 +19,7 @@ is not installed on the host and is left to CI:
 | `adapter` | ~9.7k | 190 | Phase 4 state and interfaces; print, SGR, cursor, margins, insert/delete, scrolling, paging, erase, rectangular, mode (incl. DECCOLM/DECANM), report, presentation state, line rendition, DECRQSS, DRCS, hyperlink/OSC, colour table (incl. DECAC), macro, window, sixel, kitty, sound, save-restore, tab handlers and the ConEmu/iTerm2/FinalTerm/VS Code/WT/urxvt action strings ported |
 | `term` | ~5.6k | 199 | The parser-to-dispatch loop, ported from `OutputStateMachineEngine.cpp`: C0, ESC, CSI, OSC, DCS, APC and VT52 mapping; byte-to-UTF-8 decoding; a `Terminal` façade that applies DECANM, C1, presentation-state and DECRQSS work to the adapter; `TerminalInput`'s key and mouse encoders from `terminalInput.cpp` and `mouseInput.cpp` (regular forms, kitty protocol, win32-input-mode, focus, the default/UTF-8/SGR mouse encodings, alternate scroll); and `Terminal.cpp`'s focus dedup, viewport clamp, AltGr aliasing and mouse-tracking report. 113 of the tests are the conformance corpus, six of them UTF-8 |
 | `renderer` | ~6.5k | 132 + 1 ignored | Phase 5 — font, cell-metric, cluster, cursor, CSS-length, composition, frame-info and render-settings vocabulary; the `RenderData`, `RenderEngine` and `RenderEngineBase` surfaces; the `renderer.cpp` grid-line, hover and composition paint paths; a host-driven `Renderer::paint_frame` whose `resize` moves the pixel target and the cell viewport together and whose `set_default_colors` feeds the pane's scheme to the engines; the atlas model, `AtlasEngine`, `IBackend`, a software backend and a `fontdue` rasteriser, with the payload carrying the engine's own settings and every row cleared at the start of a frame (ADRs 043, 044); and the `FontCache.h` collection with its SFNT face reader (ADR 008), whose family-and-italic choice the shell now uses (ADR 029). The WinUI shell's painter draws the same payload with Direct2D on the pane's own device: solid fills for the grid, DirectWrite glyph runs for the text (ADR 063) |
-| `host` | ~9.6k | 258 | Phase 6's portable modules are done: `CommandHistory`, `InputBuffer`, `CookedReadData` (with alias expansion wired in), `InputStateMachineEngine`, the portable `ConsoleInformation` and `ScreenInformation` (ADR 012), `Settings`, the registry schema that layers a key over them (ADR 037), `AliasTable`, `InputKeyInfo`, `Scrolling`, `SelectionState`/`Selection`/`SelectionInput` (ADR 014), `cmdline`, `utils` and `InputReadHandleData`. `readData`, `readDataRaw` and `readDataDirect` wait for the read-data wait path; `directio` waits for the server's API surface; `handle` and `tracing` have no counterpart here (a lock with no ctrl-event queue, and ETW) |
+| `host` | ~9.6k | 283 | Phase 6's portable modules are done: `CommandHistory`, `InputBuffer`, `CookedReadData` (with alias expansion wired in), the read-data family (`ReadData`, `RawReadData`, `DirectReadData` and `ReadCharacterInput`), `InputStateMachineEngine`, the portable `ConsoleInformation` and `ScreenInformation` (ADR 012), `Settings`, the registry schema that layers a key over them (ADR 037), `AliasTable`, `InputKeyInfo`, `Scrolling`, `SelectionState`/`Selection`/`SelectionInput` (ADR 014), `cmdline`, `utils` and `InputReadHandleData`. `directio` waits for the server's API surface; the read wait routine, `handle` and `tracing` have no counterpart here (the server queue, a lock with no ctrl-event queue, and ETW) |
 | `server` | ~1.0k | 17 + 1 ignored | Phase 7 — `ConsoleShimPolicy` (ADR 015), the `DeviceComm` trait, and the pty layer: ConPTY and `openpty` behind two `#[allow(unsafe_code)]` modules (ADR 016), with a headless `OpenConsole.exe` host that forwards image sequences (ADR 055). The driver protocol is deliberately not ported |
 | `settings` | ~3.0k | 86 | Phase 10 (ADRs 022–032, 034, 035, 047): the TOML file's path and schema version, the named-profile schema, keybindings with their own chord syntax and action names (including the scrolling six), colour schemes applied to the adapter's table, window themes the tab strip paints, the font size, the normalization that makes a partial file usable, typed warnings for what it had to decide, a load report that says why a file was not used, a writer, a stamp the application polls to reload a save, the default file a first start is given, the migration from the earlier JSON file, and the table that names a scheme's colours |
 | `audio` | ~0.4k | 7 | Phase 11 — sound without a device (ADR 033): the DECPS arithmetic from `MidiAudio.cpp` (note to frequency, the wave rate DirectSound was given, the General MIDI 2 gain law), a note-to-tone map, and the console host's bell tone. The Windows `Beep` and macOS `afplay` sinks are in the app |
@@ -874,14 +874,13 @@ sequence inventory, kept as a coverage list rather than as file locations.
 Order: `history`, `input_buffer`, `read_data_cooked` (alias expansion now wired
 through `alias`), `input_state_machine_engine`, `console_information`,
 `screen_info`, `settings`, `alias`, `input_key_info`, `scrolling`, `selection`,
-`selection_input`, `utils` and `input_read_handle_data` are done. `readData`
-(the base), `readDataRaw` and `readDataDirect` are the read-data family; they
-wrap `ReadCharacterInput`/`InputBuffer::Read` plus the server's wait routine, so
-the character read lands first. `directio` is the `ApiRoutines` surface that
-needs the server and its codepage/`CHAR_INFO` translation, so it waits for
-Phase 7 with the read-data wait path; `registry`, `handle` and `tracing` follow.
-Each module lands with its tests and its declaration in `lib.rs`, as the
-porting skill requires.
+`selection_input`, `utils` and `input_read_handle_data` are done. `stream`
+(`GetChar`/`ReadCharacterInput`), the `ReadData` contract and
+`RawReadData`/`DirectReadData` are done; the server's wait routine stays the
+server's. `directio` is the `ApiRoutines` surface that needs the server and its
+codepage/`CHAR_INFO` translation, so it waits for Phase 7; `registry`, `handle`
+and `tracing` follow. Each module lands with its tests and its declaration in
+`lib.rs`, as the porting skill requires.
 
 ### Core Console State
 
@@ -938,9 +937,30 @@ porting skill requires.
     combining marks, word movement, erase-to-edge, history recall, prefix
     search, command completion, every popup, the wakeup mask, CR/CRLF, echo
     off, and the read loop
+- [x] `crates/host/src/read_data.rs` — the `ReadData` completion contract
+  - [x] Ported from `readData.hpp`: the shared completion contract, modelled as
+    `read() -> Option<T>` where `None` is `CONSOLE_STATUS_WAIT`. The base's
+    buffer and handle pointers are the caller's, and the read count is
+    `InputReadHandleData`.
+- [x] `crates/host/src/stream.rs` — `GetChar` and `ReadCharacterInput`
+  - [x] Ported from `stream.h`/`.cpp`: key-down characters, key releases and
+    non-key records skipped, Escape/LF ignored outside VT input, the
+    repeated-key stream split, and the held-Ctrl NUL. Code-page conversion and
+    the layout's `VkKeyScanW(0)` are not ported.
+  - [x] **Tests:** a press, a release and a non-key record, Escape/LF in and
+    out of VT input, a repeated key, the Ctrl NUL, a key with no character, an
+    empty read, the capacity, and a NUL without Ctrl.
+- [x] `crates/host/src/read_data_raw.rs` — `RAW_READ_DATA`
+  - [x] Ported from `readDataRaw.hpp`/`.cpp` as `RawReadData`: a raw read is
+    `ReadCharacterInput` over the client's capacity; the wait reasons are the
+    server's.
+  - [x] **Tests:** characters waiting, an empty read, and the capacity.
+- [x] `crates/host/src/read_data_direct.rs` — `DirectReadData`
+  - [x] Ported from `readDataDirect.hpp`/`.cpp`: at least one event, up to the
+    requested count, waiting only when none. The wait reasons are the server's.
+  - [x] **Tests:** at least one event, an empty read, and a zero-count request.
 - [x] `crates/host/src/history.rs` — `CommandHistory` and
   `CommandHistoryList`, ported from `history.cpp`
-  - [x] `crates/host/src/history.rs` — `CommandHistory` and `CommandHistoryList`, ported from `history.cpp`
   - [x] **Tests:** add, empty, ring drop, duplicate suppression, retrieval both
     ways with clamping, realloc, prefix and exact search, and the
     per-application list

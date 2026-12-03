@@ -16,6 +16,7 @@ use crate::alias::AliasTable;
 use crate::cmdline::delimiter_class;
 use crate::history::{CommandHistory, Index, SearchDirection};
 use crate::input_buffer::{InputBuffer, InputMode};
+use crate::read_data::ReadData;
 use types::virtual_key::{
     VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10,
     VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP,
@@ -779,6 +780,14 @@ impl<'a> CookedReadData<'a> {
         if let Some(popup) = kept {
             self.popups.push(popup);
         }
+    }
+}
+
+impl ReadData for CookedReadData<'_> {
+    type Output = CookedReadOutput;
+
+    fn read(&mut self, input: &mut InputBuffer) -> Option<CookedReadOutput> {
+        CookedReadData::read(self, input)
     }
 }
 
