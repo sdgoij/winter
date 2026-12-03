@@ -342,8 +342,8 @@ PowerShell profile through `shell_integration::attach`, which appends
 ## Command palette
 
 Ctrl+Shift+P toggles it (`WINTER_OPEN_PALETTE=1` opens it for the live check,
-and `WINTER_OPEN_SHARE=1` opens the share panel on the first pane). The state is
-shared `winter::palette::Palette`; `command_palette.rs` draws the
+and `WINTER_OPEN_SHARE=1` starts a share on the first pane and draws its notice).
+The state is shared `winter::palette::Palette`; `command_palette.rs` draws the
 card, its filter field and the surviving rows. The rows are `Border`s with a
 press handler, not `Button`s, so the selected fill and the chord column stay
 together.
@@ -456,9 +456,14 @@ it on (`cargo build -p app --features share`), the gate builds it with
 `-p winter-winui --features share`, and `winter_share::bridge` holds the part the
 shells share (GTK uses it too).
 
-- `ctrl+shift+s` starts a host on the focused pane and opens a `ContentDialog`
-  with the ticket, the roster and the role buttons; `ctrl+shift+a` opens the
-  attach dialog, prefilled from the clipboard.
+- `ctrl+shift+s` (or the palette's "Share this tab" row) starts a host on the
+  focused pane and draws a translucent notice at the pane's bottom-right. It
+  shows the share status, a copy icon and a close button that ends the session;
+  the ticket is copied rather than displayed, and the copy icon pulses into a
+  check for a moment so the click has feedback. Invoking the action again on the
+  shared pane opens a `ContentDialog` with the roster and the role buttons.
+  `ctrl+shift+a` opens the attach dialog, prefilled from the clipboard. Sharing
+  is never started without the notice on screen.
 - The pane keeps its `TeeHandle`, so the keyframe the shell takes after draining
   the pty and the tee's publishes travel on one ordered channel. Take it only at
   `Control::is_at_boundary`; retry on a later tick otherwise.

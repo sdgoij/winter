@@ -96,6 +96,25 @@ const CAPTION_GAP: f64 = 8.0;
 const PANE_PADDING_LEFT: f64 = 8.0;
 /// What the pointer's tooltip says over a link.
 const LINK_TOOLTIP: &str = "Ctrl+click to follow the link";
+/// The share notice's width cap and inset, in DIPs.
+///
+/// The notice is a translucent card at the pane's bottom-right: it clears the
+/// prompt, which sits at the bottom-left, and stays on screen while the pane is
+/// shared (ADR 094).
+#[cfg(feature = "share")]
+const SHARE_NOTICE_WIDTH: f64 = 240.0;
+#[cfg(feature = "share")]
+const SHARE_NOTICE_MARGIN: f64 = 12.0;
+#[cfg(feature = "share")]
+const SHARE_NOTICE_HEIGHT: f64 = 42.0;
+/// How long the copy button shows its confirmation, in milliseconds.
+#[cfg(feature = "share")]
+const SHARE_COPIED_MILLIS: f64 = 900.0;
+/// How far the copy button grows during its confirmation, and over how long.
+#[cfg(feature = "share")]
+const SHARE_COPY_PULSE: f64 = 0.12;
+#[cfg(feature = "share")]
+const SHARE_COPY_GROWTH: f64 = 0.35;
 /// The height of the new-tab group, in DIPs.
 ///
 /// A little taller than upstream's 24, so it fills most of the 28-DIP row it is
@@ -133,6 +152,11 @@ const SYMBOL_FONT: &str = "Segoe Fluent Icons,Segoe MDL2 Assets";
 const PLUS_GLYPH: &str = "\u{e710}";
 const CHEVRON_GLYPH: &str = "\u{e70d}";
 const CLOSE_GLYPH: &str = "\u{e711}";
+/// The share notice's copy and copied glyphs (`U+E8C8`, `U+E73E`).
+#[cfg(feature = "share")]
+const COPY_GLYPH: &str = "\u{e8c8}";
+#[cfg(feature = "share")]
+const CHECK_GLYPH: &str = "\u{e73e}";
 /// The drop-down's own glyphs: a gear for `Settings`, a puzzle piece for
 /// `Extensions` and a question mark for `About`, `U+E713`, `U+E8B9` and
 /// `U+E897` in the same two faces.
@@ -385,6 +409,13 @@ pub(super) struct Shell {
     /// Whether the share panel is showing.
     #[cfg(feature = "share")]
     share_open: bool,
+    /// Whether a press belongs to a pane's share notice, so the terminal behind
+    /// it does not also see the press or its release.
+    #[cfg(feature = "share")]
+    notice_press: bool,
+    /// When a pane's ticket was last copied, so its notice can confirm it.
+    #[cfg(feature = "share")]
+    share_copied: Option<(PaneId, Instant)>,
     /// Whether the attach dialog is showing.
     #[cfg(feature = "share")]
     attach_open: bool,
@@ -627,6 +658,12 @@ pub(super) enum Message {
     /// Ends the shared session; the pane keeps running.
     #[cfg(feature = "share")]
     ShareStop,
+    /// Puts the named pane's ticket on the clipboard (the notice's Copy).
+    #[cfg(feature = "share")]
+    ShareCopyTicket(PaneId),
+    /// Ends the named pane's session and hides its notice (the notice's close).
+    #[cfg(feature = "share")]
+    ShareStopPane(PaneId),
     /// Closes the share panel.
     #[cfg(feature = "share")]
     ShareClose,
@@ -752,6 +789,10 @@ impl Component for Shell {
             sharing: sharing_ui::Sharing::new(),
             #[cfg(feature = "share")]
             share_open: false,
+            #[cfg(feature = "share")]
+            notice_press: false,
+            #[cfg(feature = "share")]
+            share_copied: None,
             #[cfg(feature = "share")]
             attach_open: false,
             #[cfg(feature = "share")]
@@ -1052,12 +1093,25 @@ impl Component for Shell {
             };
             let mut bars: Vec<View> = Vec::new();
             let mut fills: Vec<View> = Vec::new();
+            // The share notices are collected and drawn above the fills, the
+            // dividers and the find bar, so a shared pane's ticket is never
+            // hidden by the shell's own chrome (ADR 094).
+            #[cfg(feature = "share")]
+            let mut notices: Vec<View> = Vec::new();
             let (cell_width, cell_height) = self.dip_cell();
             for (id, fraction) in tab.layout.rects() {
                 let Some(pane) = tab.pane(id) else {
                     continue;
                 };
                 let rect = fraction_rect(area, fraction);
+                #[cfg(feature = "share")]
+                if let Some(hosting) = pane.hosting.as_ref().filter(|hosting| share_notice_visible(hosting)) {
+                    let copied = self
+                        .share_copied
+                        .filter(|(shared, _)| *shared == pane.id)
+                        .map(|(_, at)| at);
+                    notices.push(share_notice(pane.id, hosting, copied, rect, &dialog));
+                }
 
                 // Each pane's gutter and sub-cell remainder keep that pane's
                 // own background over the shared swap chain. They are added
@@ -1173,6 +1227,8 @@ impl Component for Shell {
                         .into(),
                 );
             }
+            #[cfg(feature = "share")]
+            pane_children.extend(notices);
         }
         if menu_open {
             pane_children.push(profile_menu(&self.profiles, &dialog, menu_left(self)));
@@ -1655,6 +1711,10 @@ impl Component for Shell {
             Message::ShareRevoke(name) => self.share_role(&name, Role::Viewer),
             #[cfg(feature = "share")]
             Message::ShareStop => self.stop_sharing(),
+            #[cfg(feature = "share")]
+            Message::ShareCopyTicket(id) => self.copy_ticket_from(id),
+            #[cfg(feature = "share")]
+            Message::ShareStopPane(id) => self.stop_sharing_pane(id),
             #[cfg(feature = "share")]
             Message::ShareClose => {
                 self.share_open = false;
@@ -2571,6 +2631,29 @@ impl Shell {
         })
     }
 
+    /// Whether `point` lies on a live share notice.
+    #[cfg(feature = "share")]
+    fn press_on_share_notice(&self, point: (f64, f64)) -> bool {
+        let Some(tab) = self.tabs.active() else {
+            return false;
+        };
+        let area = PaneRect {
+            x: 0.0,
+            y: 0.0,
+            width: self.panel_size.0,
+            height: self.panel_size.1,
+        };
+        tab.layout.rects().into_iter().any(|(id, fraction)| {
+            let Some(pane) = tab.pane(id) else {
+                return false;
+            };
+            pane.hosting
+                .as_ref()
+                .filter(|hosting| share_notice_visible(hosting))
+                .is_some_and(|_| share_notice_rect(fraction_rect(area, fraction)).contains(point))
+        })
+    }
+
     /// The cell a point in `rect` names, inside `pane`'s grid.
     fn cell_in(&self, pane: &Pane, rect: PaneRect, point: (f64, f64)) -> Option<(i32, i32)> {
         let (width, height) = self.dip_cell();
@@ -2924,7 +3007,12 @@ impl Shell {
         }
     }
 
-    /// Starts sharing the focused pane, or shows the panel once it is shared.
+    /// Starts sharing the focused pane, or opens its details once it is shared.
+    ///
+    /// The notice drawn over the pane is the always-visible surface: starting a
+    /// share never opens a dialog, so a pane is never shared without the user
+    /// seeing it. Invoking the action again on the shared pane opens the
+    /// ticket/roster dialog.
     #[cfg(feature = "share")]
     fn toggle_share(&mut self) {
         let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut()) else {
@@ -2935,41 +3023,67 @@ impl Shell {
         if pane.remote {
             return;
         }
-        if pane.hosting.is_none() {
-            let Some(handle) = pane.tee.take() else {
-                return;
-            };
-            let Some(sharing) = self.sharing.as_ref() else {
-                pane.tee = Some(handle);
-                return;
-            };
-            let (columns, rows) = pane.control.size();
-            sharing.start_host(
-                pane.id,
-                handle,
-                Reach::Wan,
-                "host",
-                u16::try_from(columns).unwrap_or(80),
-                u16::try_from(rows).unwrap_or(24),
-            );
-            pane.hosting = Some(sharing_ui::Hosting::starting());
+        if let Some(hosting) = pane.hosting.as_ref() {
+            // Stopping is final for a pane, so a session that has ended has no
+            // details to show.
+            if !hosting.stopped {
+                self.share_open = true;
+            }
+            return;
         }
-        self.share_open = true;
+        let Some(handle) = pane.tee.take() else {
+            return;
+        };
+        let Some(sharing) = self.sharing.as_ref() else {
+            pane.tee = Some(handle);
+            return;
+        };
+        let (columns, rows) = pane.control.size();
+        sharing.start_host(
+            pane.id,
+            handle,
+            Reach::Wan,
+            "host",
+            u16::try_from(columns).unwrap_or(80),
+            u16::try_from(rows).unwrap_or(24),
+        );
+        pane.hosting = Some(sharing_ui::Hosting::starting());
     }
 
-    /// Puts the session's ticket on the clipboard.
+    /// Puts the focused pane's ticket on the clipboard.
     #[cfg(feature = "share")]
     fn copy_ticket(&mut self) {
-        let ticket = self
+        let Some(id) = self
             .tabs
             .active()
             .and_then(|tab| tab.focused_pane())
+            .map(|pane| pane.id)
+        else {
+            return;
+        };
+        self.copy_ticket_from(id);
+    }
+
+    /// Puts the named pane's ticket on the clipboard (the notice's Copy).
+    #[cfg(feature = "share")]
+    fn copy_ticket_from(&mut self, id: PaneId) {
+        let ticket = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.pane(id))
             .and_then(|pane| pane.hosting.as_ref())
             .and_then(|hosting| hosting.ticket.clone());
         let Some(ticket) = ticket else {
             return;
         };
-        let _ = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(ticket));
+        let copied = arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.set_text(ticket))
+            .is_ok();
+        if copied {
+            // The notice shows a check for a moment, so the click has feedback
+            // even though the clipboard is invisible.
+            self.share_copied = Some((id, Instant::now()));
+        }
     }
 
     /// Grants or revokes one viewer's driver role.
@@ -2989,7 +3103,21 @@ impl Shell {
     /// Ends the focused pane's session; the pty keeps running.
     #[cfg(feature = "share")]
     fn stop_sharing(&mut self) {
-        let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut()) else {
+        let Some(id) = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.focused_pane())
+            .map(|pane| pane.id)
+        else {
+            return;
+        };
+        self.stop_sharing_pane(id);
+    }
+
+    /// Ends the named pane's session and hides its notice.
+    #[cfg(feature = "share")]
+    fn stop_sharing_pane(&mut self, id: PaneId) {
+        let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.pane_mut(id)) else {
             return;
         };
         if let Some(tee) = pane.tee.as_ref() {
@@ -3341,6 +3469,15 @@ impl Shell {
 
         let point = (info.x - PANE_PADDING_LEFT, info.y);
 
+        // A share notice owns a press on it: the buttons inside it have already
+        // handled the click, and the terminal must not start a selection or see
+        // a mouse event behind the card.
+        #[cfg(feature = "share")]
+        if self.press_on_share_notice(point) {
+            self.notice_press = true;
+            return;
+        }
+
         // A divider is grabbed before the panes it separates.
         if info.is_left_button_pressed {
             let area = PaneRect {
@@ -3647,6 +3784,13 @@ impl Shell {
 
     /// Finishes a forwarded press.
     fn pointer_released(&mut self, info: PointerEventInfo) {
+        // A press on a share notice is spent on the notice.
+        #[cfg(feature = "share")]
+        if self.notice_press {
+            self.notice_press = false;
+            self.last_mouse_cell = None;
+            return;
+        }
         // A press the panel owned ends with the panel: the pane captured the
         // pointer on press, so the panel never saw this release and the terminal
         // must not either. The hover stays, so a wheel over the panel still
@@ -4721,6 +4865,198 @@ fn about_dialog(sender: &LocalSender<Message>) -> ContentDialog {
         })
 }
 
+/// Whether a hosting pane draws its share notice.
+///
+/// A stopped session has nothing to show and nothing to copy, so its notice is
+/// gone; a live one always draws, which is what keeps sharing visible.
+#[cfg(feature = "share")]
+fn share_notice_visible(hosting: &sharing_ui::Hosting) -> bool {
+    !hosting.stopped
+}
+
+/// The area a share notice covers, for hit-testing.
+///
+/// It mirrors the card's bottom-right anchor and margin, with a little height
+/// for the row's padding, so a press on the card never reaches the terminal
+/// behind it.
+#[cfg(feature = "share")]
+fn share_notice_rect(pane: PaneRect) -> PaneRect {
+    let width = (pane.width - 2.0 * SHARE_NOTICE_MARGIN).clamp(0.0, SHARE_NOTICE_WIDTH);
+    let height = SHARE_NOTICE_HEIGHT.min((pane.height - SHARE_NOTICE_MARGIN).max(0.0));
+    PaneRect {
+        x: pane.x + pane.width - SHARE_NOTICE_MARGIN - width,
+        y: pane.y + pane.height - SHARE_NOTICE_MARGIN - height,
+        width,
+        height,
+    }
+}
+
+/// The line the share notice shows, and whether there is a ticket to copy.
+///
+/// The ticket itself is not shown: it is long and nobody reads it, so the copy
+/// button is the only way to get it.
+#[cfg(feature = "share")]
+fn share_notice_text(hosting: &sharing_ui::Hosting) -> (String, bool) {
+    if hosting.ticket.is_some() {
+        ("Sharing".to_string(), true)
+    } else if let Some(error) = hosting.error.as_deref() {
+        (format!("Share failed: {error}"), false)
+    } else {
+        ("Starting share\u{2026}".to_string(), false)
+    }
+}
+
+/// The scale the copy button takes while it confirms a click.
+///
+/// The shell repaints every 16 ms, so this is a two-step pulse computed from the
+/// elapsed time rather than a toolkit animation: it grows quickly, settles just
+/// as quickly, and then stays at 1.
+#[cfg(feature = "share")]
+fn share_copy_scale(elapsed: f64) -> f64 {
+    if elapsed < SHARE_COPY_PULSE {
+        1.0 + SHARE_COPY_GROWTH * (elapsed / SHARE_COPY_PULSE)
+    } else if elapsed < 2.0 * SHARE_COPY_PULSE {
+        1.0 + SHARE_COPY_GROWTH * (1.0 - (elapsed - SHARE_COPY_PULSE) / SHARE_COPY_PULSE)
+    } else {
+        1.0
+    }
+}
+
+/// The translucent card that shows a shared pane's status, a copy button and a
+/// close button.
+///
+/// It sits at the pane's bottom-right so it clears the prompt at the bottom-left,
+/// and every pane draws its own notice: a share is never invisible just because
+/// another pane has the focus (ADR 094).
+#[cfg(feature = "share")]
+fn share_notice(
+    id: PaneId,
+    hosting: &sharing_ui::Hosting,
+    copied: Option<Instant>,
+    rect: PaneRect,
+    sender: &LocalSender<Message>,
+) -> View {
+    let (text, has_ticket) = share_notice_text(hosting);
+    let width = (rect.width - 2.0 * SHARE_NOTICE_MARGIN).clamp(0.0, SHARE_NOTICE_WIDTH);
+
+    let mut columns: Vec<View> = vec![
+        TextBlock::new()
+            .text(text)
+            .font_size(12.0)
+            .max_lines(1)
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .vertical_alignment(VerticalAlignment::Center)
+            .grid_column(0)
+            .into(),
+    ];
+
+    if has_ticket {
+        let copy = sender.clone();
+        let elapsed = copied.map(|at| at.elapsed().as_secs_f64());
+        let confirming = elapsed.filter(|seconds| *seconds < SHARE_COPIED_MILLIS / 1000.0);
+        let (glyph, background, foreground, scale) = match confirming {
+            Some(elapsed) => {
+                let fade = 1.0 - (elapsed / (SHARE_COPIED_MILLIS / 1000.0)).clamp(0.0, 1.0);
+                let alpha = (fade * 150.0) as u8;
+                (
+                    CHECK_GLYPH,
+                    Color::argb(alpha.max(40), 46, 160, 86),
+                    Color::rgb(240, 255, 245),
+                    share_copy_scale(elapsed),
+                )
+            }
+            None => (
+                COPY_GLYPH,
+                Color::argb(45, 255, 255, 255),
+                Color::rgb(232, 232, 238),
+                1.0,
+            ),
+        };
+        columns.push(
+            Border::new()
+                .width(24.0)
+                .height(24.0)
+                // A transparent brush, not the default null one, so the press
+                // reaches this button instead of falling through to the pane.
+                .background(background)
+                .corner_radius(CornerRadius::uniform(4.0))
+                .vertical_alignment(VerticalAlignment::Center)
+                .scale(scale)
+                .content(
+                    TextBlock::new()
+                        .text(glyph)
+                        .font_family(SYMBOL_FONT)
+                        .font_size(12.0)
+                        .foreground(foreground)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .vertical_alignment(VerticalAlignment::Center),
+                )
+                .on_pointer_pressed(move |info: PointerEventInfo| {
+                    if info.is_left_button_pressed {
+                        let _ = copy.send(Message::ShareCopyTicket(id));
+                    }
+                })
+                .grid_column(1)
+                .into(),
+        );
+    }
+
+    let close = sender.clone();
+    columns.push(
+        Border::new()
+            .width(24.0)
+            .height(24.0)
+            .background(Color::transparent())
+            .corner_radius(CornerRadius::uniform(4.0))
+            .vertical_alignment(VerticalAlignment::Center)
+            .content(
+                TextBlock::new()
+                    .text(CLOSE_GLYPH)
+                    .font_family(SYMBOL_FONT)
+                    .font_size(10.0)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .vertical_alignment(VerticalAlignment::Center),
+            )
+            .on_pointer_pressed(move |info: PointerEventInfo| {
+                if info.is_left_button_pressed {
+                    let _ = close.send(Message::ShareStopPane(id));
+                }
+            })
+            .grid_column(2)
+            .into(),
+    );
+
+    let row = Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+        .column_spacing(10.0)
+        .children(columns);
+
+    let card = Border::new()
+        .background(Color::argb(200, 26, 28, 34))
+        .border_brush(Color::argb(190, 92, 94, 104))
+        .border_thickness(Thickness::uniform(1.0))
+        .corner_radius(CornerRadius::uniform(8.0))
+        .padding(Thickness::new(12.0, 8.0, 12.0, 8.0))
+        .width(width)
+        .horizontal_alignment(HorizontalAlignment::Right)
+        .vertical_alignment(VerticalAlignment::Bottom)
+        .margin(Thickness::new(
+            SHARE_NOTICE_MARGIN,
+            0.0,
+            SHARE_NOTICE_MARGIN,
+            SHARE_NOTICE_MARGIN,
+        ))
+        .content(row);
+
+    Grid::new()
+        .width(rect.width)
+        .height(rect.height)
+        .canvas_left(rect.x)
+        .canvas_top(rect.y)
+        .children(vec![card.into()])
+        .into()
+}
+
 /// The share panel: the ticket, who is attached, and who may type.
 #[cfg(feature = "share")]
 fn share_panel(hosting: Option<&sharing_ui::Hosting>, remote: bool, sender: &LocalSender<Message>) -> ContentDialog {
@@ -5456,6 +5792,47 @@ mod tests {
         );
         // The palette never offers itself.
         assert!(!palette_supports(settings::Action::CommandPalette));
+    }
+
+    #[cfg(feature = "share")]
+    #[test]
+    fn a_share_notice_shows_the_status_and_offers_a_copy() {
+        let mut hosting = sharing_ui::Hosting::starting();
+        assert!(share_notice_visible(&hosting));
+        assert_eq!(
+            share_notice_text(&hosting),
+            ("Starting share\u{2026}".to_string(), false)
+        );
+
+        hosting.ticket = Some("ticket#0123456789abcdef".to_string());
+        // The ticket is copied, not printed: the notice says what the pane is
+        // doing and leaves the space to the copy button.
+        assert_eq!(share_notice_text(&hosting), ("Sharing".to_string(), true));
+
+        let mut failed = sharing_ui::Hosting::starting();
+        failed.error = Some("no network".to_string());
+        assert_eq!(
+            share_notice_text(&failed),
+            ("Share failed: no network".to_string(), false)
+        );
+    }
+
+    #[cfg(feature = "share")]
+    #[test]
+    fn the_copy_button_pulses_once_then_settles() {
+        assert_eq!(share_copy_scale(0.0), 1.0);
+        assert!(share_copy_scale(SHARE_COPY_PULSE) > 1.3);
+        assert!((share_copy_scale(2.0 * SHARE_COPY_PULSE) - 1.0).abs() < f64::EPSILON);
+        assert_eq!(share_copy_scale(100.0), 1.0);
+    }
+
+    #[cfg(feature = "share")]
+    #[test]
+    fn a_stopped_share_draws_no_notice() {
+        let mut hosting = sharing_ui::Hosting::starting();
+        assert!(share_notice_visible(&hosting));
+        hosting.stop();
+        assert!(!share_notice_visible(&hosting));
     }
 
     #[test]
