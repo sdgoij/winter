@@ -1,6 +1,6 @@
 # ADR 016 — The pty layer is hand-written FFI, confined to two modules
 
-- Status: Accepted
+- Status: Amended by ADR 097 (the console-host modules may carry `unsafe`)
 - Date: 2026-11-22
 - Related: `crates/server/src/pty.rs`, `conpty.rs`, `posix_pty.rs`;
   ADR 001, ADR 015

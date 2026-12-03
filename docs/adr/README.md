@@ -49,8 +49,8 @@ Rules:
 | [012](012-screen-information-scope.md) | `SCREEN_INFORMATION` is a buffer, viewport and console modes | Accepted |
 | [013](013-no-terminal-api-seam.md) | There is no `ITerminalApi` seam; the host drains queues | Accepted |
 | [014](014-selection-is-host-state.md) | Selection is host state; the buffer keeps no selection | Accepted |
-| [015](015-server-portable-scope.md) | The server layer keeps the console API's portable halves | Accepted |
-| [016](016-pty-ffi.md) | The pty layer is hand-written FFI, confined to two modules | Accepted |
+| [015](015-server-portable-scope.md) | The server layer keeps the console API's portable halves | Superseded by 097 (the driver surface is in scope) |
+| [016](016-pty-ffi.md) | The pty layer is hand-written FFI, confined to two modules | Amended by 097 (the console-host modules may carry `unsafe`) |
 | [017](017-input-encoders-stay-in-term.md) | The input encoders stay in `term`; there is no `input` crate | Accepted |
 | [018](018-egui-first-shell.md) | egui is the first shell; native backends come later | Superseded by ADR 079 |
 | [019](019-terminal-selection-is-app-state.md) | The terminal's viewport and selection are application state | Accepted |
@@ -132,3 +132,4 @@ Rules:
 | [094](094-tab-sharing.md) | Sharing a tab replicates the pty's ordered byte stream through the `Connection` seam; a late joiner gets a `term::rehydrate` keyframe at a parser boundary plus the live tail; the host owns the size and answers queries; roles and rotatable token tickets; `crates/share` sits above `winter` | Accepted |
 | [095](095-kitty-query-replies.md) | The kitty support and feature queries are answered, and the Windows pty spells an APC reply as Win32 input records because ConPTY discards input APCs | Accepted |
 | [096](096-conpty-cursor-sync-in-apc.md) | ConPTY inserts a cursor sync inside a long APC; the parser dispatches it and returns to the string, so the payload survives and the host's flush unblocks | Accepted |
+| [097](097-conhost-platform-seam.md) | The console host's Win32 seam is ported behind named platform modules (`cfg(windows)`, a `conhost` feature): the `src/server` driver endpoint, `directio`/`handle`/`tracing`, and the `unsafe` exemptions they need | Accepted |

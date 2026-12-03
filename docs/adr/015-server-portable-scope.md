@@ -1,6 +1,6 @@
 # ADR 015 — The server layer keeps the console API's portable halves
 
-- Status: Accepted
+- Status: Superseded by ADR 097 (the console host's driver and API surface is in scope)
 - Date: 2026-11-22
 - Related: `src/server/`; ADR 001, ADR 013
 
