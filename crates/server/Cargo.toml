@@ -7,6 +7,11 @@ authors.workspace = true
 publish.workspace = true
 description = "Console server — the API surface a client process talks to"
 
+[features]
+# The console driver endpoint (ADR 097). Windows only; the module is absent
+# elsewhere. Selecting it does not change the pty path.
+conhost = []
+
 [dependencies]
 types.workspace = true
 

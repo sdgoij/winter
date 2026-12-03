@@ -1181,8 +1181,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/server/src/api_sorter.rs` — `ApiSorter`, the three layer tables,
   the size validation and the status conversion; the routines are the
   `ApiRoutines` boundary until the dispatchers land
-- [ ] `ConDrvDeviceComm`, `Entrypoints`, `WinNTControl`, the API/Io dispatchers,
-  the wait queue/block and the handle tables — the `cfg(windows)` backend
+- [x] `crates/server/src/condrv_device_comm.rs` — `ConDrvDeviceComm`, the driver
+  endpoint over `DeviceIoControl`, behind the `conhost` feature
+- [ ] `Entrypoints` and `WinNTControl`, the API/Io dispatchers, the wait
+  queue/block and the handle tables — the rest of the `cfg(windows)` backend
 
 ### Cross-Platform PTY Abstraction
 

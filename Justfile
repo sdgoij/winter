@@ -36,6 +36,7 @@ clippy:
     cargo clippy -p winter-winui --all-targets --features share -- -D warnings
     cargo clippy -p winter-gtk4 --all-targets --features share -- -D warnings
     cargo clippy -p winter-cocoa --all-targets --features share -- -D warnings
+    cargo clippy -p server --all-targets --features conhost -- -D warnings
 
 # Licences, advisories, yanked crates and sources (needs `cargo-deny`).
 deny:
@@ -60,6 +61,7 @@ test-share:
 # The workspace suite.
 test:
     cargo test --workspace
+    cargo test -p server --features conhost
 
 # Release-mode suite with the ignored cases, which read the host's fonts. Not
 # part of `gate`; CI runs it as its own `Full tests` job.

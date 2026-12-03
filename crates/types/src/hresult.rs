@@ -6,6 +6,11 @@
 
 use core::fmt;
 
+/// `FACILITY_WIN32`, the facility a converted Win32 code lands in.
+const FACILITY_WIN32: u32 = 0x7 << 16;
+/// The `HRESULT` error severity bit.
+const SEVERITY_ERROR: u32 = 0x8000_0000;
+
 /// An `HRESULT`.
 ///
 /// Success is non-negative; failure is negative. The value is kept bit-for-bit
@@ -21,6 +26,8 @@ impl HResult {
     pub const E_FAIL: Self = Self(0x8000_4005u32 as i32);
     /// `E_UNEXPECTED`, a failure no routine predicted.
     pub const E_UNEXPECTED: Self = Self(0x8000_FFFFu32 as i32);
+    /// `E_HANDLE`, an invalid handle.
+    pub const E_HANDLE: Self = Self(0x8007_0006u32 as i32);
 
     /// Whether the result reports success, upstream's `SUCCEEDED`.
     pub const fn is_success(self) -> bool {
@@ -31,6 +38,20 @@ impl HResult {
     /// converts through this.
     pub const fn code(self) -> u16 {
         (self.0 & 0xffff) as u16
+    }
+
+    /// `HRESULT_FROM_WIN32`: a Win32 error code as an `HRESULT`.
+    ///
+    /// A zero code is success; otherwise the code lands in `FACILITY_WIN32`
+    /// with the error severity bit set.
+    pub const fn from_win32(code: u32) -> Self {
+        if code == 0 {
+            return Self::S_OK;
+        }
+        if (code as i32) < 0 {
+            return Self(code as i32);
+        }
+        Self(((code & 0xffff) | FACILITY_WIN32 | SEVERITY_ERROR) as i32)
     }
 }
 
@@ -64,6 +85,15 @@ mod tests {
         assert_eq!(HResult::E_UNEXPECTED.0, 0x8000_FFFFu32 as i32);
         assert_eq!(HResult::E_FAIL.code(), 0x4005);
         assert_eq!(HResult::S_OK.code(), 0);
+    }
+
+    #[test]
+    fn a_win32_error_converts_to_its_facility() {
+        assert_eq!(HResult::from_win32(0), HResult::S_OK);
+        // ERROR_IO_PENDING is 997.
+        assert_eq!(HResult::from_win32(997).0, 0x8007_03E5u32 as i32);
+        // ERROR_INVALID_HANDLE is 6, which is E_HANDLE.
+        assert_eq!(HResult::from_win32(6), HResult::E_HANDLE);
     }
 
     #[test]

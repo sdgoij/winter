@@ -27,10 +27,16 @@
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client, and
 //!   `IDeviceComm`, the console driver endpoint
 //!
+//! With the `conhost` feature, a Windows build adds `ConDrvDeviceComm`, the
+//! driver endpoint `ApiMessage` serves through (ADR 097).
+//!
 //! The two pty backends are the only modules allowed to use `unsafe` today
 //! (ADR 016). ADR 097 brings the console host's own modules in behind a
 //! `conhost` feature; each of those carries its own `#[allow(unsafe_code)]`.
 
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod condrv_device_comm;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod conpty;
