@@ -17,21 +17,37 @@ Usage, from inside a terminal:
 
 Nothing is printed to the terminal while a payload is in flight; the result is
 written to the JSON path (and a one-line summary to stdout at the end).
+
+On Windows the console receives ``CSI 6 n``'s reply as key records unless
+virtual-terminal input is enabled, so the probe puts the console into that mode
+for the duration of the run and restores it afterwards. ``--progress`` writes
+the per-run lines to a file instead of stderr, which is how a driver reads a
+probe it cannot see the stderr of.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
-import select
+import queue
 import shutil
 import statistics
 import sys
-import termios
+import threading
 import time
-import tty
+import traceback
+
+if os.name == "nt":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+else:
+    import select
+    import termios
+    import tty
 
 # The reply to ``CSI 6 n`` is ``ESC [ row ; col R``.
 DSR_REQUEST = b"\x1b[6n"
@@ -54,6 +70,20 @@ def repeat_to(piece: bytes, size: int) -> bytes:
         return b""
     count = size // len(piece) + 1
     return (piece * count)[:size]
+
+
+def truncate_utf8(piece: bytes, size: int) -> bytes:
+    """Trims to ``size`` bytes without splitting a character.
+
+    The Windows console writer takes UTF-8, not arbitrary bytes, so a cut
+    through a multi-byte character is an error there rather than a short line.
+    """
+    trimmed = piece[:size]
+    try:
+        trimmed.decode("utf-8")
+    except UnicodeDecodeError:
+        trimmed = trimmed.decode("utf-8", "ignore").encode("utf-8")
+    return trimmed
 
 
 def workload_ascii(size: int) -> bytes:
@@ -103,7 +133,7 @@ def workload_truecolor(size: int) -> bytes:
 def workload_unicode(size: int) -> bytes:
     """Mixed-width text: narrow ASCII, wide CJK and non-BMP emoji."""
     line = (CJK + " " + EMOJI + " " + WORDS[:40].decode("ascii") + "\r\n").encode("utf-8")
-    return repeat_to(line, size)
+    return truncate_utf8(repeat_to(line, size), size)
 
 
 def workload_cursor(size: int) -> bytes:
@@ -157,6 +187,143 @@ WORKLOADS = {
 }
 
 
+# The console the Windows probe put into raw virtual-terminal mode.
+_CONSOLE: "WindowsConsole | None" = None
+
+
+class WindowsConsole:
+    """The console modes a raw probe needs on Windows, and their restoration.
+
+    A console client only receives ``CSI 6 n``'s reply as a byte sequence when
+    virtual-terminal *input* is enabled; otherwise the reply arrives as key
+    records. Escape sequences in the payload likewise need virtual-terminal
+    *processing* on the output, or they are printed as text.
+    """
+
+    STD_INPUT_HANDLE = -10
+    STD_OUTPUT_HANDLE = -11
+    ENABLE_PROCESSED_OUTPUT = 0x0001
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+    ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200
+
+    def __init__(self) -> None:
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        self.kernel32.GetStdHandle.restype = wintypes.HANDLE
+        self.kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        self.kernel32.GetConsoleMode.restype = wintypes.BOOL
+        self.kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self.kernel32.SetConsoleMode.restype = wintypes.BOOL
+        self.kernel32.ReadConsoleW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.LPWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
+        ]
+        self.kernel32.ReadConsoleW.restype = wintypes.BOOL
+        self.input = self.kernel32.GetStdHandle(self.STD_INPUT_HANDLE)
+        self.output = self.kernel32.GetStdHandle(self.STD_OUTPUT_HANDLE)
+        self.saved: tuple[int, int] | None = None
+
+    def _mode(self, handle) -> int:
+        mode = wintypes.DWORD()
+        if not self.kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            raise OSError(ctypes.get_last_error(), "GetConsoleMode failed; run inside a console")
+        return mode.value
+
+    def _set(self, handle, mode: int) -> None:
+        if not self.kernel32.SetConsoleMode(handle, mode):
+            raise OSError(ctypes.get_last_error(), "SetConsoleMode failed")
+
+    def __enter__(self) -> "WindowsConsole":
+        self.saved = (self._mode(self.input), self._mode(self.output))
+        self._set(self.input, self.ENABLE_VIRTUAL_TERMINAL_INPUT)
+        self._set(
+            self.output,
+            self.saved[1]
+            | self.ENABLE_PROCESSED_OUTPUT
+            | self.ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+        )
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        if self.saved is not None:
+            self._set(self.input, self.saved[0])
+            self._set(self.output, self.saved[1])
+            self.saved = None
+
+    def read(self, fd: int, count: int) -> bytes:
+        """One console read of whatever is buffered, without waiting for more.
+
+        ``sys.stdin.buffer`` is buffered and would wait for ``count`` bytes, so
+        the read goes to ``ReadConsoleW``, which returns as soon as one
+        character is available.
+        """
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+        buffer = ctypes.create_unicode_buffer(count)
+        read = wintypes.DWORD()
+        if not self.kernel32.ReadConsoleW(handle, buffer, count, ctypes.byref(read), None):
+            raise OSError(ctypes.get_last_error(), "ReadConsoleW failed")
+        return "".join(buffer[: read.value]).encode("utf-8")
+
+    def read_dsr(self, fd: int, timeout: float) -> bytes:
+        """Reads until the DSR reply's final ``R``, or the timeout expires.
+
+        The read runs in a thread because a console never signals a timeout;
+        the deadline lives in the queue instead. A run that times out leaves
+        that thread parked on the console, and the probe exits either way.
+        """
+        results: queue.Queue = queue.Queue()
+
+        def pump() -> None:
+            seen = bytearray()
+            try:
+                while True:
+                    chunk = self.read(fd, 64)
+                    if not chunk:
+                        results.put(None)
+                        return
+                    seen.extend(chunk)
+                    if seen.endswith(b"R"):
+                        results.put(bytes(seen))
+                        return
+                    start = seen.rfind(b"\x1b[")
+                    if start > 0:
+                        del seen[:start]
+            except OSError:
+                results.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+        try:
+            reply = results.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError(f"no DSR reply within {timeout:.1f}s") from None
+        if reply is None:
+            raise TimeoutError("the console closed while waiting for the DSR reply")
+        return reply
+
+
+@contextlib.contextmanager
+def raw_console():
+    """The console mode ``tty.setraw`` gives on a pty, on either host."""
+    if os.name == "nt":
+        global _CONSOLE
+        with WindowsConsole() as console:
+            _CONSOLE = console
+            try:
+                yield
+            finally:
+                _CONSOLE = None
+        return
+    saved = termios.tcgetattr(0)
+    tty.setraw(0)
+    try:
+        yield
+    finally:
+        termios.tcsetattr(0, termios.TCSADRAIN, saved)
+
+
 def terminal_size(fd: int) -> tuple[int, int]:
     try:
         size = os.get_terminal_size(fd)
@@ -167,6 +334,13 @@ def terminal_size(fd: int) -> tuple[int, int]:
 
 
 def write_all(fd: int, data: bytes) -> None:
+    if os.name == "nt":
+        # The console stream decodes UTF-8 and calls WriteConsoleW; the CRT's
+        # byte writer would treat the payload as the console code page.
+        stream = sys.stdout if fd == 1 else sys.stderr
+        stream.buffer.write(data)
+        stream.buffer.flush()
+        return
     view = memoryview(data)
     while view:
         written = os.write(fd, view)
@@ -175,6 +349,9 @@ def write_all(fd: int, data: bytes) -> None:
 
 def read_dsr(fd: int, timeout: float) -> bytes:
     """Reads until the DSR reply's final ``R``, or the timeout expires."""
+    if os.name == "nt":
+        assert _CONSOLE is not None
+        return _CONSOLE.read_dsr(fd, timeout)
     deadline = time.perf_counter() + timeout
     seen = bytearray()
     while True:
@@ -211,23 +388,15 @@ def measure(fd_in: int, fd_out: int, payload: bytes, timeout: float) -> tuple[fl
     return elapsed, reply
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--json", help="write the results here instead of stdout")
-    parser.add_argument(
-        "--workload",
-        action="append",
-        choices=sorted(WORKLOADS) + ["all"],
-        default=None,
-        help="workload to run; repeatable, defaults to all",
-    )
-    parser.add_argument("--bytes", type=int, default=1 << 20, help="payload size per run")
-    parser.add_argument("--runs", type=int, default=7, help="measured runs per workload")
-    parser.add_argument("--warmup", type=int, default=1, help="discarded runs per workload")
-    parser.add_argument("--timeout", type=float, default=30.0, help="seconds to wait for a reply")
-    parser.add_argument("--start-marker", help="write the wall-clock start time here (for launch latency)")
-    args = parser.parse_args()
+def progress_writer(path: str | None):
+    """Where the per-run lines go: stderr normally, a file for a driver."""
+    if not path:
+        return lambda line: print(line, file=sys.stderr, flush=True)
+    handle = open(path, "a", encoding="utf-8", buffering=1)
+    return lambda line: print(line, file=handle, flush=True)
 
+
+def run(args: argparse.Namespace) -> int:
     if args.start_marker:
         with open(args.start_marker, "w", encoding="utf-8") as handle:
             handle.write(f"{time.time():.6f}\n")
@@ -246,9 +415,17 @@ def main() -> int:
         names = list(dict.fromkeys(selected))
 
     columns, rows = terminal_size(1)
+    # A Windows Terminal inherits the environment of whichever process launched
+    # it first, so TERM_PROGRAM and its version can name that launcher. WT_SESSION
+    # is its own; the driver fills in the version from the package.
+    if os.environ.get("WT_SESSION"):
+        program, version = "Windows Terminal", ""
+    else:
+        program = os.environ.get("TERM_PROGRAM", "")
+        version = os.environ.get("TERM_PROGRAM_VERSION", "")
     environment = {
-        "program": os.environ.get("TERM_PROGRAM", ""),
-        "version": os.environ.get("TERM_PROGRAM_VERSION", ""),
+        "program": program,
+        "version": version,
         "term": os.environ.get("TERM", ""),
         "columns": columns,
         "rows": rows,
@@ -263,10 +440,14 @@ def main() -> int:
         "workloads": {},
     }
 
-    saved = termios.tcgetattr(0)
-    try:
-        tty.setraw(0)
-        os.write(1, RESET)
+    progress = progress_writer(args.progress)
+    if args.settle > 0:
+        # The window a driver just launched may still be activating; a run
+        # started before it settles measures the window manager.
+        time.sleep(args.settle)
+
+    with raw_console():
+        write_all(1, RESET)
         for name in names:
             payload = WORKLOADS[name](args.bytes)
             # Let the reset reach the parser before the first measurement.
@@ -280,19 +461,11 @@ def main() -> int:
             for index in range(args.runs):
                 elapsed, last_reply = measure(0, 1, payload, args.timeout)
                 samples.append(elapsed)
-                print(
-                    f"{name}: run {index + 1}/{args.runs} {elapsed * 1000:.1f} ms",
-                    file=sys.stderr,
-                    flush=True,
-                )
+                progress(f"{name}: run {index + 1}/{args.runs} {elapsed * 1000:.1f} ms")
 
             median = statistics.median(samples)
             rate = (len(payload) / (1024 * 1024)) / median
-            print(
-                f"{name}: median {median * 1000:.1f} ms ({rate:.2f} MiB/s, {args.runs} runs)",
-                file=sys.stderr,
-                flush=True,
-            )
+            progress(f"{name}: median {median * 1000:.1f} ms ({rate:.2f} MiB/s, {args.runs} runs)")
             results["workloads"][name] = {
                 "payload_bytes": len(payload),
                 "samples_s": samples,
@@ -302,8 +475,6 @@ def main() -> int:
                 "mb_per_s": (len(payload) / (1024 * 1024)) / median,
                 "reply": last_reply.hex(),
             }
-    finally:
-        termios.tcsetattr(0, termios.TCSADRAIN, saved)
 
     document = json.dumps(results, indent=2)
     if args.json:
@@ -321,6 +492,47 @@ def main() -> int:
         )
     )
     return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", help="write the results here instead of stdout")
+    parser.add_argument(
+        "--workload",
+        action="append",
+        choices=sorted(WORKLOADS) + ["all"],
+        default=None,
+        help="workload to run; repeatable, defaults to all",
+    )
+    parser.add_argument("--bytes", type=int, default=1 << 20, help="payload size per run")
+    parser.add_argument("--runs", type=int, default=7, help="measured runs per workload")
+    parser.add_argument("--warmup", type=int, default=1, help="discarded runs per workload")
+    parser.add_argument("--timeout", type=float, default=30.0, help="seconds to wait for a reply")
+    parser.add_argument("--start-marker", help="write the wall-clock start time here (for launch latency)")
+    parser.add_argument("--progress", help="append the per-run lines to this file instead of stderr")
+    parser.add_argument("--status", help="write the exit code here when the probe ends, pass or fail")
+    parser.add_argument(
+        "--settle",
+        type=float,
+        default=0.0,
+        help="seconds to wait before the first payload, for a window that is still opening",
+    )
+    args = parser.parse_args()
+
+    code = 1
+    try:
+        code = run(args)
+    except BaseException:
+        traceback.print_exc()
+        if args.progress:
+            with open(args.progress, "a", encoding="utf-8") as handle:
+                traceback.print_exc(file=handle)
+        raise
+    finally:
+        if args.status:
+            with open(args.status, "w", encoding="utf-8") as handle:
+                handle.write(f"{code}\n")
+    return code
 
 
 if __name__ == "__main__":
