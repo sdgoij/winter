@@ -6,6 +6,17 @@
 
 use crate::atlas::common::{FontId, ShapedGlyph};
 
+/// One glyph of a shaped cell run, with the cell it starts at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapedCell {
+    /// The face that produced the glyph.
+    pub font: FontId,
+    /// The glyph and its advance in pixels.
+    pub glyph: ShapedGlyph,
+    /// The glyph's starting column relative to the shaped text.
+    pub column: u16,
+}
+
 /// Turns text into glyphs for one font face.
 pub trait ShapingBackend {
     /// Returns the face that has a glyph for `text`.
@@ -16,6 +27,17 @@ pub trait ShapingBackend {
     /// the primary face, which is what a single-face backend does.
     fn face_for(&self, _text: &str) -> FontId {
         FontId(0)
+    }
+
+    /// Shapes a whole cell run at once, so features that cross a cell boundary
+    /// can apply: a ligature becomes one glyph over several cells, and a
+    /// combining mark stays on the cell it belongs to.
+    ///
+    /// `cell_width` is one cell in pixels, the unit of
+    /// [`ShapedGlyph::advance`]. Returning `None` leaves the engine on the
+    /// per-cell path, which is what a backend without run shaping does.
+    fn shape_cells(&self, _text: &str, _cell_width: f32) -> Option<Vec<ShapedCell>> {
+        None
     }
 
     /// Shapes `text` for `font`, returning its glyphs in display order.

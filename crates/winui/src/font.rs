@@ -14,22 +14,27 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use renderer::atlas::common::{FontId, ShapedGlyph};
-use renderer::atlas::shaping::ShapingBackend;
+use renderer::atlas::shaping::{ShapedCell, ShapingBackend};
 use renderer::atlas::software::{GlyphBitmap, GlyphRasterizer};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_DEFAULT,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
-    DWRITE_RENDERING_MODE_NATURAL, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, DWRITE_TEXTURE_CLEARTYPE_3x1,
-    DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFont, IDWriteFontCollection, IDWriteFontFace,
-    IDWriteFontFallback, IDWriteNumberSubstitution, IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_RUN, DWRITE_GLYPH_RUN_DESCRIPTION,
+    DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_MATRIX, DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_RENDERING_MODE_NATURAL,
+    DWRITE_STRIKETHROUGH, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_UNDERLINE,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFont,
+    IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace3, IDWriteFontFallback, IDWriteInlineObject,
+    IDWriteLocalizedStrings, IDWriteNumberSubstitution, IDWritePixelSnapping_Impl, IDWriteTextAnalysisSource,
+    IDWriteTextAnalysisSource_Impl, IDWriteTextFormat, IDWriteTextRenderer, IDWriteTextRenderer_Impl,
 };
-use windows::core::{BOOL, HSTRING, OutRef, Result};
+use windows::core::{BOOL, HSTRING, IUnknown, Interface, OutRef, Ref, Result};
 
 /// The families tried, in order, for the cell grid.
 const PREFERRED_FAMILIES: [&str; 4] = ["Consolas", "Cascadia Mono", "Cascadia Code", "Courier New"];
@@ -55,6 +60,8 @@ pub struct DwriteFonts {
     by_family: HashMap<String, usize>,
     /// The face each character resolved to, so a cell is mapped once.
     coverage: HashMap<char, usize>,
+    /// Text formats for the families that have been laid out, by family name.
+    formats: HashMap<String, IDWriteTextFormat>,
 }
 
 impl DwriteFonts {
@@ -105,6 +112,7 @@ impl DwriteFonts {
             faces: vec![primary],
             by_family: HashMap::from([(family_name, 0)]),
             coverage: HashMap::new(),
+            formats: HashMap::new(),
         })
     }
 
@@ -157,6 +165,65 @@ impl DwriteFonts {
                 }
             })
             .collect()
+    }
+
+    /// Shapes a whole cell run through a DirectWrite text layout.
+    ///
+    /// The layout applies font features across cell boundaries (a ligature is
+    /// one glyph over several cells) and lets DirectWrite pick the fallback face
+    /// for each run. Every glyph's advance becomes its cell span, rounded per
+    /// glyph rather than accumulated so a run of double-width glyphs cannot
+    /// drift; the payload records the face each run belonged to.
+    pub fn shape_cells(&mut self, text: &str, cell_width: f32) -> Option<Vec<ShapedCell>> {
+        if text.is_empty() {
+            return Some(Vec::new());
+        }
+        let format = self.text_format(FontId(0))?;
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let max_width = cell_width * (units.len() as f32 + 2.0) * 3.0;
+        // SAFETY: the text and format outlive the layout, and the layout is
+        // owned by this call.
+        let layout = unsafe {
+            self.factory
+                .CreateTextLayout(&units, &format, max_width, self.em_size * 4.0)
+        }
+        .ok()?;
+        // SAFETY: the layout is live and takes no owner.
+        unsafe { layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP) }.ok()?;
+
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let renderer: IDWriteTextRenderer = RunRenderer {
+            runs: Arc::clone(&runs),
+        }
+        .into();
+        // SAFETY: the renderer is alive for the call and paints nothing.
+        unsafe { layout.Draw(None, &renderer, 0.0, 0.0) }.ok()?;
+
+        let runs = std::mem::take(&mut *runs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        let mut cells = Vec::new();
+        let mut column = 0u16;
+        for run in runs {
+            let font = self.font_for_face(&run.face)?;
+            for (glyph, advance) in run.glyphs.iter().zip(&run.advances) {
+                cells.push(ShapedCell {
+                    font,
+                    glyph: ShapedGlyph {
+                        glyph_index: *glyph,
+                        advance: *advance,
+                        offset: (0.0, 0.0),
+                        color: None,
+                    },
+                    column,
+                });
+                let span = if *advance <= 0.0 {
+                    0
+                } else {
+                    ((advance / cell_width).round() as i64).max(1) as u16
+                };
+                column = column.saturating_add(span);
+            }
+        }
+        Some(cells)
     }
 
     /// Rasterises one glyph into a coverage mask.
@@ -264,10 +331,34 @@ impl DwriteFonts {
         .ok()?;
         let font = mapped?;
         let family = family_name(&font).unwrap_or_default();
-        if let Some(&index) = self.by_family.get(&family) {
-            return Some(index);
+        self.font_for_family(&family).map(|id| id.0)
+    }
+
+    /// The face for a family, loaded on first use.
+    fn font_for_family(&mut self, family: &str) -> Option<FontId> {
+        if let Some(&index) = self.by_family.get(family) {
+            return Some(FontId(index));
         }
-        // SAFETY: the mapped font is live; the face is reference counted.
+        let name = HSTRING::from(family);
+        let mut index = 0u32;
+        let mut exists = BOOL(0);
+        // SAFETY: the out-parameters are live locals and the name outlives the
+        // call.
+        unsafe { self.collection.FindFamilyName(&name, &mut index, &mut exists) }.ok()?;
+        if !exists.as_bool() {
+            return None;
+        }
+        // SAFETY: the index came from this collection; every interface returned
+        // is reference counted and kept alive by the face list.
+        let family_object = unsafe { self.collection.GetFontFamily(index) }.ok()?;
+        let font = unsafe {
+            family_object.GetFirstMatchingFont(
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+            )
+        }
+        .ok()?;
         let face = unsafe { font.CreateFontFace() }.ok()?;
         let mut metrics = DWRITE_FONT_METRICS::default();
         // SAFETY: the metrics pointer is a live local.
@@ -275,11 +366,51 @@ impl DwriteFonts {
         let index = self.faces.len();
         self.faces.push(Face {
             face,
-            family: family.clone(),
+            family: family.to_string(),
             design_units_per_em: metrics.designUnitsPerEm,
         });
-        self.by_family.insert(family, index);
-        Some(index)
+        self.by_family.insert(family.to_string(), index);
+        Some(FontId(index))
+    }
+
+    /// The face a text layout drew with, by its family name.
+    ///
+    /// `None` when the face cannot be named, which sends the engine back to the
+    /// per-cell path rather than drawing glyphs with the wrong face.
+    fn font_for_face(&mut self, face: &IDWriteFontFace) -> Option<FontId> {
+        // SAFETY: the face is live; the cast fails on an interface older than
+        // face 3, which has the family names.
+        let face: IDWriteFontFace3 = face.cast().ok()?;
+        // SAFETY: the face is live and the names it returns are reference
+        // counted.
+        let names = unsafe { face.GetFamilyNames() }.ok()?;
+        let family = first_name(&names)?;
+        self.font_for_family(&family)
+    }
+
+    /// The text format for a face's family, created once.
+    fn text_format(&mut self, font: FontId) -> Option<IDWriteTextFormat> {
+        let family = self.faces.get(font.0)?.family.clone();
+        if let Some(format) = self.formats.get(&family) {
+            return Some(format.clone());
+        }
+        let name = HSTRING::from(family.as_str());
+        let locale = HSTRING::from("en-us");
+        // SAFETY: the name and locale outlive the call; the format is owned.
+        let format = unsafe {
+            self.factory.CreateTextFormat(
+                &name,
+                None::<&IDWriteFontCollection>,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                self.em_size,
+                &locale,
+            )
+        }
+        .ok()?;
+        self.formats.insert(family, format.clone());
+        Some(format)
     }
 
     /// The font's glyph for `ch`, or zero when the face has none.
@@ -322,6 +453,10 @@ impl ShapingBackend for DwriteShaper {
     fn shape(&self, text: &str, font: FontId) -> Vec<ShapedGlyph> {
         self.0.borrow().shape(text, font)
     }
+
+    fn shape_cells(&self, text: &str, cell_width: f32) -> Option<Vec<ShapedCell>> {
+        self.0.borrow_mut().shape_cells(text, cell_width)
+    }
 }
 
 /// The rasteriser the software backend holds.
@@ -339,6 +474,11 @@ fn family_name(font: &IDWriteFont) -> Option<String> {
     // counted and kept alive by the locals for the calls that read them.
     let family = unsafe { font.GetFontFamily() }.ok()?;
     let names = unsafe { family.GetFamilyNames() }.ok()?;
+    first_name(&names)
+}
+
+/// The first name in a localized string list, which is the family or style name.
+fn first_name(names: &IDWriteLocalizedStrings) -> Option<String> {
     // SAFETY: index zero is valid for a non-empty list, which a family has.
     if unsafe { names.GetCount() } == 0 {
         return None;
@@ -350,6 +490,114 @@ fn family_name(font: &IDWriteFont) -> Option<String> {
     // terminator.
     unsafe { names.GetString(0, &mut buffer) }.ok()?;
     Some(String::from_utf16_lossy(&buffer[..length]))
+}
+
+/// One glyph run a text layout drew.
+#[derive(Clone)]
+struct CollectedRun {
+    face: IDWriteFontFace,
+    glyphs: Vec<u16>,
+    advances: Vec<f32>,
+}
+
+/// Collects the glyph runs a text layout draws, without painting anything.
+#[windows::core::implement(IDWriteTextRenderer)]
+struct RunRenderer {
+    runs: Arc<Mutex<Vec<CollectedRun>>>,
+}
+
+impl IDWritePixelSnapping_Impl for RunRenderer_Impl {
+    fn IsPixelSnappingDisabled(&self, _context: *const c_void) -> Result<BOOL> {
+        Ok(BOOL(1))
+    }
+
+    fn GetCurrentTransform(&self, _context: *const c_void, transform: *mut DWRITE_MATRIX) -> Result<()> {
+        // SAFETY: the out-parameter is supplied by DirectWrite.
+        unsafe {
+            *transform = DWRITE_MATRIX {
+                m11: 1.0,
+                m12: 0.0,
+                m21: 0.0,
+                m22: 1.0,
+                dx: 0.0,
+                dy: 0.0,
+            };
+        }
+        Ok(())
+    }
+
+    fn GetPixelsPerDip(&self, _context: *const c_void) -> Result<f32> {
+        Ok(1.0)
+    }
+}
+
+impl IDWriteTextRenderer_Impl for RunRenderer_Impl {
+    fn DrawGlyphRun(
+        &self,
+        _context: *const c_void,
+        _x: f32,
+        _y: f32,
+        _mode: DWRITE_MEASURING_MODE,
+        run: *const DWRITE_GLYPH_RUN,
+        _description: *const DWRITE_GLYPH_RUN_DESCRIPTION,
+        _effect: Ref<IUnknown>,
+    ) -> Result<()> {
+        if run.is_null() {
+            return Ok(());
+        }
+        // SAFETY: DirectWrite passes a live run for the duration of the call.
+        let run = unsafe { &*run };
+        let Some(face) = (*run.fontFace).clone() else {
+            return Ok(());
+        };
+        let count = run.glyphCount as usize;
+        if count == 0 || run.glyphIndices.is_null() || run.glyphAdvances.is_null() {
+            return Ok(());
+        }
+        // SAFETY: the two slices hold `glyphCount` elements for the run's life.
+        let glyphs = unsafe { std::slice::from_raw_parts(run.glyphIndices, count) }.to_vec();
+        let advances = unsafe { std::slice::from_raw_parts(run.glyphAdvances, count) }.to_vec();
+        self.runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(CollectedRun { face, glyphs, advances });
+        Ok(())
+    }
+
+    fn DrawUnderline(
+        &self,
+        _context: *const c_void,
+        _x: f32,
+        _y: f32,
+        _underline: *const DWRITE_UNDERLINE,
+        _effect: Ref<IUnknown>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn DrawStrikethrough(
+        &self,
+        _context: *const c_void,
+        _x: f32,
+        _y: f32,
+        _strikethrough: *const DWRITE_STRIKETHROUGH,
+        _effect: Ref<IUnknown>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn DrawInlineObject(
+        &self,
+        _context: *const c_void,
+        _x: f32,
+        _y: f32,
+        _object: Ref<IDWriteInlineObject>,
+        _sideways: BOOL,
+        _right_to_left: BOOL,
+        _effect: Ref<IUnknown>,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The first preferred family the system collection has.
@@ -455,5 +703,46 @@ mod tests {
         if face.0 != 0 {
             assert_ne!(fonts.shape("中", face)[0].glyph_index, 0);
         }
+    }
+
+    #[test]
+    fn shaping_a_cell_run_reports_one_glyph_per_ascii_cell() {
+        let Ok(mut fonts) = DwriteFonts::new(16.0) else {
+            return;
+        };
+        let cell_width = fonts.advance_of('M');
+        let cells = fonts.shape_cells("abc", cell_width).expect("layout");
+
+        assert_eq!(cells.iter().map(|cell| cell.column).collect::<Vec<_>>(), [0, 1, 2]);
+        assert!(cells.iter().all(|cell| cell.glyph.glyph_index != 0));
+    }
+
+    #[test]
+    fn a_wide_character_takes_two_columns() {
+        let Ok(mut fonts) = DwriteFonts::new(16.0) else {
+            return;
+        };
+        let cell_width = fonts.advance_of('M');
+        let Some(cells) = fonts.shape_cells("中A", cell_width) else {
+            return;
+        };
+        // Without a CJK face the character draws as a tofu glyph in the primary
+        // face, which is one cell wide; only assert the wide span once it
+        // resolved to a face that has the character. Runs arrive in visual
+        // order, so the trailing `A` is the last cell.
+        if cells.first().is_some_and(|cell| cell.glyph.glyph_index != 0)
+            && let Some(trailing) = cells.last()
+        {
+            assert_eq!(trailing.column, 2);
+        }
+    }
+
+    #[test]
+    fn shaping_an_empty_run_yields_no_cells() {
+        let Ok(mut fonts) = DwriteFonts::new(16.0) else {
+            return;
+        };
+        let cell_width = fonts.advance_of('M');
+        assert_eq!(fonts.shape_cells("", cell_width), Some(Vec::new()));
     }
 }

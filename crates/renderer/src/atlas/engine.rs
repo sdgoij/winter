@@ -287,21 +287,47 @@ impl RenderEngine for AtlasEngine {
         }
 
         let (background, foreground) = self.current_colors;
-        let mut column = u16::try_from(coord.x()).unwrap_or(0);
+        let start_column = u16::try_from(coord.x()).unwrap_or(0);
+        let width: i32 = clusters.iter().map(|cluster| cluster.columns().max(0)).sum();
+        if width <= 0 {
+            return Ok(());
+        }
 
+        // A run shaped as a whole is where a ligature or a combining mark can
+        // cross a cell boundary; the backend that cannot do that returns `None`
+        // and every cell is shaped on its own, as before.
+        let mut text = String::new();
         for cluster in clusters {
-            // The face is chosen per cell: a shaper with fallback picks the one
-            // that has the glyph, and the run records it so the backend draws
-            // with the same face that shaped it.
-            let font = self.shaping.face_for(cluster.text());
-            let glyphs = self.shaping.shape(cluster.text(), font);
-            self.payload.rows[row].push_glyphs(font, &glyphs, column);
-            self.payload.rows[row].line_rendition = self.rendition;
+            text.push_str(cluster.text());
+        }
+        let cell_width = f32::from(self.settings.font.cell_size.0.max(1));
 
-            for _ in 0..cluster.columns().max(0) {
-                self.set_cell_colors(column, row as u16, background, foreground);
-                column = column.saturating_add(1);
+        if let Some(cells) = self.shaping.shape_cells(&text, cell_width) {
+            for cell in cells {
+                if i32::from(cell.column) >= width {
+                    break;
+                }
+                self.payload.rows[row].push_glyph(cell.font, &cell.glyph, start_column.saturating_add(cell.column));
             }
+            self.payload.rows[row].line_rendition = self.rendition;
+        } else {
+            let mut column = start_column;
+            for cluster in clusters {
+                // The face is chosen per cell: a shaper with fallback picks the
+                // one that has the glyph, and the run records it so the backend
+                // draws with the same face that shaped it.
+                let font = self.shaping.face_for(cluster.text());
+                let glyphs = self.shaping.shape(cluster.text(), font);
+                self.payload.rows[row].push_glyphs(font, &glyphs, column);
+                self.payload.rows[row].line_rendition = self.rendition;
+                column = column.saturating_add(u16::try_from(cluster.columns().max(0)).unwrap_or(0));
+            }
+        }
+
+        let mut column = start_column;
+        for _ in 0..width {
+            self.set_cell_colors(column, row as u16, background, foreground);
+            column = column.saturating_add(1);
         }
 
         Ok(())
@@ -490,6 +516,7 @@ impl RenderEngine for AtlasEngine {
 mod tests {
     use super::*;
     use crate::atlas::common::{FontId, MiscellaneousSettings, ShapedGlyph};
+    use crate::atlas::shaping::ShapedCell;
     use crate::render_frame_info::GridLines;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -671,6 +698,69 @@ mod tests {
         assert_eq!(row.mappings[1].font, FontId(1));
         assert_eq!(row.glyph_indices[0], u16::from(b'A'));
         assert_eq!(row.glyph_indices[1], u16::try_from('中' as u32).unwrap());
+    }
+
+    /// A shaper that turns `fi` into one glyph over two cells.
+    struct LigatureShaper;
+
+    impl ShapingBackend for LigatureShaper {
+        fn shape_cells(&self, text: &str, _cell_width: f32) -> Option<Vec<ShapedCell>> {
+            let mut cells = Vec::new();
+            let mut column = 0u16;
+            let mut chars = text.chars().peekable();
+            while let Some(ch) = chars.next() {
+                if ch == 'f' && chars.peek() == Some(&'i') {
+                    chars.next();
+                    cells.push(ShapedCell {
+                        font: FontId(0),
+                        glyph: ShapedGlyph {
+                            glyph_index: 0xFB01,
+                            advance: 2.0,
+                            offset: (0.0, 0.0),
+                            color: None,
+                        },
+                        column,
+                    });
+                    column += 2;
+                } else {
+                    cells.push(ShapedCell {
+                        font: FontId(0),
+                        glyph: ShapedGlyph {
+                            glyph_index: u16::try_from(ch as u32).unwrap_or(0),
+                            advance: 1.0,
+                            offset: (0.0, 0.0),
+                            color: None,
+                        },
+                        column,
+                    });
+                    column += 1;
+                }
+            }
+            Some(cells)
+        }
+
+        fn shape(&self, text: &str, font: FontId) -> Vec<ShapedGlyph> {
+            CellShaping.shape(text, font)
+        }
+    }
+
+    #[test]
+    fn a_ligature_run_places_glyphs_on_their_own_cells() {
+        let (mut engine, _log) = engine();
+        engine.set_shaping(Box::new(LigatureShaper));
+        engine.paint_background().expect("background");
+        engine
+            .paint_buffer_line(
+                &[Cluster::new("f", 1), Cluster::new("i", 1), Cluster::new("x", 1)],
+                Point::new(0, 0),
+                false,
+            )
+            .expect("line");
+
+        let row = &engine.payload().rows[0];
+        assert_eq!(row.glyph_count(), 2);
+        assert_eq!(row.glyph_indices[0], 0xFB01);
+        assert_eq!(row.glyph_columns, vec![0, 2]);
     }
 
     #[test]

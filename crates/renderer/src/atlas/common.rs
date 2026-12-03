@@ -246,25 +246,19 @@ impl ShapedRow {
         self.dirty_bottom = self.dirty_top + cell_height;
     }
 
-    /// Appends shaped glyphs for `font` starting at `column`, extending the
-    /// last run when it matches.
-    pub fn push_glyphs(&mut self, font: FontId, glyphs: &[ShapedGlyph], column: u16) {
-        if glyphs.is_empty() {
-            return;
-        }
-
+    /// Appends one shaped glyph for `font` starting at `column`, extending the
+    /// last run when it continues it.
+    pub fn push_glyph(&mut self, font: FontId, glyph: &ShapedGlyph, column: u16) {
         let from = self.glyph_indices.len();
-        for glyph in glyphs {
-            self.glyph_indices.push(glyph.glyph_index);
-            self.glyph_columns.push(column);
-            self.glyph_advances.push(glyph.advance);
-            self.glyph_offsets.push(GlyphOffset {
-                advance_offset: glyph.offset.0,
-                ascender_offset: glyph.offset.1,
-            });
-            self.colors.push(glyph.color.unwrap_or(0));
-        }
-        let to = self.glyph_indices.len();
+        self.glyph_indices.push(glyph.glyph_index);
+        self.glyph_columns.push(column);
+        self.glyph_advances.push(glyph.advance);
+        self.glyph_offsets.push(GlyphOffset {
+            advance_offset: glyph.offset.0,
+            ascender_offset: glyph.offset.1,
+        });
+        self.colors.push(glyph.color.unwrap_or(0));
+        let to = from + 1;
 
         if let Some(last) = self.mappings.last_mut()
             && last.font == font
@@ -277,6 +271,17 @@ impl ShapedRow {
                 glyphs_from: from,
                 glyphs_to: to,
             });
+        }
+    }
+
+    /// Appends shaped glyphs for `font` starting at `column`, extending the
+    /// last run when it matches.
+    ///
+    /// Every glyph is placed at `column`; a run that shaped several cells into
+    /// glyphs with their own positions uses [`ShapedRow::push_glyph`] instead.
+    pub fn push_glyphs(&mut self, font: FontId, glyphs: &[ShapedGlyph], column: u16) {
+        for glyph in glyphs {
+            self.push_glyph(font, glyph, column);
         }
     }
 
