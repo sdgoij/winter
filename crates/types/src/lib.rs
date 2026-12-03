@@ -27,6 +27,8 @@
 //! - [`device_attributes`] — the DA1 attribute ids a response carries
 //! - [`wait_termination`] — `WaitTerminationReason`, why a console wait woke
 //! - [`reply_data_type`] — `ReplyDataType`, what a queued wait will reply with
+//! - [`hresult`] — `HResult`, the status a console API routine returns
+//! - [`ntstatus`] — `NtStatus`, the status a completed console request carries
 
 pub mod character_attrs;
 pub mod charsets;
@@ -36,10 +38,12 @@ pub mod color_table;
 pub mod cursor_type;
 pub mod device_attributes;
 pub mod dispatch_types;
+pub mod hresult;
 pub mod input_modes;
 pub mod input_record;
 pub mod line_rendition;
 pub mod mark_kind;
+pub mod ntstatus;
 pub mod paste;
 pub mod reply_data_type;
 pub mod sgr_stack;
@@ -58,6 +62,7 @@ pub use color_table::ColorTable;
 pub use cursor_type::CursorType;
 pub use device_attributes::DeviceAttributes;
 pub use dispatch_types::*;
+pub use hresult::HResult;
 pub use input_modes::InputModes;
 pub use input_record::{
     ControlKeyState, FocusEventRecord, InputRecord, KeyEventRecord, MenuEventRecord, MouseEventFlags, MouseEventRecord,
@@ -65,6 +70,7 @@ pub use input_record::{
 };
 pub use line_rendition::LineRendition;
 pub use mark_kind::MarkKind;
+pub use ntstatus::NtStatus;
 pub use paste::{FilterOption, filter_string_for_paste};
 pub use reply_data_type::ReplyDataType;
 pub use sgr_stack::SgrStack;

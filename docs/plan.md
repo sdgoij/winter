@@ -1172,8 +1172,15 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/server/src/console_abi/wincon.rs` — the Win32 console structures a
   message body embeds (`SMALL_RECT`, `CHAR_INFO`, `POINT`, `RECT`,
   `CONSOLE_SELECTION_INFO`)
-- [ ] `ApiMessage` and `ApiSorter` — the message (with its input/output buffers)
-  and the size table over this ABI
+- [x] `crates/types/src/hresult.rs` and `ntstatus.rs` — `HResult` and `NtStatus`,
+  the two status vocabularies, with `NTSTATUS_FROM_HRESULT`
+- [x] `crates/server/src/device_comm.rs` — `IDeviceComm`, the driver endpoint
+  (beside the portable `DeviceComm` byte seam)
+- [x] `crates/server/src/api_message.rs` — `ApiMessage`, the message with its
+  input/output buffers, reading them and writing the reply
+- [x] `crates/server/src/api_sorter.rs` — `ApiSorter`, the three layer tables,
+  the size validation and the status conversion; the routines are the
+  `ApiRoutines` boundary until the dispatchers land
 - [ ] `ConDrvDeviceComm`, `Entrypoints`, `WinNTControl`, the API/Io dispatchers,
   the wait queue/block and the handle tables — the `cfg(windows)` backend
 

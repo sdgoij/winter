@@ -1,0 +1,480 @@
+//! `CONSOLE_API_MSG` — one console API request and the buffers it is served from.
+//!
+//! Ported from `src/server/ApiMessage.h` and `ApiMessage.cpp`.
+//!
+//! The message is the driver's packet plus the state the server adds to serve
+//! it. Upstream keeps raw pointers to the device comm, to the API routines and
+//! to its two `small_vector` buffers; the Rust port keeps:
+//!
+//! - the device comm as a borrowed `&dyn IDeviceComm` (upstream's
+//!   `IDeviceComm*`),
+//! - the input and output payloads as `Option<Vec<u8>>` — `None` is upstream's
+//!   null `State.InputBuffer`/`State.OutputBuffer`,
+//! - the packet tail (`Descriptor` and the message union) as its own
+//!   `#[repr(C)]` struct. A C-layout struct cannot hold a `Vec`, and the driver
+//!   only overlays the tail, so the tail is the part whose layout is pinned.
+//!
+//! Copy construction needs no pointer fixups: nothing here points into the
+//! message. `GetProcessHandle` and `GetObjectHandle` land with the handle
+//! tables; the message already carries the descriptor they look up.
+
+use core::ffi::c_void;
+use core::ptr;
+
+use types::{HResult, NtStatus};
+
+use crate::api_message_state::ApiMessageState;
+use crate::console_abi::condrv::{
+    CdCreateObjectInformation, CdIoBufferDescriptor, CdIoComplete, CdIoDescriptor, CdIoOperation, IoStatus,
+    IoStatusBlock, Luid,
+};
+use crate::console_abi::conmsgl1::ConsoleMsgBodyL1;
+use crate::console_abi::conmsgl1::ConsoleMsgHeader;
+use crate::console_abi::conmsgl2::{ConsoleCreateScreenBufferMsg, ConsoleMsgBodyL2};
+use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
+use crate::device_comm::IDeviceComm;
+
+/// The create-object arm of [`ApiMessagePayload`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ApiMessageCreate {
+    /// `CreateObject`.
+    pub create_object: CdCreateObjectInformation,
+    /// `CreateScreenBuffer`.
+    pub create_screen_buffer: ConsoleCreateScreenBufferMsg,
+}
+
+/// The API-request arm of [`ApiMessagePayload`]: a header and one layer's body.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ApiMessageRequest {
+    /// `msgHeader`.
+    pub header: ConsoleMsgHeader,
+    /// `u`, the body of whichever layer the header names.
+    pub body: ApiMessageBody,
+}
+
+/// The union of the three request layers, upstream's anonymous `u`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union ApiMessageBody {
+    /// A layer-1 body.
+    pub l1: ConsoleMsgBodyL1,
+    /// A layer-2 body.
+    pub l2: ConsoleMsgBodyL2,
+    /// A layer-3 body.
+    pub l3: ConsoleMsgBodyL3,
+}
+
+/// The driver's packet payload, the anonymous union that follows the descriptor.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union ApiMessagePayload {
+    /// The payload of `CONSOLE_IO_CREATE_OBJECT`.
+    pub create: ApiMessageCreate,
+    /// A console API request.
+    pub message: ApiMessageRequest,
+}
+
+/// The driver's packet: `CD_IO_DESCRIPTOR` then the payload union.
+///
+/// This is the part of `CONSOLE_API_MSG` the driver reads and writes; the
+/// fields above it in upstream's struct are server bookkeeping.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ApiMessagePacket {
+    /// `Descriptor`.
+    pub descriptor: CdIoDescriptor,
+    /// The anonymous payload union.
+    pub payload: ApiMessagePayload,
+}
+
+impl Default for ApiMessagePacket {
+    /// Upstream zeroes the packet, because a union has no single initializer and
+    /// the driver overlays only the bytes the request uses.
+    #[allow(unsafe_code)]
+    fn default() -> Self {
+        // SAFETY: every field is an integer, a raw pointer or an array of them,
+        // and all-zero is a valid value for each (null pointers are valid). The
+        // payload is a union of such structs, so zeroed bytes are valid for any
+        // arm.
+        unsafe { core::mem::zeroed() }
+    }
+}
+
+impl ApiMessagePacket {
+    /// `msgHeader`, the first field of the request arm.
+    ///
+    /// The packet is zeroed on construction and the driver writes the request
+    /// before `ApiSorter` reads it.
+    #[allow(unsafe_code)]
+    pub fn header(&self) -> ConsoleMsgHeader {
+        // SAFETY: the packet's request arm starts at offset zero of the
+        // payload, and the header is initialized (zeroed, then written by the
+        // driver).
+        unsafe { self.payload.message.header }
+    }
+
+    /// The message header, for the driver and for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn header_mut(&mut self) -> &mut ConsoleMsgHeader {
+        // SAFETY: the header lives at offset zero of the payload, and the
+        // packet is zeroed on construction.
+        unsafe { &mut self.payload.message.header }
+    }
+}
+
+/// A completed console IO with a zeroed status, upstream's `CD_IO_COMPLETE{}`.
+fn zeroed_complete() -> CdIoComplete {
+    CdIoComplete {
+        identifier: Luid::INVALID,
+        io_status: IoStatusBlock {
+            status: IoStatus { status: 0 },
+            information: 0,
+        },
+        write: CdIoBufferDescriptor {
+            data: ptr::null_mut(),
+            size: 0,
+            offset: 0,
+        },
+    }
+}
+
+/// `CONSOLE_API_MSG`, one console API request and the buffers serving it.
+#[derive(Clone)]
+pub struct ApiMessage<'a> {
+    /// `Complete`, the completion returned to the driver.
+    pub complete: CdIoComplete,
+    /// `State`, the read and write positions.
+    pub state: ApiMessageState,
+    /// `Descriptor` and the request payload.
+    pub packet: ApiMessagePacket,
+    device_comm: &'a dyn IDeviceComm,
+    input_buffer: Option<Vec<u8>>,
+    output_buffer: Option<Vec<u8>>,
+}
+
+impl<'a> ApiMessage<'a> {
+    /// `CONSOLE_API_MSG()`, with the device comm the message is served through.
+    pub fn new(device_comm: &'a dyn IDeviceComm) -> Self {
+        Self {
+            complete: zeroed_complete(),
+            state: ApiMessageState::default(),
+            packet: ApiMessagePacket::default(),
+            device_comm,
+            input_buffer: None,
+            output_buffer: None,
+        }
+    }
+
+    /// The status the reply will carry.
+    #[allow(unsafe_code)]
+    pub fn reply_status(&self) -> NtStatus {
+        // SAFETY: `set_reply_status` writes the status arm, and the complete is
+        // built with it; the status arm is the initialized one.
+        NtStatus(unsafe { self.complete.io_status.status.status })
+    }
+
+    /// The message header.
+    pub fn header(&self) -> ConsoleMsgHeader {
+        self.packet.header()
+    }
+
+    /// The message header, for the driver and for tests to fill.
+    pub fn header_mut(&mut self) -> &mut ConsoleMsgHeader {
+        self.packet.header_mut()
+    }
+
+    /// `ReadMessageInput`. Reads `buffer.len()` bytes starting `offset` bytes
+    /// into the request payload the client wrote.
+    pub fn read_message_input(&self, offset: u32, buffer: &mut [u8]) -> HResult {
+        let operation = CdIoOperation {
+            identifier: self.packet.descriptor.identifier,
+            buffer: CdIoBufferDescriptor {
+                data: buffer.as_mut_ptr().cast::<c_void>(),
+                size: buffer.len() as u32,
+                // Upstream adds the two `ULONG`s and lets them wrap.
+                offset: self.state.read_offset.wrapping_add(offset),
+            },
+        };
+        self.device_comm.read_input(&operation)
+    }
+
+    /// `GetInputBuffer`. Reads the request payload (from the read position on)
+    /// once and returns it; later calls return the same bytes.
+    pub fn get_input_buffer(&mut self) -> Result<&[u8], HResult> {
+        if self.input_buffer.is_none() {
+            if self.state.read_offset > self.packet.descriptor.input_size {
+                return Err(HResult::E_FAIL);
+            }
+
+            let size = (self.packet.descriptor.input_size - self.state.read_offset) as usize;
+            let mut buffer = vec![0u8; size];
+            let result = self.read_message_input(0, &mut buffer);
+            if !result.is_success() {
+                return Err(result);
+            }
+
+            self.input_buffer = Some(buffer);
+            self.state.input_buffer_size = size as u32;
+        }
+
+        Ok(self.input_buffer.as_deref().unwrap_or_default())
+    }
+
+    /// `GetOutputBuffer`. Allocates the reply payload (from the write position
+    /// on) zeroed, once, and returns it; later calls return the same buffer.
+    pub fn get_output_buffer(&mut self) -> Result<&mut [u8], HResult> {
+        if self.output_buffer.is_none() {
+            if self.state.write_offset > self.packet.descriptor.output_size {
+                return Err(HResult::E_FAIL);
+            }
+
+            let size = (self.packet.descriptor.output_size - self.state.write_offset) as usize;
+            self.output_buffer = Some(vec![0u8; size]);
+            self.state.output_buffer_size = size as u32;
+        }
+
+        Ok(self.output_buffer.as_deref_mut().unwrap_or_default())
+    }
+
+    /// `ReleaseMessageBuffers`. Drops the payloads, writing the reply first if
+    /// the completion reports success.
+    pub fn release_message_buffers(&mut self) {
+        if self.input_buffer.is_some() {
+            self.input_buffer = None;
+            self.state.input_buffer_size = 0;
+        }
+
+        let succeeded = self.reply_status().is_success();
+        if let Some(buffer) = self.output_buffer.as_mut() {
+            if succeeded {
+                let operation = CdIoOperation {
+                    identifier: self.packet.descriptor.identifier,
+                    buffer: CdIoBufferDescriptor {
+                        data: buffer.as_mut_ptr().cast::<c_void>(),
+                        size: self.complete.io_status.information as u32,
+                        offset: self.state.write_offset,
+                    },
+                };
+
+                // Upstream ignores the failure: the server pipe can be closed
+                // under us, and logging it only produced noise.
+                let _ = self.device_comm.write_output(&operation);
+            }
+
+            self.output_buffer = None;
+            self.state.output_buffer_size = 0;
+        }
+    }
+
+    /// `SetReplyStatus`. Sets the status the completion reports.
+    pub fn set_reply_status(&mut self, status: NtStatus) {
+        self.complete.io_status.status = IoStatus { status: status.0 };
+    }
+
+    /// `SetReplyInformation`. Sets the completion's count — the reply length for
+    /// a write.
+    pub fn set_reply_information(&mut self, information: usize) {
+        self.complete.io_status.information = information;
+    }
+}
+
+/// The ported message's tests.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_device::{Operation, TestDevice};
+    use core::mem::size_of;
+
+    fn message_with_request(device: &TestDevice, input_size: u32, output_size: u32) -> ApiMessage<'_> {
+        let mut message = ApiMessage::new(device);
+        message.packet.descriptor.input_size = input_size;
+        message.packet.descriptor.output_size = output_size;
+        message
+    }
+    #[test]
+    fn a_new_message_is_zeroed_and_empty() {
+        let device = TestDevice::default();
+        let message = ApiMessage::new(&device);
+
+        assert_eq!(message.state, ApiMessageState::default());
+        assert_eq!(message.packet.descriptor, CdIoDescriptor::default());
+        assert_eq!(message.packet.header(), ConsoleMsgHeader::default());
+        assert_eq!(message.reply_status(), NtStatus::SUCCESS);
+    }
+
+    #[test]
+    fn the_packet_keeps_the_c_tail_layout() {
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(size_of::<CdIoDescriptor>(), 40);
+            assert_eq!(size_of::<ApiMessageBody>(), 96);
+            assert_eq!(size_of::<ApiMessageRequest>(), 104);
+            assert_eq!(size_of::<ApiMessagePayload>(), 104);
+            assert_eq!(size_of::<ApiMessagePacket>(), 144);
+            assert_eq!(core::mem::offset_of!(ApiMessagePacket, payload), 40);
+        }
+    }
+
+    #[test]
+    fn the_input_buffer_reads_what_the_request_left() {
+        let device = TestDevice {
+            fill: 0xab,
+            ..TestDevice::default()
+        };
+        let mut message = message_with_request(&device, 32, 0);
+        message.state.read_offset = 8;
+
+        let input = message.get_input_buffer();
+        let Ok(input) = input else {
+            panic!("the request has a readable payload");
+        };
+        assert_eq!(input.len(), 24);
+        assert!(input.iter().all(|&byte| byte == 0xab));
+        assert_eq!(message.state.input_buffer_size, 24);
+
+        assert_eq!(
+            *device.reads.borrow(),
+            vec![Operation {
+                offset: 8,
+                size: 24,
+                data: vec![0xab; 24],
+            }]
+        );
+    }
+
+    #[test]
+    fn the_input_buffer_is_read_once() {
+        let device = TestDevice::default();
+        let mut message = message_with_request(&device, 16, 0);
+
+        let _ = message.get_input_buffer();
+        let _ = message.get_input_buffer();
+
+        assert_eq!(device.reads.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_offset_past_the_request_is_a_failure() {
+        let device = TestDevice::default();
+        let mut message = message_with_request(&device, 16, 16);
+        message.state.read_offset = 17;
+
+        assert_eq!(message.get_input_buffer(), Err(HResult::E_FAIL));
+        assert!(device.reads.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_output_buffer_is_sized_and_zeroed() {
+        let device = TestDevice::default();
+        let mut message = message_with_request(&device, 0, 16);
+        message.state.write_offset = 4;
+
+        let output = message.get_output_buffer();
+        let Ok(output) = output else {
+            panic!("the reply has room for a payload");
+        };
+        assert_eq!(output.len(), 12);
+        assert!(output.iter().all(|&byte| byte == 0));
+        assert_eq!(message.state.output_buffer_size, 12);
+    }
+
+    #[test]
+    fn an_offset_past_the_reply_is_a_failure() {
+        let device = TestDevice::default();
+        let mut message = message_with_request(&device, 0, 16);
+        message.state.write_offset = 17;
+
+        assert_eq!(message.get_output_buffer(), Err(HResult::E_FAIL));
+    }
+
+    #[test]
+    fn releasing_a_successful_reply_writes_it() {
+        let device = TestDevice::default();
+        let mut message = message_with_request(&device, 0, 16);
+        message.state.write_offset = 4;
+
+        let Ok(output) = message.get_output_buffer() else {
+            panic!("the reply has room for a payload");
+        };
+        output[..5].copy_from_slice(b"hello");
+        message.set_reply_status(NtStatus::SUCCESS);
+        message.set_reply_information(5);
+        message.release_message_buffers();
+
+        assert_eq!(
+            *device.writes.borrow(),
+            vec![Operation {
+                offset: 4,
+                size: 5,
+                data: b"hello".to_vec(),
+            }]
+        );
+        assert_eq!(message.state.output_buffer_size, 0);
+    }
+
+    #[test]
+    fn releasing_a_failed_reply_writes_nothing() {
+        let device = TestDevice::default();
+        let mut message = message_with_request(&device, 0, 16);
+
+        let _ = message.get_output_buffer();
+        message.set_reply_status(NtStatus::ILLEGAL_FUNCTION);
+        message.release_message_buffers();
+
+        assert!(device.writes.borrow().is_empty());
+        assert_eq!(message.state.output_buffer_size, 0);
+    }
+
+    #[test]
+    fn releasing_forgets_the_input_buffer() {
+        let device = TestDevice::default();
+        let mut message = message_with_request(&device, 8, 0);
+
+        let _ = message.get_input_buffer();
+        message.release_message_buffers();
+
+        assert_eq!(message.state.input_buffer_size, 0);
+        let _ = message.get_input_buffer();
+        assert_eq!(device.reads.borrow().len(), 2);
+    }
+
+    #[test]
+    fn reading_an_offset_starts_from_the_read_position() {
+        let device = TestDevice::default();
+        let mut message = message_with_request(&device, 0, 0);
+        message.state.read_offset = 12;
+
+        let mut buffer = [0u8; 4];
+        assert_eq!(message.read_message_input(3, &mut buffer), HResult::S_OK);
+
+        assert_eq!(device.reads.borrow()[0].offset, 15);
+        assert_eq!(device.reads.borrow()[0].size, 4);
+    }
+
+    #[test]
+    fn the_reply_status_and_information_are_set() {
+        let device = TestDevice::default();
+        let mut message = ApiMessage::new(&device);
+
+        message.set_reply_status(NtStatus::BUFFER_TOO_SMALL);
+        message.set_reply_information(0x1234);
+
+        assert_eq!(message.reply_status(), NtStatus::BUFFER_TOO_SMALL);
+        assert_eq!(message.complete.io_status.information, 0x1234);
+    }
+
+    #[test]
+    fn a_clone_owns_its_buffers() {
+        let device = TestDevice::default();
+        let mut message = message_with_request(&device, 8, 8);
+
+        let _ = message.get_input_buffer();
+        let mut clone = message.clone();
+        message.release_message_buffers();
+
+        assert_eq!(clone.state.input_buffer_size, 8);
+        assert!(matches!(clone.get_input_buffer(), Ok(bytes) if bytes.len() == 8));
+    }
+}

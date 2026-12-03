@@ -16,11 +16,16 @@
 //!   compatibility shims
 //! - [`api_message_state`] — `ApiMessageState`, where one console API message is
 //!   in reading its request and writing its reply
+//! - [`api_message`] — `ApiMessage`, one console API request and the buffers
+//!   that serve it
+//! - [`api_sorter`] — `ApiSorter`, the request table, size validation and
+//!   dispatch
 //! - [`console_abi`] — the driver's message ABI, from the vendored DDK headers:
-//!   `condrv` (IO structures and control codes) and `conmsgl1` (layer-1
-//!   requests)
+//!   `condrv` (IO structures and control codes), `conmsgl1`, `conmsgl2` and
+//!   `conmsgl3` (the request layers) and `wincon` (the Win32 structures)
 //! - [`pty`] — the pty façade: `PtySize`, `PtyCommand` and the platform `Pty`
-//! - [`device_comm`] — `DeviceComm`, the byte stream to the client
+//! - [`device_comm`] — `DeviceComm`, the byte stream to the client, and
+//!   `IDeviceComm`, the console driver endpoint
 //!
 //! The two pty backends are the only modules allowed to use `unsafe` today
 //! (ADR 016). ADR 097 brings the console host's own modules in behind a
@@ -33,8 +38,16 @@ mod conpty;
 #[allow(unsafe_code)]
 mod posix_pty;
 
+#[allow(unsafe_code)]
+pub mod api_message;
 pub mod api_message_state;
+#[allow(unsafe_code)]
+pub mod api_sorter;
 pub mod console_abi;
 pub mod console_shim_policy;
 pub mod device_comm;
 pub mod pty;
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod test_device;
