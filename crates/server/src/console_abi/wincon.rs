@@ -33,6 +33,18 @@ pub struct CharInfo {
     pub attributes: u16,
 }
 
+impl CharInfo {
+    /// A cell with a wide character and attributes; the union's wide arm.
+    pub const fn new(character: u16, attributes: u16) -> Self {
+        CharInfo {
+            character: CharInfoChar {
+                unicode_char: character,
+            },
+            attributes,
+        }
+    }
+}
+
 /// `POINT`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -76,5 +88,15 @@ mod tests {
         assert_eq!(size_of::<Point>(), 8);
         assert_eq!(size_of::<Rect>(), 16);
         assert_eq!(size_of::<ConsoleSelectionInfo>(), 16);
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_wide_cell_carries_its_character_and_attribute() {
+        let cell = CharInfo::new(0x4e2d, 0x0007);
+
+        // SAFETY: `new` fills the union's wide arm.
+        assert_eq!(unsafe { cell.character.unicode_char }, 0x4e2d);
+        assert_eq!(cell.attributes, 0x0007);
     }
 }

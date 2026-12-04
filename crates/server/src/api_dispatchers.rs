@@ -23,7 +23,7 @@ use crate::console_abi::conmsgl1::Coord;
 #[cfg(all(windows, feature = "conhost"))]
 use crate::console_abi::conmsgl2::{CONSOLE_ASCII, CONSOLE_ATTRIBUTE, CONSOLE_FALSE_UNICODE, CONSOLE_REAL_UNICODE};
 use crate::console_abi::ntcon::{CONSOLE_READ_NOREMOVE, CONSOLE_READ_NOWAIT, CONSOLE_READ_VALID};
-use crate::console_abi::wincon::SmallRect;
+use crate::console_abi::wincon::{CharInfo, SmallRect};
 use crate::console_object::ClientObject;
 use crate::input_record_wire;
 use crate::object_handle::{GENERIC_READ, GENERIC_WRITE};
@@ -323,6 +323,44 @@ pub trait IApiRoutines {
         attributes: &[u16],
         position: (i16, i16),
         used: &mut usize,
+    ) -> HResult;
+
+    /// `WriteConsoleOutputAImpl`. Writes the cells and reports the rectangle it
+    /// covered.
+    fn write_console_output_a(
+        &mut self,
+        screen: &mut ScreenInformation,
+        buffer: &mut [CharInfo],
+        region: Viewport,
+        written: &mut Viewport,
+    ) -> HResult;
+
+    /// `WriteConsoleOutputWImpl`.
+    fn write_console_output_w(
+        &mut self,
+        screen: &mut ScreenInformation,
+        buffer: &mut [CharInfo],
+        region: Viewport,
+        written: &mut Viewport,
+    ) -> HResult;
+
+    /// `ReadConsoleOutputAImpl`. Fills the cells and reports the rectangle it
+    /// read.
+    fn read_console_output_a(
+        &mut self,
+        screen: &ScreenInformation,
+        buffer: &mut [CharInfo],
+        region: Viewport,
+        read: &mut Viewport,
+    ) -> HResult;
+
+    /// `ReadConsoleOutputWImpl`.
+    fn read_console_output_w(
+        &mut self,
+        screen: &ScreenInformation,
+        buffer: &mut [CharInfo],
+        region: Viewport,
+        read: &mut Viewport,
     ) -> HResult;
 }
 
@@ -854,6 +892,21 @@ fn viewport_from(rect: SmallRect) -> Viewport {
     )
 }
 
+/// The inclusive wire `SMALL_RECT` a viewport names. A cell outside `i16` saturates.
+#[cfg(all(windows, feature = "conhost"))]
+fn small_rect_from(viewport: Viewport) -> SmallRect {
+    let cell = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    let origin = viewport.origin();
+    let size = viewport.size();
+
+    SmallRect {
+        left: cell(origin.x()),
+        top: cell(origin.y()),
+        right: cell(origin.x() + size.width() - 1),
+        bottom: cell(origin.y() + size.height() - 1),
+    }
+}
+
 /// `ServerGetConsoleScreenBufferInfo`.
 pub fn server_get_console_screen_buffer_info(
     routines: &mut dyn IApiRoutines,
@@ -1362,6 +1415,149 @@ pub fn server_write_console_output_string(
     (status, false)
 }
 
+/// `ServerWriteConsoleOutput`. Writes a rectangle of `CHAR_INFO` cells and
+/// reports the part it covered. The request's rectangle is zeroed first, so a
+/// failure reports nothing written.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_write_console_output(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.write_console_output();
+    let region = viewport_from(request.char_region);
+    let mut written = Viewport::from_origin_size(region.origin(), Size::new(0, 0));
+    message.write_console_output_mut().char_region = small_rect_from(written);
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let mut cells = match message.get_input_buffer() {
+        Ok(payload) => char_infos(payload),
+        Err(status) => return (status, false),
+    };
+    if cells.len() < region.area() {
+        return (HResult::E_INVALIDARG, false);
+    }
+
+    let mut screen = object.screen().borrow_mut();
+    let status = if request.unicode != 0 {
+        routines.write_console_output_w(&mut screen, &mut cells, region, &mut written)
+    } else {
+        routines.write_console_output_a(&mut screen, &mut cells, region, &mut written)
+    };
+    drop(screen);
+
+    if status.is_success() {
+        message.write_console_output_mut().char_region = small_rect_from(written);
+    }
+
+    (status, false)
+}
+
+/// `ServerReadConsoleOutput`. Reads a rectangle of `CHAR_INFO` cells into the
+/// reply buffer. The request's rectangle is zeroed first, so a failure reports
+/// nothing read.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_read_console_output(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.read_console_output();
+    let region = viewport_from(request.char_region);
+    let zero = Viewport::from_origin_size(region.origin(), Size::new(0, 0));
+    message.read_console_output_mut().char_region = small_rect_from(zero);
+
+    let Some(process) = message.get_process_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver holds the process pointer until the client disconnects.
+    if !unsafe { (*process.as_ptr()).get_policy() }.can_read_output_buffer() {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_READ) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let capacity = match message.get_output_buffer() {
+        Ok(buffer) => buffer.len(),
+        Err(status) => return (status, false),
+    };
+    // `char_infos` pins a cell at four bytes, as `wincon`'s layout test does.
+    let area = region.area();
+    if area > 0 && capacity / 4 < area {
+        return (HResult::E_INVALIDARG, false);
+    }
+
+    let mut cells = vec![CharInfo::new(0, 0); capacity / 4];
+    let mut read = Viewport::default();
+    let status = if request.unicode != 0 {
+        let screen = object.screen().borrow();
+        routines.read_console_output_w(&screen, &mut cells, region, &mut read)
+    } else {
+        let screen = object.screen().borrow();
+        routines.read_console_output_a(&screen, &mut cells, region, &mut read)
+    };
+
+    if !status.is_success() {
+        return (status, false);
+    }
+
+    write_cells(message, &cells);
+    message.read_console_output_mut().char_region = small_rect_from(read);
+    message.set_reply_information(capacity);
+
+    (HResult::S_OK, false)
+}
+
+/// The `CHAR_INFO` cells a payload holds. A trailing partial cell is ignored.
+#[cfg(all(windows, feature = "conhost"))]
+fn char_infos(bytes: &[u8]) -> Vec<CharInfo> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| {
+            CharInfo::new(
+                u16::from_le_bytes([chunk[0], chunk[1]]),
+                u16::from_le_bytes([chunk[2], chunk[3]]),
+            )
+        })
+        .collect()
+}
+
+/// Writes the cells little-endian, four bytes each, into the reply buffer.
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+fn write_cells(message: &mut ApiMessage, cells: &[CharInfo]) {
+    if let Ok(buffer) = message.get_output_buffer() {
+        for (chunk, cell) in buffer.as_chunks_mut::<4>().0.iter_mut().zip(cells) {
+            // SAFETY: the union's wide arm is initialized - the cells were built
+            // by `char_infos`, zeroed above, or written by the host routine.
+            let character = unsafe { cell.character.unicode_char };
+            chunk[..2].copy_from_slice(&character.to_le_bytes());
+            chunk[2..].copy_from_slice(&cell.attributes.to_le_bytes());
+        }
+    }
+}
+
 /// Writes `units` little-endian, two bytes each, into the reply buffer.
 #[cfg(all(windows, feature = "conhost"))]
 fn write_units(message: &mut ApiMessage, units: &[u16], written: usize) {
@@ -1476,6 +1672,13 @@ mod tests {
         written_char_w: Option<(Vec<u16>, (i16, i16))>,
         written_attributes: Option<(Vec<u16>, (i16, i16))>,
         string_used: usize,
+        written_output: Option<(Vec<(u16, u16)>, Viewport)>,
+        written_output_unicode: bool,
+        read_output: Option<(Viewport, usize)>,
+        read_output_unicode: bool,
+        read_output_cells: Vec<(u16, u16)>,
+        output_view: Viewport,
+        output_status: HResult,
     }
 
     impl RecordingRoutines {
@@ -1489,6 +1692,12 @@ mod tests {
             buffer[..count].copy_from_slice(&self.read_units[..count]);
             *written = count;
         }
+    }
+
+    #[allow(unsafe_code)]
+    fn cell_pair(cell: &CharInfo) -> (u16, u16) {
+        // SAFETY: the union's wide arm is initialized by `char_infos` or a test.
+        (unsafe { cell.character.unicode_char }, cell.attributes)
     }
 
     impl IApiRoutines for RecordingRoutines {
@@ -1832,6 +2041,67 @@ mod tests {
             self.written_attributes = Some((attributes.to_vec(), position));
             *used = self.string_used;
             self.string_status
+        }
+
+        fn write_console_output_a(
+            &mut self,
+            _: &mut ScreenInformation,
+            buffer: &mut [CharInfo],
+            region: Viewport,
+            written: &mut Viewport,
+        ) -> HResult {
+            self.written_output = Some((buffer.iter().map(cell_pair).collect(), region));
+            self.written_output_unicode = false;
+            *written = self.output_view;
+            self.output_status
+        }
+
+        fn write_console_output_w(
+            &mut self,
+            _: &mut ScreenInformation,
+            buffer: &mut [CharInfo],
+            region: Viewport,
+            written: &mut Viewport,
+        ) -> HResult {
+            self.written_output = Some((buffer.iter().map(cell_pair).collect(), region));
+            self.written_output_unicode = true;
+            *written = self.output_view;
+            self.output_status
+        }
+
+        fn read_console_output_a(
+            &mut self,
+            _: &ScreenInformation,
+            buffer: &mut [CharInfo],
+            region: Viewport,
+            read: &mut Viewport,
+        ) -> HResult {
+            self.read_output = Some((region, buffer.len()));
+            self.read_output_unicode = false;
+            fill_cells(buffer, &self.read_output_cells);
+            *read = self.output_view;
+            self.output_status
+        }
+
+        fn read_console_output_w(
+            &mut self,
+            _: &ScreenInformation,
+            buffer: &mut [CharInfo],
+            region: Viewport,
+            read: &mut Viewport,
+        ) -> HResult {
+            self.read_output = Some((region, buffer.len()));
+            self.read_output_unicode = true;
+            fill_cells(buffer, &self.read_output_cells);
+            *read = self.output_view;
+            self.output_status
+        }
+    }
+
+    /// Fills the cells a read routine reports.
+    fn fill_cells(buffer: &mut [CharInfo], cells: &[(u16, u16)]) {
+        for (cell, &(character, attributes)) in buffer.iter_mut().zip(cells) {
+            *cell = CharInfo::new(character, attributes);
         }
     }
 
@@ -3034,6 +3304,221 @@ mod tests {
 
         assert_eq!(status, HResult::E_ACCESSDENIED);
     }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    fn cell_payload(cells: &[(u16, u16)]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(cells.len() * 4);
+        for &(character, attributes) in cells {
+            bytes.extend_from_slice(&character.to_le_bytes());
+            bytes.extend_from_slice(&attributes.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn writing_output_cells_reports_the_covered_rectangle() {
+        let payload = cell_payload(&[(u32::from('A') as u16, 0x0007), (u32::from('B') as u16, 0x0010)]);
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, u32::MAX, &payload);
+        let region = SmallRect {
+            left: 1,
+            top: 2,
+            right: 2,
+            bottom: 2,
+        };
+        {
+            let body = message.write_console_output_mut();
+            body.unicode = 1;
+            body.char_region = region;
+        }
+        let covered = Viewport::from_origin_size(Point::new(1, 2), Size::new(2, 1));
+        let mut routines = RecordingRoutines {
+            output_view: covered,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_write_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        let Some((cells, request)) = routines.written_output else {
+            panic!("the host routine was called");
+        };
+        assert_eq!(cells, vec![(65, 0x0007), (66, 0x0010)]);
+        assert_eq!(request, viewport_from(region));
+        assert!(routines.written_output_unicode);
+        assert_eq!(message.write_console_output().char_region, region);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_narrow_output_write_uses_the_narrow_routine() {
+        let payload = cell_payload(&[(u32::from('a') as u16, 0x0001)]);
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, u32::MAX, &payload);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_write_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert!(!routines.written_output_unicode);
+        assert!(routines.written_output.is_some());
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_short_output_write_is_invalid() {
+        let payload = cell_payload(&[(1, 2)]);
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, u32::MAX, &payload);
+        message.write_console_output_mut().char_region = SmallRect {
+            left: 1,
+            top: 2,
+            right: 2,
+            bottom: 2,
+        };
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_write_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_INVALIDARG);
+        assert!(routines.written_output.is_none());
+        let rect = message.write_console_output().char_region;
+        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (1, 2, 0, 1));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_failed_output_write_reports_a_zero_region() {
+        let payload = cell_payload(&[(1, 2)]);
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, u32::MAX, &payload);
+        message.write_console_output_mut().char_region = SmallRect {
+            left: 3,
+            top: 4,
+            right: 3,
+            bottom: 4,
+        };
+        let mut routines = RecordingRoutines {
+            output_status: HResult::E_FAIL,
+            output_view: Viewport::from_origin_size(Point::new(3, 4), Size::new(1, 1)),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_write_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+        let rect = message.write_console_output().char_region;
+        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (3, 4, 2, 3));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn writing_output_cells_without_write_access_is_denied() {
+        let payload = cell_payload(&[(1, 2)]);
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &payload);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_write_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn reading_output_cells_fills_the_reply() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        let region = SmallRect {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 0,
+        };
+        {
+            let body = message.read_console_output_mut();
+            body.unicode = 1;
+            body.char_region = region;
+        }
+        let view = viewport_from(region);
+        let mut routines = RecordingRoutines {
+            read_output_cells: vec![(65, 0x0007), (66, 0x0010)],
+            output_view: view,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_read_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.read_output, Some((view, 10)));
+        assert!(routines.read_output_unicode);
+        assert_eq!(message.read_console_output().char_region, region);
+        assert_eq!(message.complete.io_status.information, 40);
+        assert_eq!(
+            &message.output_buffer().unwrap()[..8],
+            &cell_payload(&[(65, 0x0007), (66, 0x0010)])
+        );
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_narrow_output_read_uses_the_narrow_routine() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_read_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert!(!routines.read_output_unicode);
+        assert!(routines.read_output.is_some());
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_read_larger_than_the_reply_is_invalid() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        message.read_console_output_mut().char_region = SmallRect {
+            left: 0,
+            top: 0,
+            right: 3,
+            bottom: 2,
+        };
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_read_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_INVALIDARG);
+        assert!(routines.read_output.is_none());
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn reading_output_cells_from_a_blocked_process_is_denied() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, u32::MAX, &[]);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_read_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_failed_output_read_leaves_a_zero_region() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        message.read_console_output_mut().char_region = SmallRect {
+            left: 2,
+            top: 3,
+            right: 3,
+            bottom: 4,
+        };
+        let mut routines = RecordingRoutines {
+            output_status: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_read_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+        assert_eq!(message.complete.io_status.information, 0);
+        let rect = message.read_console_output().char_region;
+        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (2, 3, 1, 2));
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -3330,6 +3815,46 @@ mod read_tests {
             _: &[u16],
             _: (i16, i16),
             _: &mut usize,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn write_console_output_a(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: &mut [CharInfo],
+            _: Viewport,
+            _: &mut Viewport,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn write_console_output_w(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: &mut [CharInfo],
+            _: Viewport,
+            _: &mut Viewport,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn read_console_output_a(
+            &mut self,
+            _: &ScreenInformation,
+            _: &mut [CharInfo],
+            _: Viewport,
+            _: &mut Viewport,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn read_console_output_w(
+            &mut self,
+            _: &ScreenInformation,
+            _: &mut [CharInfo],
+            _: Viewport,
+            _: &mut Viewport,
         ) -> HResult {
             HResult::S_OK
         }

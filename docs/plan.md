@@ -1238,7 +1238,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `ServerReadConsoleOutputString` and `ServerWriteConsoleOutputString` — the
   attribute, wide and narrow string arms, with the reply trimmed to the read
   count and the consumed count reported after a partial write
-- [ ] the rest of layer 2 (region read/write, titles, Ctrl events),
+- [x] `ServerWriteConsoleOutput` and `ServerReadConsoleOutput` — the `CHAR_INFO`
+  region pair, the read policy, the four-byte cell codec, and the request
+  rectangle zeroed before the host runs so a failure reports nothing moved
+- [ ] the rest of layer 2 (titles, Ctrl events),
   layer 3, `IoDispatchers`' connect/disconnect, and `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction
