@@ -23,6 +23,7 @@ use crate::console_abi::conmsgl1::Coord;
 #[cfg(all(windows, feature = "conhost"))]
 use crate::console_abi::conmsgl2::{CONSOLE_ASCII, CONSOLE_ATTRIBUTE, CONSOLE_FALSE_UNICODE, CONSOLE_REAL_UNICODE};
 use crate::console_abi::ntcon::{CONSOLE_READ_NOREMOVE, CONSOLE_READ_NOWAIT, CONSOLE_READ_VALID};
+use crate::console_abi::wincon::SmallRect;
 use crate::console_object::ClientObject;
 use crate::input_record_wire;
 use crate::object_handle::{GENERIC_READ, GENERIC_WRITE};
@@ -221,6 +222,31 @@ pub trait IApiRoutines {
 
     /// `SetConsoleWindowInfoImpl`.
     fn set_console_window_info(&mut self, screen: &mut ScreenInformation, absolute: bool, window: Viewport) -> HResult;
+
+    /// `ScrollConsoleScreenBufferWImpl`.
+    #[allow(clippy::too_many_arguments)]
+    fn scroll_console_screen_buffer_w(
+        &mut self,
+        screen: &mut ScreenInformation,
+        source: Viewport,
+        target: (i16, i16),
+        clip: Option<Viewport>,
+        fill_character: u16,
+        fill_attribute: u16,
+        cmd_shim: bool,
+    ) -> HResult;
+
+    /// `ScrollConsoleScreenBufferAImpl`.
+    #[allow(clippy::too_many_arguments)]
+    fn scroll_console_screen_buffer_a(
+        &mut self,
+        screen: &mut ScreenInformation,
+        source: Viewport,
+        target: (i16, i16),
+        clip: Option<Viewport>,
+        fill_character: u8,
+        fill_attribute: u16,
+    ) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -740,6 +766,17 @@ const fn coord(position: (i16, i16)) -> Coord {
     }
 }
 
+/// The inclusive viewport a wire `SMALL_RECT` names.
+fn viewport_from(rect: SmallRect) -> Viewport {
+    Viewport::from_origin_size(
+        Point::new(i32::from(rect.left), i32::from(rect.top)),
+        Size::new(
+            i32::from(rect.right) - i32::from(rect.left) + 1,
+            i32::from(rect.bottom) - i32::from(rect.top) + 1,
+        ),
+    )
+}
+
 /// `ServerGetConsoleScreenBufferInfo`.
 pub fn server_get_console_screen_buffer_info(
     routines: &mut dyn IApiRoutines,
@@ -997,19 +1034,59 @@ pub fn server_set_console_window_info(routines: &mut dyn IApiRoutines, message: 
     };
 
     let rect = request.window;
-    let window = Viewport::from_origin_size(
-        Point::new(i32::from(rect.left), i32::from(rect.top)),
-        Size::new(
-            i32::from(rect.right) - i32::from(rect.left) + 1,
-            i32::from(rect.bottom) - i32::from(rect.top) + 1,
-        ),
-    );
+    let window = viewport_from(rect);
 
     let mut screen = object.screen().borrow_mut();
     (
         routines.set_console_window_info(&mut screen, request.absolute != 0, window),
         false,
     )
+}
+
+/// `ServerScrollConsoleScreenBuffer`.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_scroll_console_screen_buffer(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let request = message.scroll_console_screen_buffer();
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let Some(process) = message.get_process_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver holds the process pointer until the client disconnects.
+    let cmd_shim = unsafe { (*process.as_ptr()).get_shim_policy().is_cmd_exe() };
+
+    let source = viewport_from(request.scroll_rectangle);
+    let target = (request.destination_origin.x, request.destination_origin.y);
+    let clip = (request.clip != 0).then(|| viewport_from(request.clip_rectangle));
+    let fill_attribute = request.fill.attributes;
+
+    let mut screen = object.screen().borrow_mut();
+    let status = if request.unicode != 0 {
+        let fill = message.scroll_fill_unicode();
+        routines.scroll_console_screen_buffer_w(&mut screen, source, target, clip, fill, fill_attribute, cmd_shim)
+    } else {
+        let fill = message.scroll_fill_ascii();
+        routines.scroll_console_screen_buffer_a(&mut screen, source, target, clip, fill, fill_attribute)
+    };
+
+    (status, false)
 }
 
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
@@ -1040,6 +1117,9 @@ mod tests {
     #[cfg(all(windows, feature = "conhost"))]
     use crate::process_handle::ConsoleProcessHandle;
     use crate::test_device::TestDevice;
+
+    type WideScroll = (Viewport, (i16, i16), Option<Viewport>, u16, u16, bool);
+    type NarrowScroll = (Viewport, (i16, i16), Option<Viewport>, u8, u16);
 
     #[derive(Default)]
     struct RecordingRoutines {
@@ -1094,6 +1174,9 @@ mod tests {
         fill_status: HResult,
         window_info: Option<(bool, Viewport)>,
         window_status: HResult,
+        scrolled_wide: Option<WideScroll>,
+        scrolled_narrow: Option<NarrowScroll>,
+        scroll_status: HResult,
     }
 
     impl RecordingRoutines {
@@ -1316,6 +1399,33 @@ mod tests {
         fn set_console_window_info(&mut self, _: &mut ScreenInformation, absolute: bool, window: Viewport) -> HResult {
             self.window_info = Some((absolute, window));
             self.window_status
+        }
+
+        fn scroll_console_screen_buffer_w(
+            &mut self,
+            _: &mut ScreenInformation,
+            source: Viewport,
+            target: (i16, i16),
+            clip: Option<Viewport>,
+            fill_character: u16,
+            fill_attribute: u16,
+            cmd_shim: bool,
+        ) -> HResult {
+            self.scrolled_wide = Some((source, target, clip, fill_character, fill_attribute, cmd_shim));
+            self.scroll_status
+        }
+
+        fn scroll_console_screen_buffer_a(
+            &mut self,
+            _: &mut ScreenInformation,
+            source: Viewport,
+            target: (i16, i16),
+            clip: Option<Viewport>,
+            fill_character: u8,
+            fill_attribute: u16,
+        ) -> HResult {
+            self.scrolled_narrow = Some((source, target, clip, fill_character, fill_attribute));
+            self.scroll_status
         }
     }
 
@@ -2099,6 +2209,90 @@ mod tests {
 
         assert_eq!(status, HResult::E_FAIL);
     }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_wide_scroll_forwards_its_rectangle_and_fill() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        let scroll_rect = crate::console_abi::wincon::SmallRect {
+            left: 1,
+            top: 2,
+            right: 10,
+            bottom: 20,
+        };
+        let clip_rect = crate::console_abi::wincon::SmallRect {
+            left: 0,
+            top: 0,
+            right: 5,
+            bottom: 5,
+        };
+        {
+            let body = message.scroll_console_screen_buffer_mut();
+            body.unicode = 1;
+            body.scroll_rectangle = scroll_rect;
+            body.destination_origin = Coord { x: 3, y: 4 };
+            body.clip = 1;
+            body.clip_rectangle = clip_rect;
+            body.fill.character.unicode_char = u32::from('X') as u16;
+            body.fill.attributes = 0x0007;
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_scroll_console_screen_buffer(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        let Some((source, target, clip_view, fill, attribute, cmd_shim)) = routines.scrolled_wide else {
+            panic!("the wide routine was called");
+        };
+        assert_eq!(source, viewport_from(scroll_rect));
+        assert_eq!(target, (3, 4));
+        assert_eq!(clip_view, Some(viewport_from(clip_rect)));
+        assert_eq!(fill, u32::from('X') as u16);
+        assert_eq!(attribute, 0x0007);
+        assert!(!cmd_shim);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_narrow_scroll_forwards_its_ascii_fill() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        {
+            let body = message.scroll_console_screen_buffer_mut();
+            body.unicode = 0;
+            body.scroll_rectangle = crate::console_abi::wincon::SmallRect {
+                left: 0,
+                top: 0,
+                right: 9,
+                bottom: 9,
+            };
+            body.fill.character.ascii_char = b'Y';
+            body.fill.attributes = 0x0001;
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let _ = server_scroll_console_screen_buffer(&mut routines, &mut message);
+
+        let Some((_, _, clip, fill, attribute)) = routines.scrolled_narrow else {
+            panic!("the narrow routine was called");
+        };
+        assert_eq!(clip, None);
+        assert_eq!(fill, b'Y');
+        assert_eq!(attribute, 0x0001);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_failed_scroll_is_reported() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        let mut routines = RecordingRoutines {
+            scroll_status: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_scroll_console_screen_buffer(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -2303,6 +2497,31 @@ mod read_tests {
         }
 
         fn set_console_window_info(&mut self, _: &mut ScreenInformation, _: bool, _: Viewport) -> HResult {
+            HResult::S_OK
+        }
+
+        fn scroll_console_screen_buffer_w(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: Viewport,
+            _: (i16, i16),
+            _: Option<Viewport>,
+            _: u16,
+            _: u16,
+            _: bool,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn scroll_console_screen_buffer_a(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: Viewport,
+            _: (i16, i16),
+            _: Option<Viewport>,
+            _: u8,
+            _: u16,
+        ) -> HResult {
             HResult::S_OK
         }
     }

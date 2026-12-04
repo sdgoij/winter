@@ -38,8 +38,9 @@ use crate::console_abi::conmsgl1::{
 };
 use crate::console_abi::conmsgl2::{
     ConsoleCreateScreenBufferMsg, ConsoleFillConsoleOutputMsg, ConsoleGetCursorInfoMsg, ConsoleGetLargestWindowSizeMsg,
-    ConsoleMsgBodyL2, ConsoleScreenBufferInfoMsg, ConsoleSetCursorInfoMsg, ConsoleSetCursorPositionMsg,
-    ConsoleSetScreenBufferSizeMsg, ConsoleSetTextAttributeMsg, ConsoleSetWindowInfoMsg, ConsoleSetcpMsg,
+    ConsoleMsgBodyL2, ConsoleScreenBufferInfoMsg, ConsoleScrollScreenBufferMsg, ConsoleSetCursorInfoMsg,
+    ConsoleSetCursorPositionMsg, ConsoleSetScreenBufferSizeMsg, ConsoleSetTextAttributeMsg, ConsoleSetWindowInfoMsg,
+    ConsoleSetcpMsg,
 };
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
 use crate::device_comm::IDeviceComm;
@@ -448,6 +449,58 @@ impl ApiMessage {
     pub fn set_window_info_mut(&mut self) -> &mut ConsoleSetWindowInfoMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l2.set_console_window_info }
+    }
+
+    /// The `ScrollConsoleScreenBuffer` body.
+    #[allow(unsafe_code)]
+    pub fn scroll_console_screen_buffer(&self) -> ConsoleScrollScreenBufferMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.scroll_console_screen_buffer }
+    }
+
+    /// The `ScrollConsoleScreenBuffer` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn scroll_console_screen_buffer_mut(&mut self) -> &mut ConsoleScrollScreenBufferMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.scroll_console_screen_buffer }
+    }
+
+    /// The fill character of a wide scroll request, the `Fill.Char.UnicodeChar`
+    /// arm.
+    #[allow(unsafe_code)]
+    pub fn scroll_fill_unicode(&self) -> u16 {
+        // SAFETY: the header names the wide arm, and the packet is zeroed then
+        // filled by the driver.
+        unsafe {
+            self.packet
+                .payload
+                .message
+                .body
+                .l2
+                .scroll_console_screen_buffer
+                .fill
+                .character
+                .unicode_char
+        }
+    }
+
+    /// The fill character of a narrow scroll request, the `Fill.Char.AsciiChar`
+    /// arm.
+    #[allow(unsafe_code)]
+    pub fn scroll_fill_ascii(&self) -> u8 {
+        // SAFETY: the header names the narrow arm, and the packet is zeroed then
+        // filled by the driver.
+        unsafe {
+            self.packet
+                .payload
+                .message
+                .body
+                .l2
+                .scroll_console_screen_buffer
+                .fill
+                .character
+                .ascii_char
+        }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

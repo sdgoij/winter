@@ -1230,9 +1230,9 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `SetConsoleActiveScreenBuffer`, `Get`/`SetConsoleCursorInfo`,
   `SetConsoleTextAttribute`, `Get`/`SetConsoleScreenBufferInfo`,
   `SetConsoleScreenBufferSize`, `SetConsoleCursorPosition`,
-  `GetLargestConsoleWindowSize`, `FillConsoleOutput` and
-  `SetConsoleWindowInfo`
-- [ ] the rest of layer 2 (scroll, read/write output, titles, Ctrl events),
+  `GetLargestConsoleWindowSize`, `FillConsoleOutput`,
+  `SetConsoleWindowInfo` and `ScrollConsoleScreenBuffer`
+- [ ] the rest of layer 2 (read/write output, titles, Ctrl events),
   layer 3, `IoDispatchers`' connect/disconnect, and `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction
