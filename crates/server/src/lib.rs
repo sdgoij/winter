@@ -64,6 +64,9 @@ mod conpty;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod device_handle;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod entrypoints;
 #[cfg(unix)]
 #[allow(unsafe_code)]
 mod posix_pty;

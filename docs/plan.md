@@ -1308,8 +1308,13 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `CD_CONNECTION_INFORMATION` written into the reply through
   `ConnectionContext` (the processes, driver, providers, launch arguments and
   console the upstream routine reaches through the globals)
-- [ ] the handoff and the accessibility notifier, and `Entrypoints`
-  (`ConsoleCreateIoThreadLegacy`) — what remains
+- [x] `crates/server/src/entrypoints.rs` — `Entrypoints::StartConsoleForServerHandle`
+  (`ConsoleCreateIoThreadLegacy`'s `ConsoleServerInitialization`): the driver
+  endpoint and the launch arguments, returned as `ConsoleServer` for the
+  caller's loop
+- [ ] the handoff and the accessibility notifier — what remains in the server;
+  the IO thread and its events, the VT I/O object and
+  `StartConsoleForCmdLine`'s child process are the application and pty layer's
 
 ### Cross-Platform PTY Abstraction
 
