@@ -1326,9 +1326,16 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `IoDispatchers::_shouldAttemptHandoff` — `should_attempt_handoff`, the
   pure predicate over the launch arguments, the console's initialized flag, the
   connect information and the session's interactivity (ADR 098)
-- [ ] the COM handoff and the accessibility notifier — what remains in the
-  server; `IConsoleHandoff`/`IDelegationConsole`/`IDelegationTerminal` under
-  `cfg(windows)` are next. The IO thread and its events, the VT I/O object and
+- [x] `crates/server/src/console_handoff.rs` — `attemptHandoff` (ADR 098): the
+  `IConsoleHandoff` activation over the delegation console CLSID, the
+  `IDefaultTerminalMarker` check that falls back to conhost, the
+  `CONSOLE_PORTABLE_ATTACH_MSG` packing, the signal pipe and duplicated process
+  handle, and the client process the target returns; `ConnectionRequest`
+  reports a handoff to the caller
+  - Not ported: `HostSignalInputThread` (the caller relays the signal pipe) and
+    the accessibility notifier
+- [ ] the accessibility notifier — `NotifyWinEvent`/UIA, the server's remaining
+  unported block. The IO thread and its events, the VT I/O object and
   `StartConsoleForCmdLine`'s child process are the application and pty layer's
 
 ### Cross-Platform PTY Abstraction

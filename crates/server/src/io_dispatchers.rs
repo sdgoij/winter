@@ -19,6 +19,9 @@
 
 use types::{HResult, NtStatus};
 
+#[cfg(all(windows, feature = "conhost"))]
+use core::ffi::c_void;
+
 use crate::api_message::ApiMessage;
 use crate::api_sorter::{ApiRoutines, ApiSorter};
 #[cfg(all(windows, feature = "conhost"))]
@@ -30,6 +33,8 @@ use crate::console_abi::condrv::{
 use crate::console_connection::ConsoleApiConnectInfo;
 #[cfg(all(windows, feature = "conhost"))]
 use crate::console_connection::{console_initialize_connect_info, create_console_connection};
+#[cfg(all(windows, feature = "conhost"))]
+use crate::console_handoff::{ConnectionRequest, attempt_handoff};
 use crate::console_object::{ClientObject, ConsoleInputObject, ConsoleOutputObject, ScreenBufferFactory};
 #[cfg(all(windows, feature = "conhost"))]
 use crate::device_comm::IDeviceComm;
@@ -43,6 +48,8 @@ use host::console_arguments::ConsoleArguments;
 use host::console_information::{ConsoleFlags, ConsoleInformation};
 #[cfg(all(windows, feature = "conhost"))]
 use host::console_setup::{SettingsSource, set_up_console_settings};
+#[cfg(all(windows, feature = "conhost"))]
+use host::delegation_config::DelegationPair;
 use host::settings::STARTF_USESHOWWINDOW;
 #[cfg(all(windows, feature = "conhost"))]
 use host::settings::Settings;
@@ -294,25 +301,54 @@ pub struct ConnectionContext<'a> {
     pub launch: &'a ConsoleArguments,
     /// Whether the host runs on a desktop.
     pub on_desktop: bool,
+    /// The console's input-available event, passed to a delegation target.
+    pub input_event: *mut c_void,
+    /// Whether the session is interactive (`_isInteractiveUserSession`).
+    pub interactive: bool,
+    /// `globals.handoffTarget`: this process is already another's target.
+    pub handoff_target: bool,
+    /// The console and terminal a session may delegate to.
+    pub delegation_pair: DelegationPair,
+    /// `globals.defaultTerminalMarkerCheckRequired`.
+    pub default_terminal_marker_check_required: bool,
     /// The console being created.
     pub console: &'a mut ConsoleInformation,
 }
 
-/// `ConsoleHandleConnectionRequest`. Reads the connect message, runs the
-/// settings pipeline, creates the console and writes the connection information
-/// into the reply.
+/// `ConsoleHandleConnectionRequest`. Hands the session to its delegation target
+/// when one applies, otherwise reads the connect message, runs the settings
+/// pipeline, creates the console and writes the connection information into the
+/// reply.
 #[cfg(all(windows, feature = "conhost"))]
 pub fn console_handle_connection_request<'message>(
     context: &mut ConnectionContext<'_>,
     message: &'message mut ApiMessage,
-) -> &'message mut ApiMessage {
+) -> ConnectionRequest<'message> {
     let info = match console_initialize_connect_info(message) {
         Ok(info) => info,
         Err(status) => {
             message.set_reply_status(status);
-            return message;
+            return ConnectionRequest::Served(message);
         }
     };
+
+    let handoff_context = HandoffContext {
+        launch: context.launch,
+        handoff_target: context.handoff_target,
+        interactive: context.interactive,
+    };
+    if let Some(success) = attempt_handoff(
+        &handoff_context,
+        context.console,
+        &info,
+        context.input_event,
+        context.device_comm,
+        &mut context.delegation_pair,
+        &mut context.default_terminal_marker_check_required,
+        message,
+    ) {
+        return ConnectionRequest::HandedOff(success);
+    }
 
     let mut title = decode_title(&info);
     let mut settings = Settings::new();
@@ -342,11 +378,11 @@ pub fn console_handle_connection_request<'message>(
         Ok(connection) => connection,
         Err(status) => {
             message.set_reply_status(status);
-            return message;
+            return ConnectionRequest::Served(message);
         }
     };
 
-    write_connection_information(message, &connection.information)
+    ConnectionRequest::Served(write_connection_information(message, &connection.information))
 }
 
 /// The title the connect message carries, as a string.
@@ -809,10 +845,18 @@ mod tests {
             settings_source: &mut source,
             launch: &launch,
             on_desktop: false,
+            input_event: core::ptr::null_mut(),
+            interactive: true,
+            handoff_target: false,
+            delegation_pair: DelegationPair::DEFAULT,
+            default_terminal_marker_check_required: false,
             console: &mut console,
         };
 
-        let _ = console_handle_connection_request(&mut context, &mut message);
+        let message = match console_handle_connection_request(&mut context, &mut message) {
+            ConnectionRequest::Served(message) => message,
+            ConnectionRequest::HandedOff(_) => panic!("no delegation target is configured"),
+        };
 
         assert_eq!(message.reply_status(), NtStatus::SUCCESS);
         assert_eq!(
@@ -852,10 +896,18 @@ mod tests {
             settings_source: &mut source,
             launch: &launch,
             on_desktop: false,
+            input_event: core::ptr::null_mut(),
+            interactive: true,
+            handoff_target: false,
+            delegation_pair: DelegationPair::DEFAULT,
+            default_terminal_marker_check_required: false,
             console: &mut console,
         };
 
-        let _ = console_handle_connection_request(&mut context, &mut message);
+        let message = match console_handle_connection_request(&mut context, &mut message) {
+            ConnectionRequest::Served(message) => message,
+            ConnectionRequest::HandedOff(_) => panic!("no delegation target is configured"),
+        };
 
         assert_eq!(message.reply_status(), NtStatus::BUFFER_TOO_SMALL);
     }

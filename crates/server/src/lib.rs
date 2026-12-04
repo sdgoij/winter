@@ -43,6 +43,8 @@
 //!   buffer, its handle header and its wait queue
 //! - [`console_connection`] — the client's connect message read into the startup
 //!   settings a new console begins with
+//! - [`console_handoff`] — `attemptHandoff`, which hands an interactive session
+//!   to its delegation target (Windows, `conhost`)
 //! - [`pty`] — the pty façade: `PtySize`, `PtyCommand` and the platform `Pty`
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client, and
 //!   `IDeviceComm`, the console driver endpoint
@@ -61,6 +63,9 @@ pub mod condrv_device_comm;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod conpty;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod console_handoff;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod device_handle;
