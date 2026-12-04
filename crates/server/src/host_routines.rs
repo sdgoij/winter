@@ -150,39 +150,205 @@ impl HostRoutines {
         }
     }
 
-    /// Writes `text` at the cursor, wrapping at the buffer's width.
+    /// Writes `text` at the cursor with the classic (non-VT) rules, ported from
+    /// `WriteCharsLegacy`.
+    ///
+    /// With `ENABLE_PROCESSED_OUTPUT` set, C0 controls are handled (CR, LF, BS,
+    /// BEL, TAB, NUL); without it every character is a glyph. Wrapping follows
+    /// `ENABLE_WRAP_AT_EOL_OUTPUT`, a line feed returns the cursor unless
+    /// `DISABLE_NEWLINE_AUTO_RETURN` is set, output scrolls at the bottom, and
+    /// every cell carries the screen's current attribute. The wrap is delayed by
+    /// one character, kept across calls through the cursor's delayed-wrap marker.
     fn write_text(&mut self, screen: &mut ScreenInformation, text: impl Iterator<Item = char>) {
-        let width = screen.buffer_size().width().max(1);
-        let height = screen.buffer_size().height().max(1);
-        // The buffer cursor cannot hold "one past the last column", but a wrap
-        // is only taken when the next glyph arrives. Keep that pending position
-        // locally and park the buffer on the last valid cell after each glyph.
+        let width = screen.text_buffer().screen_width().max(1);
+        let height = screen.text_buffer().screen_height().max(1);
+        let mode = screen.output_mode();
+        let wrap = mode.contains(OutputMode::WRAP_AT_EOL_OUTPUT);
+        let processed = mode.contains(OutputMode::PROCESSED_OUTPUT);
+        let newline_returns = !mode.contains(OutputMode::DISABLE_NEWLINE_AUTO_RETURN);
+        let attributes = screen.attributes();
+
         let mut position = screen.cursor_position();
+        let mut pending_wrap = false;
+
+        // A delayed wrap left by a previous write (or by VT output) becomes a
+        // real break before this text starts.
+        if let Some(delayed) = screen.text_buffer().cursor().delayed_eol_wrap() {
+            screen.text_buffer_mut().cursor_mut().reset_delayed_eol_wrap();
+            pending_wrap = wrap && delayed == (position.y, position.x);
+        }
 
         for character in text {
-            match character {
-                '\r' => position.x = 0,
-                '\n' => {
-                    position.x = 0;
-                    position.y = (position.y + 1).min(height - 1);
-                }
-                '\u{8}' => position.x = (position.x - 1).max(0),
-                '\t' => position.x = (position.x / 8 + 1) * 8,
-                _ => {
-                    if position.x >= width {
+            if processed {
+                match character {
+                    '\0' => {
+                        classic_glyph(
+                            screen,
+                            &mut position,
+                            &mut pending_wrap,
+                            ' ',
+                            attributes,
+                            wrap,
+                            width,
+                            height,
+                        );
+                    }
+                    '\u{7}' => {}
+                    '\u{8}' => {
+                        pending_wrap = false;
+                        position.x = classic_previous_column(screen, position, width);
+                    }
+                    '\t' => {
+                        let count = (width - position.x).min(8 - (position.x & 7));
+                        for _ in 0..count {
+                            classic_glyph(
+                                screen,
+                                &mut position,
+                                &mut pending_wrap,
+                                ' ',
+                                attributes,
+                                wrap,
+                                width,
+                                height,
+                            );
+                        }
+                    }
+                    '\n' => {
+                        pending_wrap = false;
+                        if let Some(line) = screen.text_buffer_mut().get_row_at_screen_line_mut(position.y) {
+                            line.set_wrap(false);
+                        }
+                        let x = if newline_returns { 0 } else { position.x };
+                        position = classic_advance_line(screen, position, x, height);
+                    }
+                    '\r' => {
+                        pending_wrap = false;
                         position.x = 0;
-                        position.y = (position.y + 1).min(height - 1);
                     }
-                    if let Some(row) = screen.text_buffer_mut().get_row_at_screen_line_mut(position.y) {
-                        row.write_char(position.x, character, false);
+                    control if (control as u32) < 0x20 || control == '\u{7f}' => {
+                        // Upstream maps these to the OEM glyph characters; the
+                        // portable host has no code-page table, so a space keeps
+                        // the cursor honest without inventing a glyph.
+                        classic_glyph(
+                            screen,
+                            &mut position,
+                            &mut pending_wrap,
+                            ' ',
+                            attributes,
+                            wrap,
+                            width,
+                            height,
+                        );
                     }
-                    position.x += 1;
+                    _ => classic_glyph(
+                        screen,
+                        &mut position,
+                        &mut pending_wrap,
+                        character,
+                        attributes,
+                        wrap,
+                        width,
+                        height,
+                    ),
                 }
+            } else {
+                classic_glyph(
+                    screen,
+                    &mut position,
+                    &mut pending_wrap,
+                    character,
+                    attributes,
+                    wrap,
+                    width,
+                    height,
+                );
             }
+        }
 
-            let _ = screen.set_cursor_position(Point::new(position.x.min(width - 1), position.y));
+        let _ = screen.set_cursor_position(Point::new(position.x, position.y));
+        if pending_wrap {
+            screen.text_buffer_mut().cursor_mut().delay_eol_wrap();
         }
     }
+}
+
+/// Moves to the next line, scrolling when the cursor is already on the last.
+fn classic_advance_line(screen: &mut ScreenInformation, position: Point, x: i32, height: i32) -> Point {
+    let mut y = position.y + 1;
+    if y >= height {
+        screen.text_buffer_mut().scroll_rows_up(1);
+        y = height - 1;
+    }
+    Point::new(x, y)
+}
+
+/// Writes one glyph, taking a pending wrap, the wrap mode and wide glyphs into
+/// account, and leaves the cursor one column past it (or pending a wrap).
+#[allow(clippy::too_many_arguments)]
+fn classic_glyph(
+    screen: &mut ScreenInformation,
+    position: &mut Point,
+    pending_wrap: &mut bool,
+    ch: char,
+    attributes: TextAttribute,
+    wrap: bool,
+    width: i32,
+    height: i32,
+) {
+    if *pending_wrap {
+        *position = classic_advance_line(screen, *position, 0, height);
+        *pending_wrap = false;
+    }
+
+    if position.x >= width {
+        position.x = width - 1;
+    }
+
+    let mut cell = OutputCell::from_char(ch);
+    cell.set_attributes(attributes);
+    let glyph_width = i32::from(cell.column_width()).max(1);
+
+    if position.x + glyph_width > width {
+        if wrap {
+            if let Some(line) = screen.text_buffer_mut().get_row_at_screen_line_mut(position.y) {
+                line.set_wrap(true);
+            }
+            *position = classic_advance_line(screen, *position, 0, height);
+        } else {
+            position.x = (width - glyph_width).max(0);
+        }
+    }
+
+    if let Some(line) = screen.text_buffer_mut().get_row_at_screen_line_mut(position.y) {
+        line.write_printed_cell(position.x, cell, false, !ch.is_whitespace());
+        // The trailing half of a wide glyph belongs to the lead.
+        for trailer in 1..glyph_width {
+            let column = position.x + trailer;
+            if column < width {
+                line.write_printed_cell(column, OutputCell::new(), false, false);
+            }
+        }
+    }
+
+    position.x += glyph_width;
+    if position.x >= width {
+        position.x = width - 1;
+        if wrap {
+            *pending_wrap = true;
+        }
+    }
+}
+
+/// The column a backspace moves to: the start of the previous glyph.
+fn classic_previous_column(screen: &ScreenInformation, position: Point, width: i32) -> i32 {
+    if position.x <= 0 {
+        return 0;
+    }
+    let previous = (position.x - 1).clamp(0, width - 1);
+    screen
+        .text_buffer()
+        .get_row_at_screen_line(position.y)
+        .map_or(previous, |line| line.adjust_to_glyph_start(previous))
 }
 
 /// The four linear fills `FillConsoleOutput` and `WriteConsoleOutput` share.
@@ -1291,6 +1457,79 @@ mod tests {
 
         assert_eq!(write(&mut host, &mut screen, "hi"), 2);
         assert_eq!(screen.cursor_position(), Point::new(2, 0));
+    }
+
+    #[test]
+    fn written_cells_carry_the_current_attribute() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        let mut attributes = TextAttribute::new();
+        attributes.set_indexed_foreground(1);
+        screen.set_attributes(attributes);
+
+        write(&mut host, &mut screen, "hi");
+
+        assert_eq!(
+            screen
+                .text_buffer()
+                .get_cell_data_at(0, 0)
+                .map(|cell| cell.get_attributes().get_foreground().get_index()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_line_feed_at_the_bottom_scrolls() {
+        let mut host = HostRoutines::new();
+        let mut screen = ScreenInformation::new(6, 2, 0, TextAttribute::new(), TextAttribute::new());
+
+        write(&mut host, &mut screen, "one\r\ntwo\r\nthree");
+
+        let row = |line: i32| {
+            screen
+                .text_buffer()
+                .get_row_at_screen_line(line)
+                .map(|row| row.get_text_range(0, 6))
+                .unwrap_or_default()
+        };
+        assert_eq!(row(0).trim_end(), "two");
+        assert_eq!(row(1).trim_end(), "three");
+    }
+
+    #[test]
+    fn a_tab_advances_to_the_next_stop() {
+        let mut host = HostRoutines::new();
+        let mut screen = ScreenInformation::new(20, 2, 0, TextAttribute::new(), TextAttribute::new());
+
+        write(&mut host, &mut screen, "a\tb");
+
+        assert_eq!(screen.text_buffer().get_text_data_at(0, 8), Some("b"));
+    }
+
+    #[test]
+    fn a_newline_keeps_the_column_without_auto_return() {
+        let mut host = HostRoutines::new();
+        let mut screen = ScreenInformation::new(10, 2, 0, TextAttribute::new(), TextAttribute::new());
+        screen.set_output_mode(
+            OutputMode::PROCESSED_OUTPUT | OutputMode::WRAP_AT_EOL_OUTPUT | OutputMode::DISABLE_NEWLINE_AUTO_RETURN,
+        );
+
+        write(&mut host, &mut screen, "ab\nc");
+
+        assert_eq!(screen.text_buffer().get_text_data_at(1, 2), Some("c"));
+    }
+
+    #[test]
+    fn without_wrap_the_last_column_is_overwritten() {
+        let mut host = HostRoutines::new();
+        let mut screen = ScreenInformation::new(5, 2, 0, TextAttribute::new(), TextAttribute::new());
+        screen.set_output_mode(OutputMode::PROCESSED_OUTPUT);
+
+        write(&mut host, &mut screen, "abcdefg");
+
+        let row = screen.text_buffer().get_row_at_screen_line(0).unwrap();
+        assert_eq!(row.get_text_range(0, 5), "abcdg");
+        assert_eq!(screen.cursor_position(), Point::new(4, 0));
     }
 
     #[test]

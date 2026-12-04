@@ -66,7 +66,7 @@ handles into a real handle.
 | VT input → records | `crates/host/src/input_state_machine_engine.rs` | done |
 | Image parsing on the terminal side | `crates/adapter/src/{sixel_parser,kitty_graphics}.rs` | done |
 | Launch arguments (headless, width, height, signal, server, VT handles) | `crates/host/src/console_arguments.rs` | done |
-| **Missing** | | `WriteCharsLegacy`'s remaining rules; the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; the VT output engine's own `VtIo` writer (the diff map and image pass-through are ported) |
+| **Missing** | | the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; the VT output engine's own `VtIo` writer (the diff map and image pass-through are ported) |
 
 ## The one prerequisite not in the reference checkout
 
@@ -157,8 +157,11 @@ order:
     buffer, as upstream's `ReturnResponse` does.
   - [x] `OutputMode`'s bits corrected: `ENABLE_WRAP_AT_EOL_OUTPUT` is `0x2` and
     `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is `0x4`.
-  - [ ] `WriteCharsLegacy`'s remaining rules (per-cell attributes and the
-    newline/cursor interplay).
+  - [x] `WriteCharsLegacy`'s classic rules: per-cell attributes, processed C0
+    controls, tab stops, `WRAP_AT_EOL_OUTPUT`, `DISABLE_NEWLINE_AUTO_RETURN`,
+    scrolling at the bottom, and a delayed wrap carried across writes.
+    (Control characters other than CR/LF/BS/TAB/BEL become spaces rather than
+    OEM glyphs, since the portable host has no code-page table.)
 - **1c. Geometry:** screen-buffer info/size, cursor info/position, largest
   window, window info, text attribute.
   - [x] screen-buffer info, cursor info/position, largest window and text

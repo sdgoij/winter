@@ -1229,8 +1229,11 @@ data first, so the layouts are pinned by tests before any FFI is written.
   queries, text attribute, `WriteConsole`, the linear fills, rectangle
   scrolling, the output character/attribute writes and reads,
   `GetConsoleInput` and `ReadConsole` with their queued waits, and
-  `WriteConsoleInput`; `WriteConsole` now interprets escape sequences when
-  `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is set, through `host::console_vt`
+  `WriteConsoleInput`; `WriteConsole` interprets escape sequences when
+  `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is set (through `host::console_vt`) and
+  otherwise applies `WriteCharsLegacy`'s rules — per-cell attributes, processed
+  C0 controls, tab stops, wrapping, `DISABLE_NEWLINE_AUTO_RETURN` and scrolling
+  at the bottom
 - [x] `crates/host/src/console_vt.rs` — `ConsoleVt`, the host's own VT output
   emulator: `term::OutputStateMachineEngine` driving a `ConsoleVtDispatch` that
   applies print, C0, cursor movement, erasure, insertion/deletion, scrolling,
