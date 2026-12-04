@@ -787,6 +787,7 @@ fn run_in_process_host(
     let mut processes = ConsoleProcessList::<ClientObject>::new();
     let console = Rc::new(RefCell::new(ConsoleInformation::new()));
     let ctrl = crate::ctrl_event::CtrlEvents::create();
+    let images = Rc::new(RefCell::new(Vec::new()));
     let mut settings = DefaultSettings;
     let mut screen_buffers = NoScreenBuffers;
     let mut io_host = NoIoHost;
@@ -808,13 +809,14 @@ fn run_in_process_host(
         current_input: None,
         current_output: None,
         ctrl: Rc::clone(&ctrl),
+        images: Rc::clone(&images),
         screen_buffers: &mut screen_buffers,
         io_host: &mut io_host,
         handoff: None,
     };
     // The sorter's entries are bound to the host routines here, the way
     // upstream's `s_ConsoleDispatchTable` names a `Server*` dispatcher per row.
-    let mut api = HostRoutines::with_console_and_ctrl(Rc::clone(&console), ctrl);
+    let mut api = HostRoutines::with_console_and_ctrl(Rc::clone(&console), ctrl, images);
     let mut table = ApiTable::new(&mut api);
     let mut paint = VtPaint::new(vt_output);
     let state = Rc::new(RefCell::new(ConsoleState::default()));
@@ -1563,6 +1565,7 @@ mod in_process_spike {
             current_input: None,
             current_output: None,
             ctrl: CtrlEvents::create(),
+            images: Rc::new(RefCell::new(Vec::new())),
             screen_buffers: &mut factory,
             io_host: &mut io_host,
             handoff: None,

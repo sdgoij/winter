@@ -23,6 +23,7 @@ use std::rc::Rc;
 use buffer::OutputCell;
 use host::console_information::ConsoleInformation;
 use host::history::DEFAULT_MAX_COMMANDS;
+use host::image_passthrough::ImagePassthrough;
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
 use host::read_data::ReadData;
@@ -58,6 +59,11 @@ pub struct HostRoutines {
     console: Rc<RefCell<ConsoleInformation>>,
     /// The Ctrl events this routine queues for the IO loop to deliver.
     ctrl: Rc<RefCell<CtrlEvents>>,
+    /// Image sequences split out of the written text, for the paint loop to
+    /// forward to the terminal (ADR 055).
+    images: Rc<RefCell<Vec<u8>>>,
+    /// The DCS/APC scanner feeding `images`.
+    passthrough: ImagePassthrough,
 }
 
 impl Default for HostRoutines {
@@ -74,12 +80,16 @@ impl HostRoutines {
 
     /// A host serving `console`, the same object the IO loop owns.
     pub fn with_console(console: Rc<RefCell<ConsoleInformation>>) -> Self {
-        Self::with_console_and_ctrl(console, CtrlEvents::create())
+        Self::with_console_and_ctrl(console, CtrlEvents::create(), Rc::new(RefCell::new(Vec::new())))
     }
 
-    /// A host serving `console` and queueing Ctrl events into `ctrl`, the queue
-    /// the IO loop delivers.
-    pub fn with_console_and_ctrl(console: Rc<RefCell<ConsoleInformation>>, ctrl: Rc<RefCell<CtrlEvents>>) -> Self {
+    /// A host serving `console`, queueing Ctrl events into `ctrl` and image
+    /// sequences into `images`, the queues the IO loop delivers.
+    pub fn with_console_and_ctrl(
+        console: Rc<RefCell<ConsoleInformation>>,
+        ctrl: Rc<RefCell<CtrlEvents>>,
+        images: Rc<RefCell<Vec<u8>>>,
+    ) -> Self {
         Self {
             input_code_page: 0,
             output_code_page: 0,
@@ -88,7 +98,19 @@ impl HostRoutines {
             cursor_visible: true,
             console,
             ctrl,
+            images,
+            passthrough: ImagePassthrough::new(),
         }
+    }
+
+    /// Splits image sequences out of `text`, queueing them for the terminal and
+    /// returning what should be written to the screen.
+    fn split_images(&mut self, text: &str) -> String {
+        let (ordinary, sequences) = self.passthrough.process(text);
+        if !sequences.is_empty() {
+            self.images.borrow_mut().extend_from_slice(&sequences);
+        }
+        ordinary
     }
 
     /// Writes `text` at the cursor, wrapping at the buffer's width.
@@ -537,10 +559,11 @@ impl IApiRoutines for HostRoutines {
         characters_read: &mut usize,
     ) -> ConsoleApiResult {
         let count = count_units(text);
-        self.write_text(
-            screen,
-            char::decode_utf16(text.iter().copied()).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)),
-        );
+        let decoded: String = char::decode_utf16(text.iter().copied())
+            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect();
+        let ordinary = self.split_images(&decoded);
+        self.write_text(screen, ordinary.chars());
         *characters_read = count;
         ConsoleApiResult::Done
     }
@@ -551,7 +574,9 @@ impl IApiRoutines for HostRoutines {
         text: &[u8],
         characters_read: &mut usize,
     ) -> ConsoleApiResult {
-        self.write_text(screen, text.iter().map(|byte| char::from(*byte)));
+        let decoded: String = text.iter().map(|byte| char::from(*byte)).collect();
+        let ordinary = self.split_images(&decoded);
+        self.write_text(screen, ordinary.chars());
         *characters_read = text.len();
         ConsoleApiResult::Done
     }
@@ -1233,6 +1258,23 @@ mod tests {
 
         assert_eq!(write(&mut host, &mut screen, "hi"), 2);
         assert_eq!(screen.cursor_position(), Point::new(2, 0));
+    }
+
+    #[test]
+    fn an_image_sequence_is_split_out_of_a_console_write() {
+        let console = Rc::new(RefCell::new(ConsoleInformation::new()));
+        let images = Rc::new(RefCell::new(Vec::new()));
+        let mut host = HostRoutines::with_console_and_ctrl(console, CtrlEvents::create(), Rc::clone(&images));
+        let mut screen = screen();
+
+        let read = write(&mut host, &mut screen, "a\x1bPq~~\x1b\\b");
+
+        assert_eq!(read, 9, "the client's whole write is acknowledged");
+        assert_eq!(&*images.borrow(), b"\x1bPq~~\x1b\\");
+        // Only the two ordinary characters reached the screen.
+        assert_eq!(screen.cursor_position(), Point::new(2, 0));
+        let row = screen.text_buffer().get_row_at_screen_line(0).unwrap();
+        assert_eq!(row.get_text_range(0, 10).trim(), "ab");
     }
 
     #[test]

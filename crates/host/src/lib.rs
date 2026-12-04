@@ -51,6 +51,7 @@ pub mod console_information;
 pub mod console_setup;
 pub mod delegation_config;
 pub mod history;
+pub mod image_passthrough;
 pub mod input_buffer;
 pub mod input_key_info;
 pub mod input_read_handle_data;

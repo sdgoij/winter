@@ -103,6 +103,7 @@ fn windows_main() -> i32 {
         current_input: None,
         current_output: None,
         ctrl: CtrlEvents::create(),
+        images: Rc::new(RefCell::new(Vec::new())),
         screen_buffers: &mut factory,
         io_host: &mut host,
         handoff: None,

@@ -66,7 +66,7 @@ handles into a real handle.
 | VT input → records | `crates/host/src/input_state_machine_engine.rs` | done |
 | Image parsing on the terminal side | `crates/adapter/src/{sixel_parser,kitty_graphics}.rs` | done |
 | Launch arguments (headless, width, height, signal, server, VT handles) | `crates/host/src/console_arguments.rs` | done |
-| **Missing** | | `WriteCharsLegacy`; the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; the VT **output engine**'s invalid map and image pass-through |
+| **Missing** | | `WriteCharsLegacy`; the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; the VT output engine's own `VtIo` writer (the diff map and image pass-through are ported) |
 
 ## The one prerequisite not in the reference checkout
 
@@ -190,7 +190,10 @@ order:
   - [x] the invalid map (`src/renderer/vt/invalidate.cpp`): `InvalidMap` tracks a
     dirty row set and the cursor; `VtPaint` diffs the screen against its last
     frame and emits only changed rows, as per-cell attribute runs.
-  - [ ] image pass-through (DCS/APC verbatim).
+  - [x] image pass-through (DCS/APC verbatim): `host::image_passthrough`
+    splits sixel DCS and kitty APC strings out of `WriteConsole` (across write
+    boundaries), and `VtPaint` forwards them unchanged to the pty after the
+    frame.
 - [x] Paint loop: `server::paint_loop::VtPaint` writes a frame after each served
   request, directly to the pty output pipe, covering only the dirty rows and the
   minimally moved cursor.

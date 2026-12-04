@@ -198,6 +198,22 @@ impl PaintSink for VtPaint {
             // A closed pipe ends the session; the driver read will report it.
             let _ = self.output.write_all(&frame);
         }
+
+        // Image sequences go after the frame, so the terminal's cursor is where
+        // the console left it when the image draws.
+        self.write_images(&io.images);
+    }
+}
+
+impl VtPaint {
+    /// Forwards the queued DCS/APC strings verbatim, draining the queue.
+    fn write_images(&mut self, images: &std::cell::RefCell<Vec<u8>>) {
+        let mut images = images.borrow_mut();
+        if images.is_empty() {
+            return;
+        }
+        let _ = self.output.write_all(&images);
+        images.clear();
     }
 }
 
@@ -296,5 +312,32 @@ mod tests {
 
         assert_eq!(snapshot.runs.len(), 1);
         assert_eq!(snapshot.runs[0].columns, 4);
+    }
+
+    #[test]
+    fn an_image_sequence_is_forwarded_verbatim() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        #[derive(Clone)]
+        struct Record(Rc<RefCell<Vec<u8>>>);
+        impl Write for Record {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let sink = Rc::new(RefCell::new(Vec::new()));
+        let mut paint = VtPaint::new(Record(Rc::clone(&sink)));
+        let images = RefCell::new(b"\x1bPq~~\x1b\\".to_vec());
+
+        paint.write_images(&images);
+
+        assert_eq!(&*sink.borrow(), b"\x1bPq~~\x1b\\");
+        assert!(images.borrow().is_empty(), "the queue is drained");
     }
 }

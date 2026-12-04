@@ -1239,7 +1239,7 @@ data first, so the layouts are pinned by tests before any FFI is written.
   attributes, the `XtermEngine` cursor-move minimisation, the row painter
   (trailing-space erasure, wrapped rows, the delayed EOL wrap), the `InvalidMap`
   row dirty set (with per-run painting and attribute runs), with golden byte
-  tests; image pass-through is still to come
+  tests
 - [x] `crates/server/src/paint_loop.rs` — `VtPaint`, the output half of the
   in-process session: it diffs the screen against its last frame, marks changed
   rows in an `InvalidMap` and emits only those, as per-cell attribute runs,
@@ -1251,6 +1251,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `PtySignalInputThread` equivalent: it frames the pty's out-of-band messages
   and applies resize (relayout and a `WindowSize` record) and clear, polled by
   the IO loop at the top of each iteration and while a read is queued
+- [x] `crates/host/src/image_passthrough.rs` — `ImagePassthrough`, the ADR 055
+  image splitter: `WriteConsole` text is scanned for DCS (sixel) and APC (kitty)
+  strings across write boundaries, the raw sequence is queued and forwarded
+  verbatim to the pty, and only the surrounding text reaches the screen
 - [x] `crates/server/src/ctrl_event.rs` — `CtrlEvents`, the Ctrl+C/Ctrl+Break
   queue: the input parser and `GenerateConsoleCtrlEvent` raise a request, and
   the IO loop delivers it to the matching process group through user32's

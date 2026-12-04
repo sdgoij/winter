@@ -66,6 +66,9 @@ pub struct ConsoleIo<'a> {
     /// The Ctrl events the input parser and the API queued, shared with the
     /// host routines and the input dispatch.
     pub ctrl: Rc<RefCell<CtrlEvents>>,
+    /// Image sequences the host split out of the written output, waiting to be
+    /// forwarded verbatim to the terminal (ADR 055).
+    pub images: Rc<RefCell<Vec<u8>>>,
     /// The factory a `NEW_OUTPUT` create request goes through.
     pub screen_buffers: &'a mut dyn ScreenBufferFactory,
     /// The host routines a disconnect calls.
@@ -273,6 +276,7 @@ mod tests {
             current_input: None,
             current_output: None,
             ctrl: CtrlEvents::create(),
+            images: Rc::new(RefCell::new(Vec::new())),
             screen_buffers: &mut factory,
             io_host: &mut host,
             handoff: None,
