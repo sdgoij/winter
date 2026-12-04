@@ -1219,8 +1219,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
   process and object handles
 - [x] `crates/server/src/api_dispatchers.rs` — the `IApiRoutines` host boundary
   and `ServerWriteConsole`
-- [ ] `ServerReadConsole`/`GetConsoleInput` and the rest of the API dispatchers,
-  `IoDispatchers`' connect/disconnect, and `Entrypoints` — what remains
+- [x] `ServerReadConsole` — payload exe-name/initial-character decoding, the
+  `PROCESSED_INPUT` check and the Ctrl+Z rule, behind `conhost`
+- [ ] `GetConsoleInput` and the rest of the API dispatchers, `IoDispatchers`'
+  connect/disconnect, and `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction
 

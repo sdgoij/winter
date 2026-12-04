@@ -189,6 +189,25 @@ impl ConsoleHandleData<ClientObject> {
         }
     }
 
+    /// The input object, shared. Unlike [`get_input_buffer`](Self::get_input_buffer)
+    /// this returns the owning handle, so a caller can keep using the handle's
+    /// mutable state at the same time.
+    pub fn input_object(&self) -> Result<Rc<ConsoleInputObject>, HResult> {
+        match self.client() {
+            Some(ClientObject::Input(object)) => Ok(Rc::clone(object)),
+            _ => Err(HResult::E_HANDLE),
+        }
+    }
+
+    /// The output object, shared, with the same purpose as
+    /// [`input_object`](Self::input_object).
+    pub fn output_object(&self) -> Result<Rc<ConsoleOutputObject>, HResult> {
+        match self.client() {
+            Some(ClientObject::Output(object)) => Ok(Rc::clone(object)),
+            _ => Err(HResult::E_HANDLE),
+        }
+    }
+
     /// The accounting half of a close: releases the object's handle count.
     ///
     /// Upstream's destructor does this on the way out; Rust cannot specialize
