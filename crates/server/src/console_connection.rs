@@ -30,7 +30,7 @@ use core::cell::RefCell;
 use std::rc::Rc;
 
 #[cfg(all(windows, feature = "conhost"))]
-use host::console_information::ConsoleInformation;
+use host::console_information::{ConsoleFlags, ConsoleInformation};
 #[cfg(all(windows, feature = "conhost"))]
 use host::input_buffer::InputBuffer;
 #[cfg(all(windows, feature = "conhost"))]
@@ -148,36 +148,52 @@ pub struct ConsoleConnection {
     pub information: CdConnectionInformation,
 }
 
-/// `ConsoleHandleConnectionRequest`'s creation half, for a console that is not
-/// yet initialized: attaches the process, builds the input and output objects
-/// from the settings `set_up_console_settings` settled, allocates the client's
-/// two handles and its command history, and returns what the reply carries.
+/// `ConsoleHandleConnectionRequest`'s creation half. The first client creates
+/// the console and its screen objects; a later client attaches to the same
+/// input and output objects, which is how one console serves several processes
+/// (upstream allocates the console under `CONSOLE_INITIALIZED` and hands every
+/// process handles on `gci.pInputBuffer` and the active output buffer).
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(clippy::too_many_arguments)]
 pub fn create_console_connection(
-    processes: &mut ConsoleProcessList<ClientObject>,
+    processes: &Rc<std::cell::RefCell<ConsoleProcessList<ClientObject>>>,
     device_comm: &dyn IDeviceComm,
     info: &ConsoleApiConnectInfo,
     process_id: u32,
     thread_id: u32,
     title: &str,
     settings: &Settings,
+    current_input: Option<&Rc<ConsoleInputObject>>,
+    current_output: Option<&Rc<ConsoleOutputObject>>,
     console: &mut ConsoleInformation,
 ) -> Result<ConsoleConnection, NtStatus> {
-    let process = match processes.alloc_process_data(process_id, thread_id, info.process_group_id) {
+    let mut list = processes.borrow_mut();
+    let process = match list.alloc_process_data(process_id, thread_id, info.process_group_id) {
         AllocProcessData::New(process) => process,
         // Upstream reports S_FALSE here and then carries on with a null process;
         // the port refuses the duplicate instead.
         AllocProcessData::AlreadyAttached => return Err(NtStatus::from_hresult(HResult::E_UNEXPECTED)),
     };
-    // This is the connection that creates the console, so it owns it.
-    process.root_process = true;
+    // Only the connection that creates the console owns it.
+    let initialized = console.flags().contains(ConsoleFlags::INITIALIZED);
+    process.root_process = !initialized;
 
-    console.set_system_root(&windows_directory());
-    let state = console.allocate_console(title, settings);
+    let (input, output) = if initialized {
+        // An attach: reuse the console's existing objects rather than replacing
+        // the screen the terminal is painting.
+        match (current_input, current_output) {
+            (Some(input), Some(output)) => (Rc::clone(input), Rc::clone(output)),
+            _ => return Err(NtStatus::from_hresult(HResult::E_UNEXPECTED)),
+        }
+    } else {
+        console.set_system_root(&windows_directory());
+        let state = console.allocate_console(title, settings);
 
-    let input = ConsoleInputObject::create(Rc::new(RefCell::new(InputBuffer::new())));
-    let output = ConsoleOutputObject::create(Rc::new(RefCell::new(ScreenInformation::from_initial_state(&state))));
+        let input = ConsoleInputObject::create(Rc::new(RefCell::new(InputBuffer::new())));
+        let output = ConsoleOutputObject::create(Rc::new(RefCell::new(ScreenInformation::from_initial_state(&state))));
+        console.flags_mut().insert(ConsoleFlags::INITIALIZED);
+        (input, output)
+    };
 
     let access = GENERIC_READ | GENERIC_WRITE;
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
@@ -376,19 +392,21 @@ mod connect_tests {
     #[test]
     fn a_connection_creates_the_console_and_attaches_the_process() {
         let device = Rc::new(TestDevice::default());
-        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let processes = Rc::new(RefCell::new(ConsoleProcessList::<ClientObject>::new()));
         let mut console = ConsoleInformation::new();
         let mut settings = Settings::new();
         settings.set_screen_buffer_size(Size::new(100, 30));
 
         let connection = create_console_connection(
-            &mut processes,
+            &processes,
             device.as_ref(),
             &info(),
             44,
             1,
             "Title",
             &settings,
+            None,
+            None,
             &mut console,
         )
         .expect("the client connects");
@@ -401,7 +419,8 @@ mod connect_tests {
             Size::new(100, 30)
         );
 
-        let process = processes.find_process_in_list(44).expect("the process is attached");
+        let list = processes.borrow();
+        let process = list.find_process_in_list(44).expect("the process is attached");
         assert!(process.root_process);
         assert!(process.input_handle.is_some());
         assert!(process.output_handle.is_some());
@@ -413,30 +432,34 @@ mod connect_tests {
     #[test]
     fn a_second_connection_for_the_same_process_is_refused() {
         let device = Rc::new(TestDevice::default());
-        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let processes = Rc::new(RefCell::new(ConsoleProcessList::<ClientObject>::new()));
         let mut console = ConsoleInformation::new();
         let settings = Settings::new();
 
         create_console_connection(
-            &mut processes,
+            &processes,
             device.as_ref(),
             &info(),
             44,
             1,
             "Title",
             &settings,
+            None,
+            None,
             &mut console,
         )
         .expect("the first connection succeeds");
 
         let second = create_console_connection(
-            &mut processes,
+            &processes,
             device.as_ref(),
             &info(),
             44,
             1,
             "Title",
             &settings,
+            None,
+            None,
             &mut console,
         );
 
@@ -444,5 +467,55 @@ mod connect_tests {
             panic!("the duplicate is refused");
         };
         assert_eq!(status, NtStatus::from_hresult(HResult::E_UNEXPECTED));
+    }
+
+    #[test]
+    fn a_second_process_attaches_to_the_first_console() {
+        let device = Rc::new(TestDevice::default());
+        let processes = Rc::new(RefCell::new(ConsoleProcessList::<ClientObject>::new()));
+        let mut console = ConsoleInformation::new();
+        let settings = Settings::new();
+
+        let first = create_console_connection(
+            &processes,
+            device.as_ref(),
+            &info(),
+            44,
+            1,
+            "Title",
+            &settings,
+            None,
+            None,
+            &mut console,
+        )
+        .expect("the first client connects");
+
+        let second = create_console_connection(
+            &processes,
+            device.as_ref(),
+            &info(),
+            45,
+            2,
+            "Another",
+            &settings,
+            Some(&first.input),
+            Some(&first.output),
+            &mut console,
+        )
+        .expect("the second client attaches");
+
+        assert!(
+            Rc::ptr_eq(&first.input, &second.input),
+            "an attaching process shares the console's input buffer"
+        );
+        assert!(
+            Rc::ptr_eq(&first.output, &second.output),
+            "an attaching process shares the console's screen"
+        );
+        assert!(!second.output.screen().borrow().text_buffer().is_alternate());
+
+        let list = processes.borrow();
+        assert!(list.find_process_in_list(44).expect("the first process").root_process);
+        assert!(!list.find_process_in_list(45).expect("the second process").root_process);
     }
 }

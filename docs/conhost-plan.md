@@ -101,11 +101,10 @@ Winter process
   `Packed { signal, reference, host }` with a real duplicate of this process as
   `host`. The console itself is one `Rc<RefCell<ConsoleInformation>>` shared by
   `ConsoleIo` and `HostRoutines`, so a read's history is the console's history.
-  It is selected with `WINTER_IN_PROCESS_HOST=1`; the inbox
-  `CreatePseudoConsole` is the default until an MSYS client survives the
-  in-process host (ADR 102: Git's `sh`, which `just` runs recipes through,
-  crashes in its console startup under it). A build without the `conhost`
-  feature has only the inbox host.
+  It is the default (ADR 103); `WINTER_INBOX_CONPTY` selects the inbox
+  `CreatePseudoConsole` instead, and the inbox host is still the fallback when
+  the ported host cannot start. A build without the `conhost` feature has only
+  the inbox host.
 - The host thread runs `ConDrvDeviceComm(server)` → `ConsoleIo` → `console_loop`,
   plus `VtIo` writing to the output pipe, `VtInputThread` reading the input pipe,
   and `PtySignalInputThread` reading the signal pipe.

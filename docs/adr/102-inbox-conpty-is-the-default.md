@@ -1,6 +1,6 @@
 # ADR 102 — The inbox pseudoconsole is the default again
 
-- Status: Accepted
+- Status: Superseded by ADR 103
 - Date: 2026-12-04
 - Related: `crates/server/src/conpty.rs`, ADR 097, ADR 099, ADR 100, ADR 101
 

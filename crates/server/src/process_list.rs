@@ -53,8 +53,18 @@ pub enum AllocProcessData<'a, Client> {
 }
 
 /// `ConsoleProcessList`.
+/// A console process list: the clients attached to one console.
 pub struct ConsoleProcessList<Client> {
     processes: Vec<Box<ConsoleProcessHandle<Client>>>,
+}
+
+impl<Client> core::fmt::Debug for ConsoleProcessList<Client> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("ConsoleProcessList")
+            .field("processes", &self.processes.len())
+            .finish()
+    }
 }
 
 impl<Client> ConsoleProcessList<Client> {
@@ -125,6 +135,14 @@ impl<Client> ConsoleProcessList<Client> {
     /// `GetOldestProcess`.
     pub fn get_oldest_process(&self) -> Option<&ConsoleProcessHandle<Client>> {
         self.processes.first().map(|process| &**process)
+    }
+
+    /// The attached process ids, newest first.
+    ///
+    /// The pty keeps this snapshot so closing the console can send
+    /// `CTRL_CLOSE_EVENT` to each process, as upstream's `SendCloseEvent` does.
+    pub fn process_ids(&self) -> Vec<u32> {
+        self.processes.iter().rev().map(|process| process.process_id).collect()
     }
 
     /// `GetProcessList`. Fills `buffer` newest to oldest, as the API expects.

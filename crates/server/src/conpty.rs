@@ -129,6 +129,10 @@ struct InProcess {
     /// The host thread. It exits when the server breaks (the last reference
     /// closes).
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The process ids attached to the console. The host keeps it current on
+    /// every connect; closing the console must tell these processes to exit,
+    /// as upstream's signal thread does through `SendCloseEvent`.
+    attached: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
 /// The ABI `HPCON` points at.
@@ -184,6 +188,26 @@ impl Console {
             }
             #[cfg(feature = "conhost")]
             Console::InProcess(in_process) => {
+                // Upstream's `ClosePseudoConsole` ends the host, whose signal
+                // thread sends `CTRL_CLOSE_EVENT` to every attached process
+                // (`VtIo::SendCloseEvent` -> `CloseConsoleProcessState`). An
+                // in-process host dies with its terminal, so the event is sent
+                // here, while the console is still alive. This is what reaps a
+                // shell's descendants: killing the shell alone leaves them
+                // running with a console that no longer exists.
+                let mut attached = in_process
+                    .attached
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for process_id in attached.drain(..) {
+                    crate::ctrl_event::end_task(
+                        process_id,
+                        crate::ctrl_event::CTRL_CLOSE_EVENT,
+                        crate::ctrl_event::CONSOLE_CTRL_CLOSE_FLAG,
+                    );
+                }
+                drop(attached);
+
                 close(in_process.packed.signal);
                 in_process.packed.signal = null_mut();
                 close(in_process.packed.reference);
@@ -645,14 +669,15 @@ fn inbox_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Con
 
 /// Creates the console behind a pty.
 ///
-/// The inbox pseudoconsole (`CreatePseudoConsole`) is the default: it is the
-/// host every Windows client is tested against. The ported in-process host is
-/// opt-in with `WINTER_IN_PROCESS_HOST` until an MSYS client (Git's `sh`, which
-/// `just` runs recipes through) stops crashing in its console startup under it;
-/// a build without the `conhost` feature has only the inbox host.
+/// The console host is served in this process by default (ADR 103): the client
+/// talks to the ported host over `\Device\ConDrv`, Winter's terminal answers
+/// its queries, and kitty graphics and the other terminal protocols work. The
+/// inbox `CreatePseudoConsole` is kept as an escape hatch
+/// (`WINTER_INBOX_CONPTY`) and as the fallback when the ported host cannot
+/// start; a build without the `conhost` feature has only the inbox host.
 fn create_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Console> {
     #[cfg(feature = "conhost")]
-    if std::env::var_os("WINTER_IN_PROCESS_HOST").is_some()
+    if std::env::var_os("WINTER_INBOX_CONPTY").is_none()
         && let Some(console) = in_process_console(input, output)?
     {
         return Ok(console);
@@ -711,13 +736,15 @@ fn in_process_console(input: HANDLE, output: HANDLE) -> io::Result<Option<Consol
     };
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let attached = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let host_attached = std::sync::Arc::clone(&attached);
     let server = ThreadHandle(server);
     let input_copy = ThreadHandle(input_copy);
     let output_copy = ThreadHandle(output_copy);
     let signal_host = ThreadHandle(signal_host);
     let thread = match std::thread::Builder::new()
         .name("winter-conhost".into())
-        .spawn(move || run_in_process_host(server, input_copy, output_copy, signal_host, ready_tx))
+        .spawn(move || run_in_process_host(server, input_copy, output_copy, signal_host, ready_tx, host_attached))
     {
         Ok(thread) => thread,
         Err(_) => {
@@ -736,6 +763,7 @@ fn in_process_console(input: HANDLE, output: HANDLE) -> io::Result<Option<Consol
                 host: host_process,
             },
             thread: Some(thread),
+            attached,
         }))),
         _ => {
             // The thread owns the server and the pipe ends; detach it. Closing
@@ -757,6 +785,7 @@ fn run_in_process_host(
     output: ThreadHandle,
     signal: ThreadHandle,
     ready: std::sync::mpsc::Sender<bool>,
+    attached: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
 ) {
     // SAFETY: the handles were created or opened by this process and are moved
     // here once.
@@ -802,7 +831,7 @@ fn run_in_process_host(
     // The client must not attach before the driver knows the input event.
     let _ = ready.send(true);
 
-    let mut processes = ConsoleProcessList::<ClientObject>::new();
+    let processes = Rc::new(RefCell::new(ConsoleProcessList::<ClientObject>::new()));
     let console = Rc::new(RefCell::new(ConsoleInformation::new()));
     let ctrl = crate::ctrl_event::CtrlEvents::create();
     let images = Rc::new(RefCell::new(Vec::new()));
@@ -822,10 +851,12 @@ fn run_in_process_host(
     // upstream's `s_ConsoleDispatchTable` names a `Server*` dispatcher per row.
     let mut api = HostRoutines::with_console_and_ctrl(Rc::clone(&console), Rc::clone(&ctrl), Rc::clone(&images));
     api.set_console_state(Rc::clone(&state));
+    api.set_process_list(Rc::clone(&processes));
     let replies = api.replies();
 
     let mut io = ConsoleIo {
-        processes: &mut processes,
+        processes: Rc::clone(&processes),
+        attached: &attached,
         device_comm: device.as_ref(),
         settings_source: &mut settings,
         launch: &args,
@@ -998,6 +1029,8 @@ fn hresult_error(result: i32) -> io::Error {
 mod tests {
     use super::*;
 
+    use std::time::{Duration, Instant};
+
     fn shell() -> OsString {
         std::env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe"))
     }
@@ -1081,6 +1114,70 @@ mod tests {
         pty.close();
         let mut output = Vec::new();
         pty.read_to_end(&mut output).expect("read");
+    }
+
+    /// Whether `process_id` names a live process.
+    fn alive(process_id: u32) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        // SAFETY: opening a process by id; the handle is closed below when valid.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+        if handle.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        // SAFETY: the handle is live and the out-pointer is valid.
+        let read = unsafe { GetExitCodeProcess(handle, &mut code) };
+        // SAFETY: the handle came from `OpenProcess` and is closed once.
+        unsafe { CloseHandle(handle) };
+        read != 0 && code == STILL_ACTIVE as u32
+    }
+
+    /// Closing the pty tells every attached process to exit, as upstream's
+    /// `ClosePseudoConsole` does through `VtIo::SendCloseEvent`. Without it a
+    /// shell's children outlive the pane: the user quits Winter and the video
+    /// started from the shell keeps playing.
+    #[test]
+    fn closing_the_pty_reaps_the_clients_descendants() {
+        let pid_file = std::env::temp_dir().join(format!("winter-pty-close-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&pid_file);
+
+        // `cmd /c ping` is a grandchild of the pty client (PowerShell), so it
+        // is attached to the console but is not the process the pty owns.
+        let script = format!(
+            "$p = Start-Process -NoNewWindow -PassThru cmd.exe -ArgumentList '/c','ping -n 30 127.0.0.1 >nul'; \
+             Set-Content -Path '{}' -Value $p.Id; Wait-Process -Id $p.Id",
+            pid_file.display()
+        );
+        let mut pty = Pty::spawn(
+            &PtyCommand::new("powershell.exe").args(["-NoLogo", "-NoProfile", "-Command", &script]),
+            PtySize::default(),
+        )
+        .expect("spawn");
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut child = 0;
+        while child == 0 && Instant::now() < deadline {
+            child = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .unwrap_or(0);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_ne!(child, 0, "the client reports its child's id");
+        assert!(alive(child), "the child runs while the console does");
+
+        pty.close();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while alive(child) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_file(&pid_file);
+        assert!(!alive(child), "closing the console ends every attached process");
     }
 
     #[test]
@@ -1221,7 +1318,7 @@ mod in_process_spike {
         // The client must not attach before the driver knows the input event.
         let _ = ready.send(());
 
-        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let processes = Rc::new(RefCell::new(ConsoleProcessList::<ClientObject>::new()));
         let console = Rc::new(RefCell::new(ConsoleInformation::new()));
         let mut settings = NoSettings;
         let mut factory = NoFactory;
@@ -1229,8 +1326,10 @@ mod in_process_spike {
         let mut args = ConsoleArguments::new("", 0, 0);
         let _ = args.parse_commandline();
 
+        let attached = std::sync::Mutex::new(Vec::new());
         let mut io = ConsoleIo {
-            processes: &mut processes,
+            processes: Rc::clone(&processes),
+            attached: &attached,
             device_comm: device.as_ref(),
             settings_source: &mut settings,
             launch: &args,

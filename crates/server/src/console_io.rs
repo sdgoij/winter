@@ -38,8 +38,13 @@ use crate::process_list::ConsoleProcessList;
 
 /// The console's IO state, implementing upstream's `IoDispatchers` table.
 pub struct ConsoleIo<'a> {
-    /// The console's attached processes.
-    pub processes: &'a mut ConsoleProcessList<ClientObject>,
+    /// The console's attached processes. Shared with the API routines, which
+    /// report them through `GetConsoleProcessList`.
+    pub processes: Rc<RefCell<ConsoleProcessList<ClientObject>>>,
+    /// The attached process ids, shared with the pty. Closing the console sends
+    /// `CTRL_CLOSE_EVENT` to these, which is how a shell's descendants are
+    /// reaped when the terminal goes away.
+    pub attached: &'a std::sync::Mutex<Vec<u32>>,
     /// The driver endpoint the session is served over.
     pub device_comm: &'a dyn IDeviceComm,
     /// The registry and shortcut providers.
@@ -111,6 +116,7 @@ impl ConsoleIo<'_> {
             let ctrl_close = request.event == ctrl_event::CTRL_CLOSE_EVENT;
             let records = self
                 .processes
+                .borrow_mut()
                 .get_termination_records_by_group_id(request.limiting_process_id, ctrl_close);
             let flags = ctrl_event::ctrl_flag(request.event);
             for record in &records {
@@ -171,7 +177,7 @@ impl IoRoutines for ConsoleIo<'_> {
     fn console_handle_connection_request<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
         let mut console = self.console.borrow_mut();
         let mut context = ConnectionContext {
-            processes: &mut *self.processes,
+            processes: &self.processes,
             device_comm: self.device_comm,
             settings_source: &mut *self.settings_source,
             launch: self.launch,
@@ -181,6 +187,8 @@ impl IoRoutines for ConsoleIo<'_> {
             handoff_target: self.handoff_target,
             delegation_pair: self.delegation_pair,
             default_terminal_marker_check_required: self.default_terminal_marker_check_required,
+            current_input: self.current_input.as_ref(),
+            current_output: self.current_output.as_ref(),
             console: &mut console,
         };
 
@@ -194,6 +202,10 @@ impl IoRoutines for ConsoleIo<'_> {
                 if let Some(output) = output {
                     self.current_output = Some(output);
                 }
+                // The pty's close path reports these ids when it tears the
+                // console down (upstream's `SendCloseEvent`).
+                *self.attached.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    self.processes.borrow().process_ids();
                 Some(message)
             }
             ConnectionRequest::HandedOff(success) => {
@@ -208,10 +220,24 @@ impl IoRoutines for ConsoleIo<'_> {
     }
 
     fn console_client_disconnect_routine<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
-        Some(io_dispatchers::console_client_disconnect_routine(
-            &mut *self.io_host,
-            message,
-        ))
+        // Upstream's `RemoveConsole` frees the process data; the UI routine sees
+        // it first, because freeing drops the handle the message points at.
+        let process_id = message
+            .get_process_handle::<ClientObject>()
+            // SAFETY: the driver keeps the process pointer alive until the client
+            // disconnects, and this request is that disconnect.
+            .map(|process| unsafe { process.as_ref() }.process_id);
+
+        let reply = io_dispatchers::console_client_disconnect_routine(&mut *self.io_host, message);
+
+        if let Some(process_id) = process_id {
+            let freed = self.processes.borrow_mut().free_process_data(process_id);
+            if freed {
+                *self.attached.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    self.processes.borrow().process_ids();
+            }
+        }
+        Some(reply)
     }
 
     fn console_create_object<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
@@ -279,7 +305,7 @@ mod tests {
     #[test]
     fn a_fresh_console_io_has_no_handoff_and_closes_a_null_object() {
         let device = Rc::new(TestDevice::default());
-        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let processes = Rc::new(RefCell::new(ConsoleProcessList::<ClientObject>::new()));
         let console = Rc::new(RefCell::new(ConsoleInformation::new()));
         let mut settings = NoSettings;
         let mut factory = NoFactory;
@@ -288,8 +314,10 @@ mod tests {
         let mut message = ApiMessage::new(device.clone());
         message.packet.descriptor.function = CONSOLE_IO_CLOSE_OBJECT;
 
+        let attached = std::sync::Mutex::new(Vec::new());
         let mut io = ConsoleIo {
-            processes: &mut processes,
+            processes: Rc::clone(&processes),
+            attached: &attached,
             device_comm: device.as_ref(),
             settings_source: &mut settings,
             launch: &launch,

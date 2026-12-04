@@ -41,9 +41,12 @@ use crate::api_dispatchers::{
 use crate::api_message::ApiMessage;
 use crate::codepage;
 use crate::console_abi::wincon::{CharInfo, ConsoleSelectionInfo};
+use crate::console_object::ClientObject;
 use crate::ctrl_event::CtrlEvents;
 use crate::input_record_wire;
 use crate::interact::ConsoleState;
+use crate::process_list::{ConsoleProcessList, ProcessListError};
+use crate::pseudo_window::PseudoWindow;
 use crate::wait_block::ConsoleWaitBlock;
 use crate::wait_routine::IWaitRoutine;
 use std::collections::BTreeMap;
@@ -77,6 +80,12 @@ pub struct HostRoutines {
     /// The input parser's shared state, when a session connected one. It is how
     /// the read path reaches the active screen to echo what the user types.
     state: Option<Rc<RefCell<ConsoleState>>>,
+    /// The console's attached processes, when a session shared them. `GetConsole
+    /// ProcessList` reports them, and Cygwin uses that list to find the console's
+    /// owner before it opens `CONIN$`.
+    processes: Option<Rc<RefCell<ConsoleProcessList<ClientObject>>>>,
+    /// The invisible window `GetConsoleWindow` reports, created on first use.
+    window: Option<PseudoWindow>,
 }
 
 impl Default for HostRoutines {
@@ -116,7 +125,15 @@ impl HostRoutines {
             replies,
             aliases: BTreeMap::new(),
             state: None,
+            processes: None,
+            window: None,
         }
+    }
+
+    /// Shares the console's attached process list, so `GetConsoleProcessList`
+    /// reports the same processes `ConsoleHandleConnectionRequest` added.
+    pub fn set_process_list(&mut self, processes: Rc<RefCell<ConsoleProcessList<ClientObject>>>) {
+        self.processes = Some(processes);
     }
 
     /// Shares the input parser's state, so a cooked read can paint its edit line
@@ -2080,7 +2097,13 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn get_console_process_list(&mut self, buffer: &mut [u32]) -> Result<usize, usize> {
-        Ok(0)
+        let Some(processes) = &self.processes else {
+            return Ok(0);
+        };
+        match processes.borrow().get_process_list(buffer) {
+            Ok(count) => Ok(count),
+            Err(ProcessListError::NotSufficientBuffer { required }) => Err(required),
+        }
     }
 
     fn set_current_console_font(
@@ -2097,7 +2120,12 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn get_console_window(&mut self) -> *mut c_void {
-        std::ptr::null_mut()
+        // Upstream returns a real hidden window in pty mode; Cygwin silently
+        // disables its console when this is null (getset.cpp, GH#13066).
+        if self.window.is_none() {
+            self.window = PseudoWindow::create();
+        }
+        self.window.as_ref().map_or(std::ptr::null_mut(), PseudoWindow::hwnd)
     }
 
     fn get_console_selection_info(&mut self) -> ConsoleSelectionInfo {

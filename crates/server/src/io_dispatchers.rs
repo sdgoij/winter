@@ -292,7 +292,7 @@ pub fn console_client_disconnect_routine<'message>(
 #[cfg(all(windows, feature = "conhost"))]
 pub struct ConnectionContext<'a> {
     /// The console's attached processes.
-    pub processes: &'a mut ConsoleProcessList<ClientObject>,
+    pub processes: &'a std::rc::Rc<std::cell::RefCell<ConsoleProcessList<ClientObject>>>,
     /// The driver endpoint the connection information is exchanged through.
     pub device_comm: &'a dyn IDeviceComm,
     /// The registry and shortcut providers.
@@ -311,6 +311,12 @@ pub struct ConnectionContext<'a> {
     pub delegation_pair: DelegationPair,
     /// `globals.defaultTerminalMarkerCheckRequired`.
     pub default_terminal_marker_check_required: bool,
+    /// The console's current input object, once a client has connected. A later
+    /// client attaches to these, as upstream reuses `gci.pInputBuffer` and the
+    /// active output buffer instead of creating a second console.
+    pub current_input: Option<&'a std::rc::Rc<ConsoleInputObject>>,
+    /// The console's current output object, once a client has connected.
+    pub current_output: Option<&'a std::rc::Rc<ConsoleOutputObject>>,
     /// The console being created.
     pub console: &'a mut ConsoleInformation,
 }
@@ -377,6 +383,8 @@ pub fn console_handle_connection_request<'message>(
         thread_id,
         &title,
         &settings,
+        context.current_input,
+        context.current_output,
         context.console,
     ) {
         Ok(connection) => connection,
@@ -848,12 +856,12 @@ mod tests {
         message.packet.descriptor.process = 44;
         message.packet.descriptor.object = 1;
 
-        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let processes = Rc::new(std::cell::RefCell::new(ConsoleProcessList::<ClientObject>::new()));
         let mut console = ConsoleInformation::new();
         let mut source = NoSettings;
         let launch = ConsoleArguments::new("", 0, 0);
         let mut context = ConnectionContext {
-            processes: &mut processes,
+            processes: &processes,
             device_comm: device.as_ref(),
             settings_source: &mut source,
             launch: &launch,
@@ -863,6 +871,8 @@ mod tests {
             handoff_target: false,
             delegation_pair: DelegationPair::DEFAULT,
             default_terminal_marker_check_required: false,
+            current_input: None,
+            current_output: None,
             console: &mut console,
         };
 
@@ -884,7 +894,7 @@ mod tests {
         assert_ne!(handle(8), 0, "the input handle");
         assert_ne!(handle(16), 0, "the output handle");
 
-        assert!(processes.find_process_in_list(44).is_some());
+        assert!(processes.borrow().find_process_in_list(44).is_some());
         assert_eq!(console.title(), "Title");
     }
 
@@ -901,12 +911,12 @@ mod tests {
         message.packet.descriptor.process = 44;
         message.packet.descriptor.object = 1;
 
-        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let processes = Rc::new(std::cell::RefCell::new(ConsoleProcessList::<ClientObject>::new()));
         let mut console = ConsoleInformation::new();
         let mut source = NoSettings;
         let launch = ConsoleArguments::new("", 0, 0);
         let mut context = ConnectionContext {
-            processes: &mut processes,
+            processes: &processes,
             device_comm: device.as_ref(),
             settings_source: &mut source,
             launch: &launch,
@@ -916,6 +926,8 @@ mod tests {
             handoff_target: false,
             delegation_pair: DelegationPair::DEFAULT,
             default_terminal_marker_check_required: false,
+            current_input: None,
+            current_output: None,
             console: &mut console,
         };
 

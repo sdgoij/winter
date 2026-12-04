@@ -362,7 +362,7 @@ mod tests {
         });
         let dyn_device: Rc<dyn IDeviceComm> = device.clone();
 
-        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let processes = Rc::new(RefCell::new(ConsoleProcessList::<ClientObject>::new()));
         let console = Rc::new(RefCell::new(ConsoleInformation::new()));
         let mut settings = NoSettings;
         let mut factory = NoFactory;
@@ -370,8 +370,10 @@ mod tests {
         let launch = ConsoleArguments::new("", 0, 0);
         let mut api = NoApi;
 
+        let attached = std::sync::Mutex::new(Vec::new());
         let mut io = ConsoleIo {
-            processes: &mut processes,
+            processes: Rc::clone(&processes),
+            attached: &attached,
             device_comm: dyn_device.as_ref(),
             settings_source: &mut settings,
             launch: &launch,
@@ -450,7 +452,7 @@ mod tests {
             pumps: Rc::clone(&pumps),
         };
 
-        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let processes = Rc::new(RefCell::new(ConsoleProcessList::<ClientObject>::new()));
         let console = Rc::new(RefCell::new(ConsoleInformation::new()));
         let mut settings = NoSettings;
         let mut factory = NoFactory;
@@ -458,8 +460,10 @@ mod tests {
         let launch = ConsoleArguments::new("", 0, 0);
         let mut api = NoApi;
 
+        let attached = std::sync::Mutex::new(Vec::new());
         let mut io = ConsoleIo {
-            processes: &mut processes,
+            processes: Rc::clone(&processes),
+            attached: &attached,
             device_comm: device.as_ref(),
             settings_source: &mut settings,
             launch: &launch,

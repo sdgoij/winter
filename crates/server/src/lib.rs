@@ -71,6 +71,9 @@
 //! - [`driver_reader`] — `DriverReader`, the driver's `ReadIo` on a thread of
 //!   its own, so the loop can pump the terminal's input while a read is queued
 //!   (Windows, `conhost`)
+//! - [`pseudo_window`] — the invisible window a headless console returns from
+//!   `GetConsoleWindow`, which Cygwin needs to see a console at all (Windows,
+//!   `conhost`)
 //!
 //! With the `conhost` feature, a Windows build adds the driver seam:
 //! `ConDrvDeviceComm`, `WinNTControl`, `DeviceHandle`, `ConsoleProcessPolicy`,
@@ -163,6 +166,8 @@ pub mod io_sorter;
 #[allow(unsafe_code)]
 pub mod object_handle;
 pub mod object_header;
+#[cfg(all(windows, feature = "conhost"))]
+pub mod pseudo_window;
 pub mod pty;
 #[allow(unsafe_code)]
 pub mod wait_block;
