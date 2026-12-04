@@ -161,8 +161,9 @@ pub fn attempt_handoff(
     // event, which this port's caller owns, so that handle is left alone.
     drop(their_side);
     drop(our_process);
-    drop(_coinit);
 
+    // `handoff` is declared after `_coinit`, so reverse drop order releases the
+    // COM object before `CoUninitialize`, as upstream's locals do.
     Some(HandoffSuccess {
         client_process,
         signal_pipe: our_side,
