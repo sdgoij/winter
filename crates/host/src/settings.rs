@@ -31,15 +31,15 @@ pub const DEFAULT_TT_FONT_FACENAME: &str = "__DefaultTTFont__";
 const COLOUR_ATTRIBUTES: u16 = 0x00ff;
 
 /// `STARTF_USESHOWWINDOW`.
-const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
+pub(crate) const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
 /// `STARTF_USESIZE`.
-const STARTF_USESIZE: u32 = 0x0000_0002;
+pub(crate) const STARTF_USESIZE: u32 = 0x0000_0002;
 /// `STARTF_USEPOSITION`.
-const STARTF_USEPOSITION: u32 = 0x0000_0004;
+pub(crate) const STARTF_USEPOSITION: u32 = 0x0000_0004;
 /// `STARTF_USECOUNTCHARS`.
-const STARTF_USECOUNTCHARS: u32 = 0x0000_0008;
+pub(crate) const STARTF_USECOUNTCHARS: u32 = 0x0000_0008;
 /// `STARTF_USEFILLATTRIBUTE`.
-const STARTF_USEFILLATTRIBUTE: u32 = 0x0000_0010;
+pub(crate) const STARTF_USEFILLATTRIBUTE: u32 = 0x0000_0010;
 
 /// The console settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +58,9 @@ pub struct Settings {
     font_family: u32,
     font_weight: u32,
     face_name: String,
+    face_name_set: bool,
     launch_face_name: String,
+    startup_title_is_link_name: bool,
     cursor_size: u32,
     quick_edit: bool,
     insert_mode: bool,
@@ -105,7 +107,9 @@ impl Settings {
             font_family: 0,
             font_weight: 0,
             face_name: DEFAULT_TT_FONT_FACENAME.to_string(),
+            face_name_set: false,
             launch_face_name: String::new(),
+            startup_title_is_link_name: false,
             cursor_size: 25,
             quick_edit: true,
             insert_mode: true,
@@ -360,9 +364,12 @@ impl Settings {
         &self.face_name
     }
 
-    /// Returns whether a face name was chosen.
+    /// Returns whether a face name was explicitly chosen.
+    ///
+    /// The constructor and the desktop defaults both carry a default face name;
+    /// only one the user, a key or a shortcut named counts as chosen.
     pub fn is_face_name_set(&self) -> bool {
-        !self.face_name.is_empty()
+        self.face_name_set
     }
 
     /// Sets the face name.
@@ -372,6 +379,17 @@ impl Settings {
     pub fn set_face_name(&mut self, face_name: &str) {
         self.face_name.clear();
         self.face_name.push_str(face_name);
+        self.face_name_set = true;
+    }
+
+    /// Returns whether a shortcut named the startup title.
+    pub const fn startup_title_is_link_name(&self) -> bool {
+        self.startup_title_is_link_name
+    }
+
+    /// Records whether a shortcut named the startup title.
+    pub const fn set_startup_title_is_link_name(&mut self, is_link_name: bool) {
+        self.startup_title_is_link_name = is_link_name;
     }
 
     /// Returns the face name a shortcut asked for, if any.
@@ -934,5 +952,20 @@ mod tests {
         assert!(settings.auto_position());
         assert_eq!(settings.fill_attribute(), 0x0007);
         assert_eq!(settings.show_window(), 0);
+    }
+
+    #[test]
+    fn a_face_name_counts_as_chosen_only_when_set() {
+        let mut settings = Settings::new();
+        assert!(
+            !settings.is_face_name_set(),
+            "the constructor's default is not a choice"
+        );
+
+        settings.apply_desktop_specific_defaults();
+        assert!(!settings.is_face_name_set(), "the desktop default is not a choice");
+
+        settings.set_face_name("Consolas");
+        assert!(settings.is_face_name_set());
     }
 }

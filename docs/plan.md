@@ -1282,11 +1282,15 @@ data first, so the layouts are pinned by tests before any FFI is written.
   removed through the `IoHostRoutines` seam; the accessibility notifier and the
   ETW trace it also calls do not exist in this port
 - [x] `Settings::apply_startup_info` and the window-size-in-pixels members — the
-  first step of `SetUpConsole`; its sequencing still waits on the registry and
-  link providers
-- [ ] the rest of `SetUpConsole`/connect — `ConsoleAllocateConsole`, the
-  handoff, the accessibility notifier and `RemoveConsole`'s console state — and
-  `Entrypoints` (`ConsoleCreateIoThreadLegacy`) — what remains
+  first step of `SetUpConsole`
+- [x] `crates/host/src/console_setup.rs` — `SetUpConsole`'s settings pipeline:
+  the desktop defaults, the registry's globals and defaults, the shortcut's
+  title and settings, the client's startup information, the command line and
+  validation, with the registry and link providers behind `SettingsSource`
+- [ ] the rest of `SetUpConsole`/connect — `CONSOLE_INFORMATION::AllocateConsole`
+  (the buffers, renderer and input thread), the handoff, the accessibility
+  notifier and `RemoveConsole`'s console state — and `Entrypoints`
+  (`ConsoleCreateIoThreadLegacy`) — what remains
 
 ### Cross-Platform PTY Abstraction
 
