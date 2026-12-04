@@ -35,6 +35,9 @@ const COLOUR_ATTRIBUTES: u16 = 0x00ff;
 pub struct Settings {
     fill_attribute: u16,
     popup_fill_attribute: u16,
+    hot_key: u32,
+    startup_flags: u32,
+    show_window: u32,
     screen_buffer_size: Size,
     window_size: Size,
     window_origin: Point,
@@ -77,6 +80,9 @@ impl Settings {
             fill_attribute: 0x0007,
             // Purple on bright white.
             popup_fill_attribute: 0x00f5,
+            hot_key: 0,
+            startup_flags: 0,
+            show_window: 0,
             screen_buffer_size: Size::new(80, 25),
             window_size: Size::new(80, 25),
             window_origin: Point { x: 0, y: 0 },
@@ -201,6 +207,36 @@ impl Settings {
     /// Sets the popup fill attribute, keeping only the colour bits.
     pub fn set_popup_fill_attribute(&mut self, popup_fill_attribute: u16) {
         self.popup_fill_attribute = popup_fill_attribute & COLOUR_ATTRIBUTES;
+    }
+
+    /// Returns the console's hot key.
+    pub const fn hot_key(&self) -> u32 {
+        self.hot_key
+    }
+
+    /// Sets the console's hot key.
+    pub const fn set_hot_key(&mut self, hot_key: u32) {
+        self.hot_key = hot_key;
+    }
+
+    /// Returns the startup flags.
+    pub const fn startup_flags(&self) -> u32 {
+        self.startup_flags
+    }
+
+    /// Sets the startup flags.
+    pub const fn set_startup_flags(&mut self, startup_flags: u32) {
+        self.startup_flags = startup_flags;
+    }
+
+    /// Returns how the window shows itself at startup.
+    pub const fn show_window(&self) -> u32 {
+        self.show_window
+    }
+
+    /// Sets how the window shows itself at startup.
+    pub const fn set_show_window(&mut self, show_window: u32) {
+        self.show_window = show_window;
     }
 
     /// Returns the screen buffer's size in characters.

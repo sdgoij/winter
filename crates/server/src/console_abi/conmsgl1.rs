@@ -46,15 +46,15 @@ pub struct ConsoleServerMsg {
     pub console_app: u8,
     /// Whether the window is visible.
     pub window_visible: u8,
-    /// The title length in characters.
+    /// The title length in bytes, as the client sends it.
     pub title_length: u16,
     /// The title.
     pub title: [u16; MAX_PATH + 1],
-    /// The application name length in characters.
+    /// The application name length in bytes, as the client sends it.
     pub application_name_length: u16,
     /// The application name.
     pub application_name: [u16; 128],
-    /// The current directory length in characters.
+    /// The current directory length in bytes, as the client sends it.
     pub current_directory_length: u16,
     /// The current directory.
     pub current_directory: [u16; MAX_PATH + 1],

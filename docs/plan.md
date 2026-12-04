@@ -1270,11 +1270,18 @@ data first, so the layouts are pinned by tests before any FFI is written.
   own launch arguments: the server, signal and conpty handles, the client
   command line, headless, size, features, and the `CommandLineToArgvW` and
   `EscapeArgument` rules the host parses with
+- [x] `crates/server/src/console_connection.rs` — `ConsoleApiConnectInfo` and
+  `ConsoleInitializeConnectInfo`: the client's `CONSOLE_SERVER_MSG`, its byte
+  lengths and null terminators validated, read into the startup `Settings`
+  (`Settings` gained the hot key, startup flags and show-window fields, and
+  `NtStatus` gained `INVALID_BUFFER_SIZE`)
 - [x] `crates/server/src/api_table.rs` — `ApiTable`, the sorter's entries bound
   to their `server_*` routines, so a validated request reaches its dispatcher;
   a user-defined IO now travels sorter → table → routine end to end
-- [ ] `IoDispatchers`' connect/disconnect and `Entrypoints` (which also needs
-  the host's `ConsoleCreateIoThreadLegacy`) — what remains
+- [ ] `IoDispatchers`' connect/disconnect — now short of
+  `ConsoleAllocateConsole`, the handoff, the accessibility notifier and
+  `RemoveConsole` — and `Entrypoints`, which needs
+  `ConsoleCreateIoThreadLegacy` — what remains
 
 ### Cross-Platform PTY Abstraction
 
