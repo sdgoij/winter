@@ -14,11 +14,12 @@
 //! Windows only, behind the `conhost` feature (ADR 097).
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use types::HResult;
 use windows_sys::Win32::Foundation::ERROR_PIPE_NOT_CONNECTED;
 
-use crate::api_message::ApiMessage;
+use crate::api_message::{ApiMessage, ApiMessagePacket};
 use crate::api_sorter::ApiRoutines;
 use crate::console_handoff::HandoffSuccess;
 use crate::console_io::ConsoleIo;
@@ -48,6 +49,56 @@ pub struct NoPaint;
 
 impl PaintSink for NoPaint {
     fn paint(&mut self, _io: &ConsoleIo<'_>) {}
+}
+
+/// How long the loop waits for a driver request while a read is queued, before
+/// pumping the terminal's input again.
+const INPUT_POLL: Duration = Duration::from_millis(1);
+
+/// What a [`DriverSource`] reports.
+pub enum DriverEvent {
+    /// A request to serve.
+    Packet(ApiMessagePacket),
+    /// The wait passed without a request.
+    Timeout,
+    /// The driver went away.
+    Disconnected,
+    /// The driver read failed.
+    Failed(HResult),
+}
+
+/// Where the IO loop gets its next request.
+///
+/// A source that blocks in `ReadIo` cannot also poll the terminal. A source
+/// with a thread of its own (the in-process host's [`DriverReader`]) honours
+/// the timeout so the loop can pump input while a read is queued.
+///
+/// [`DriverReader`]: crate::driver_reader::DriverReader
+pub trait DriverSource {
+    /// Waits up to `timeout` for a request; `None` waits indefinitely.
+    fn receive(&mut self, timeout: Option<Duration>) -> DriverEvent;
+
+    /// The previous request is fully served, so the source may read the next.
+    fn release(&mut self) {}
+}
+
+/// A driver source for the single-threaded loop, which blocks in the driver.
+struct BlockingDriver {
+    device: Rc<dyn IDeviceComm>,
+}
+
+impl DriverSource for BlockingDriver {
+    fn receive(&mut self, _timeout: Option<Duration>) -> DriverEvent {
+        let mut message = ApiMessage::new(Rc::clone(&self.device));
+        let status = self.device.read_io(None, &mut message);
+        if status.is_success() {
+            DriverEvent::Packet(message.packet)
+        } else if status == HResult::from_win32(ERROR_PIPE_NOT_CONNECTED) {
+            DriverEvent::Disconnected
+        } else {
+            DriverEvent::Failed(status)
+        }
+    }
 }
 
 /// What the IO loop calls while a read is queued, so the terminal's input can
@@ -101,8 +152,26 @@ pub fn run(
     input: &mut dyn InputSource,
     signal: &mut dyn SignalSource,
 ) -> IoLoopExit {
-    let mut receive = ApiMessage::new(Rc::clone(device_comm));
+    let mut driver = BlockingDriver {
+        device: Rc::clone(device_comm),
+    };
+    run_with_driver(device_comm, &mut driver, api, io, paint, input, signal)
+}
 
+/// The loop over a request source.
+///
+/// While a read is queued the terminal's input is pumped and the driver is
+/// polled, so a client that reads on one thread and writes on another keeps
+/// making progress; upstream gets the same property from `VtInputThread`.
+pub fn run_with_driver(
+    device_comm: &Rc<dyn IDeviceComm>,
+    driver: &mut dyn DriverSource,
+    api: &mut dyn ApiRoutines,
+    io: &mut ConsoleIo<'_>,
+    paint: &mut dyn PaintSink,
+    input: &mut dyn InputSource,
+    signal: &mut dyn SignalSource,
+) -> IoLoopExit {
     loop {
         // A resize can arrive at any time; apply it before serving the driver.
         if !signal.pump(io) {
@@ -115,50 +184,52 @@ pub fn run(
         // queued below echoes to the screen it names.
         input.sync(io);
 
-        // A client blocked in a read cannot issue another request, so this is
-        // where the terminal's keystrokes are collected.
-        while io.has_pending_read() {
-            if !input.pump(io) {
-                break;
+        // A client blocked in a read can still write from another thread, and
+        // the terminal's keystrokes only arrive while a read is queued, so both
+        // sides are served here.
+        let wait = io.has_pending_read().then_some(INPUT_POLL);
+        match driver.receive(wait) {
+            DriverEvent::Timeout => {
+                if !input.pump(io) {
+                    return IoLoopExit::Disconnected;
+                }
+                // A cooked read echoes what the user types, so the edit line
+                // must reach the terminal while the read is still queued.
+                paint.paint(io);
+                // Ctrl+C decoded while the read waits must reach the process
+                // now, or the read would never return.
+                io.process_ctrl_events();
+                // A resize may also arrive while a read is queued.
+                if !signal.pump(io) {
+                    return IoLoopExit::Disconnected;
+                }
             }
-            // A cooked read echoes what the user types, so the edit line must
-            // reach the terminal while the read is still queued.
-            paint.paint(io);
-            // Ctrl+C decoded while the read waits must reach the process now,
-            // or the read would never return.
-            io.process_ctrl_events();
-            // A resize may also arrive while a read is queued.
-            if !signal.pump(io) {
-                return IoLoopExit::Disconnected;
+            DriverEvent::Disconnected => return IoLoopExit::Disconnected,
+            DriverEvent::Failed(status) => return IoLoopExit::Failed(status),
+            DriverEvent::Packet(packet) => {
+                let mut receive = ApiMessage::from_packet(Rc::clone(device_comm), packet);
+                if let Some(reply) = IoSorter::service_io_operation(api, io, &mut receive) {
+                    // `ReleaseMessageBuffers` writes the reply payload first;
+                    // the completion follows.
+                    reply.release_message_buffers();
+                    let _ = reply.complete_io();
+                }
+
+                // The request may have changed the screen; give the terminal
+                // the result before blocking on the next read.
+                paint.paint(io);
+                // `GenerateConsoleCtrlEvent` from a client is delivered here,
+                // before the loop blocks for the next request.
+                io.process_ctrl_events();
+                // A DSR/DA the parser answered goes into the client's input
+                // stream.
+                io.process_vt_replies();
+
+                if let Some(success) = io.take_handoff() {
+                    return IoLoopExit::HandedOff(success);
+                }
+                driver.release();
             }
-        }
-
-        let status = device_comm.read_io(None, &mut receive);
-        if !status.is_success() {
-            if status == HResult::from_win32(ERROR_PIPE_NOT_CONNECTED) {
-                return IoLoopExit::Disconnected;
-            }
-            return IoLoopExit::Failed(status);
-        }
-
-        if let Some(reply) = IoSorter::service_io_operation(api, io, &mut receive) {
-            // `ReleaseMessageBuffers` writes the reply payload first; the
-            // completion follows.
-            reply.release_message_buffers();
-            let _ = reply.complete_io();
-        }
-
-        // The request may have changed the screen; give the terminal the result
-        // before blocking on the next read.
-        paint.paint(io);
-        // `GenerateConsoleCtrlEvent` from a client is delivered here, before the
-        // loop blocks for the next request.
-        io.process_ctrl_events();
-        // A DSR/DA the parser answered goes into the client's input stream.
-        io.process_vt_replies();
-
-        if let Some(success) = io.take_handoff() {
-            return IoLoopExit::HandedOff(success);
         }
     }
 }
@@ -332,5 +403,94 @@ mod tests {
 
         assert!(matches!(exit, IoLoopExit::Disconnected));
         assert_eq!(device.calls.get(), 2, "one request, then the disconnect");
+    }
+
+    /// A source that hands back a fixed sequence of events.
+    struct PollingSource {
+        events: Vec<DriverEvent>,
+    }
+
+    impl DriverSource for PollingSource {
+        fn receive(&mut self, _timeout: Option<Duration>) -> DriverEvent {
+            if self.events.is_empty() {
+                DriverEvent::Disconnected
+            } else {
+                self.events.remove(0)
+            }
+        }
+    }
+
+    /// An input source that counts how many times it was pumped.
+    struct CountingInput {
+        pumps: Rc<Cell<usize>>,
+    }
+
+    impl InputSource for CountingInput {
+        fn pump(&mut self, _io: &mut ConsoleIo<'_>) -> bool {
+            self.pumps.set(self.pumps.get() + 1);
+            true
+        }
+    }
+
+    #[test]
+    fn a_poll_of_the_driver_still_pumps_the_terminal() {
+        let device: Rc<dyn IDeviceComm> = Rc::new(TestDevice::default());
+        let mut packet = ApiMessagePacket::default();
+        packet.descriptor.function = 0xffff_ffff;
+        let mut driver = PollingSource {
+            events: vec![
+                DriverEvent::Timeout,
+                DriverEvent::Timeout,
+                DriverEvent::Packet(packet),
+                DriverEvent::Disconnected,
+            ],
+        };
+        let pumps = Rc::new(Cell::new(0));
+        let mut input = CountingInput {
+            pumps: Rc::clone(&pumps),
+        };
+
+        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let console = Rc::new(RefCell::new(ConsoleInformation::new()));
+        let mut settings = NoSettings;
+        let mut factory = NoFactory;
+        let mut host = NoHost;
+        let launch = ConsoleArguments::new("", 0, 0);
+        let mut api = NoApi;
+
+        let mut io = ConsoleIo {
+            processes: &mut processes,
+            device_comm: device.as_ref(),
+            settings_source: &mut settings,
+            launch: &launch,
+            on_desktop: false,
+            input_event: core::ptr::null_mut(),
+            interactive: true,
+            handoff_target: false,
+            delegation_pair: DelegationPair::DEFAULT,
+            default_terminal_marker_check_required: false,
+            console: Rc::clone(&console),
+            current_input: None,
+            current_output: None,
+            ctrl: CtrlEvents::create(),
+            images: Rc::new(RefCell::new(Vec::new())),
+            replies: Arc::new(Mutex::new(Vec::new())),
+            screen_buffers: &mut factory,
+            io_host: &mut host,
+            handoff: None,
+        };
+
+        let exit = run_with_driver(
+            &device,
+            &mut driver,
+            &mut api,
+            &mut io,
+            &mut NoPaint,
+            &mut input,
+            &mut NoSignal,
+        );
+
+        assert!(matches!(exit, IoLoopExit::Disconnected));
+        assert_eq!(pumps.get(), 2, "each timeout pumps the terminal's input");
     }
 }

@@ -68,6 +68,9 @@
 //! - [`pty`] — the pty façade: `PtySize`, `PtyCommand` and the platform `Pty`
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client, and
 //!   `IDeviceComm`, the console driver endpoint
+//! - [`driver_reader`] — `DriverReader`, the driver's `ReadIo` on a thread of
+//!   its own, so the loop can pump the terminal's input while a read is queued
+//!   (Windows, `conhost`)
 //!
 //! With the `conhost` feature, a Windows build adds the driver seam:
 //! `ConDrvDeviceComm`, `WinNTControl`, `DeviceHandle`, `ConsoleProcessPolicy`,
@@ -102,6 +105,9 @@ pub mod ctrl_event;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod device_handle;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod driver_reader;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod entrypoints;

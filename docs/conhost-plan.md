@@ -236,8 +236,9 @@ order:
   equivalent. While a read is queued the host polls the pty's input pipe
   (`PeekNamedPipe`, 1 ms) and feeds each chunk to the input state machine. It
   runs on the host thread rather than a second thread, so the console's `Rc`
-  state never has to cross a thread; driver requests are deferred until the
-  read is served.
+  state never has to cross a thread. The driver's blocking `ReadIo` is what moves
+  to a thread (`driver_reader.rs`, ADR 100), so a client that reads on one thread
+  and writes on another is still served on both sides.
 - [x] `PtySignalInputThread`: `[8, cols, rows]` resize; clear. Ported as
   `crates/server/src/signal_pump.rs`; the `SignalSource` seam on the IO loop runs
   it at the top of an iteration and while a read is queued. Polled rather than a

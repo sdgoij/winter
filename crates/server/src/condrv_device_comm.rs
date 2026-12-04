@@ -42,6 +42,11 @@ impl ConDrvDeviceComm {
         Ok(Self { server })
     }
 
+    /// A second handle to the same server, for a thread that blocks in `ReadIo`.
+    pub fn try_clone_server(&self) -> std::io::Result<OwnedHandle> {
+        self.server.try_clone()
+    }
+
     /// `_CallIoctl`. Sends one control code and its buffers to the driver.
     #[allow(unsafe_code)]
     fn call_ioctl(
@@ -52,31 +57,76 @@ impl ConDrvDeviceComm {
         output: *mut c_void,
         output_size: u32,
     ) -> HResult {
-        // Written is unused, but the call requires a place for it.
-        let mut written = 0u32;
-        // SAFETY: the buffers stay alive for the duration of the synchronous
-        // call, and the server handle is owned by `self`.
-        let succeeded = unsafe {
-            DeviceIoControl(
-                self.server.as_raw_handle(),
-                control_code,
-                input,
-                input_size,
-                output,
-                output_size,
-                &mut written,
-                ptr::null_mut(),
-            )
-        };
-
-        if succeeded == 0 {
-            // SAFETY: `GetLastError` reads the calling thread's last-error
-            // value and needs no context.
-            HResult::from_win32(unsafe { GetLastError() })
-        } else {
-            HResult::S_OK
-        }
+        call_ioctl(&self.server, control_code, input, input_size, output, output_size)
     }
+}
+
+/// `_CallIoctl` on `server`.
+#[allow(unsafe_code)]
+fn call_ioctl(
+    server: &OwnedHandle,
+    control_code: u32,
+    input: *const c_void,
+    input_size: u32,
+    output: *mut c_void,
+    output_size: u32,
+) -> HResult {
+    // Written is unused, but the call requires a place for it.
+    let mut written = 0u32;
+    // SAFETY: the buffers stay alive for the duration of the synchronous
+    // call, and the server handle is owned by `server`.
+    let succeeded = unsafe {
+        DeviceIoControl(
+            server.as_raw_handle(),
+            control_code,
+            input,
+            input_size,
+            output,
+            output_size,
+            &mut written,
+            ptr::null_mut(),
+        )
+    };
+
+    if succeeded == 0 {
+        // SAFETY: `GetLastError` reads the calling thread's last-error
+        // value and needs no context.
+        HResult::from_win32(unsafe { GetLastError() })
+    } else {
+        HResult::S_OK
+    }
+}
+
+/// `ReadIo`: blocks for the next client request and returns its packet.
+///
+/// A thread of its own can block here while the host loop pumps the terminal's
+/// input, which a single thread cannot do: the driver read and the pty read are
+/// both blocking.
+pub fn read_io_packet(server: &OwnedHandle, reply: Option<&CdIoComplete>) -> Result<ApiMessagePacket, HResult> {
+    let (input, input_size) = match reply {
+        Some(reply) => (ptr::from_ref(reply).cast::<c_void>(), size_of::<CdIoComplete>() as u32),
+        None => (ptr::null(), 0),
+    };
+    let mut packet = ApiMessagePacket::default();
+
+    let result = call_ioctl(
+        server,
+        IOCTL_CONDRV_READ_IO,
+        input,
+        input_size,
+        ptr::from_mut(&mut packet).cast::<c_void>(),
+        size_of::<ApiMessagePacket>() as u32,
+    );
+
+    if result == HResult::from_win32(ERROR_IO_PENDING) {
+        // SAFETY: the handle is the server's and stays alive for the call.
+        unsafe {
+            WaitForSingleObjectEx(server.as_raw_handle(), 0, 0);
+        }
+        return Ok(packet);
+    }
+
+    if result.is_success() { Ok(packet) } else { Err(result) }
 }
 
 impl IDeviceComm for ConDrvDeviceComm {
@@ -91,32 +141,14 @@ impl IDeviceComm for ConDrvDeviceComm {
     }
 
     fn read_io(&self, reply: Option<&ApiMessage>, message: &mut ApiMessage) -> HResult {
-        let (input, input_size) = match reply {
-            Some(reply) => (
-                ptr::from_ref(&reply.complete).cast::<c_void>(),
-                size_of::<CdIoComplete>() as u32,
-            ),
-            None => (ptr::null(), 0),
-        };
-        let output = ptr::from_mut(&mut message.packet).cast::<c_void>();
-
-        let result = self.call_ioctl(
-            IOCTL_CONDRV_READ_IO,
-            input,
-            input_size,
-            output,
-            size_of::<ApiMessagePacket>() as u32,
-        );
-
-        if result == HResult::from_win32(ERROR_IO_PENDING) {
-            // SAFETY: the handle is the server's and stays alive for the call.
-            unsafe {
-                WaitForSingleObjectEx(self.server.as_raw_handle(), 0, 0);
+        let result = read_io_packet(&self.server, reply.map(|reply| &reply.complete));
+        match result {
+            Ok(packet) => {
+                message.packet = packet;
+                HResult::S_OK
             }
-            return HResult::S_OK;
+            Err(status) => status,
         }
-
-        result
     }
 
     fn complete_io(&self, completion: &CdIoComplete) -> HResult {

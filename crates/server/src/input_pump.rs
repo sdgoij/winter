@@ -6,10 +6,10 @@
 //! otherwise block: while a read is queued, the host polls the pty's input pipe
 //! and feeds each chunk to the input state machine.
 //!
-//! Polling costs a millisecond of latency and defers driver requests until the
-//! read is served. That is enough for a shell, which cannot issue another
-//! request while it waits in `ReadConsole`; a second client thread writing at
-//! the same time waits for the read to finish.
+//! Polling costs a millisecond of latency. The host loop polls the terminal only
+//! while a read is queued and waits on the driver between polls, so a client
+//! that reads on one thread and writes on another is served on both sides
+//! (the driver read runs on its own thread; see `DriverReader`).
 //!
 //! Windows only, behind the `conhost` feature (ADR 097).
 

@@ -193,6 +193,14 @@ impl ApiMessage {
         }
     }
 
+    /// A message for a request the driver already filled in.
+    pub fn from_packet(device_comm: Rc<dyn IDeviceComm>, packet: ApiMessagePacket) -> Self {
+        Self {
+            packet,
+            ..Self::new(device_comm)
+        }
+    }
+
     /// The status the reply will carry.
     #[allow(unsafe_code)]
     pub fn reply_status(&self) -> NtStatus {

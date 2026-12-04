@@ -67,11 +67,13 @@ use crate::console_defaults::{DefaultSettings, NoIoHost, NoScreenBuffers};
 #[cfg(feature = "conhost")]
 use crate::console_io::ConsoleIo;
 #[cfg(feature = "conhost")]
-use crate::console_loop::run;
+use crate::console_loop::run_with_driver;
 #[cfg(feature = "conhost")]
 use crate::console_object::ClientObject;
 #[cfg(feature = "conhost")]
 use crate::device_comm::IDeviceComm;
+#[cfg(feature = "conhost")]
+use crate::driver_reader::DriverReader;
 #[cfg(feature = "conhost")]
 use crate::host_routines::HostRoutines;
 #[cfg(feature = "conhost")]
@@ -779,6 +781,16 @@ fn run_in_process_host(
         let _ = ready.send(false);
         return;
     };
+    // The driver read blocks; it runs on its own thread so this loop can keep
+    // pumping the terminal's input while a client read is queued.
+    let Ok(driver_server) = comm.try_clone_server() else {
+        let _ = ready.send(false);
+        return;
+    };
+    let Ok(mut driver) = DriverReader::spawn(driver_server) else {
+        let _ = ready.send(false);
+        return;
+    };
     let device: Rc<dyn IDeviceComm> = Rc::new(comm);
 
     // SAFETY: no attributes, no name, initially unsignaled.
@@ -843,8 +855,9 @@ fn run_in_process_host(
     let mut input_pump = InputPump::new(vt_input, Rc::clone(&state));
     let mut signal_pump = SignalPump::new(signal);
 
-    let _ = run(
+    let _ = run_with_driver(
         &device,
+        &mut driver,
         &mut table,
         &mut io,
         &mut paint,
