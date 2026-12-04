@@ -5,13 +5,17 @@
 //!
 //! - `ConsoleDispatchRequest`, which hands a user-defined IO to
 //!   [`ApiSorter`];
-//! - `ConsoleCloseObject`, which reclaims the object handle the driver carried.
+//! - `ConsoleCloseObject`, which reclaims the object handle the driver carried;
+//! - `ConsoleCreateObject`, which resolves the requested object and hands its
+//!   handle to the driver;
+//! - `ConsoleHandleConnectionRequest`, which reads the connect message, builds
+//!   the console and replies with its handles;
+//! - `_shouldAttemptHandoff`, the pure predicate that decides whether a
+//!   connection may be delegated before the console is built.
 //!
-//! `ConsoleHandleConnectionRequest`, `ConsoleCreateObject` and the routines
-//! behind them are not ported yet: connect needs the host's console allocation,
-//! handoff and accessibility notifier. The message already carries the create
-//! payload and the object handle, so those routines have what they need in
-//! place when they land.
+//! The COM handoff itself and the accessibility notifier are not ported: the
+//! first needs `IConsoleHandoff` and pipe duplication, the second
+//! `NotifyWinEvent`.
 
 use types::{HResult, NtStatus};
 
@@ -23,8 +27,9 @@ use crate::console_abi::condrv::{
     CD_IO_OBJECT_TYPE_CURRENT_INPUT, CD_IO_OBJECT_TYPE_CURRENT_OUTPUT, CD_IO_OBJECT_TYPE_GENERIC,
     CD_IO_OBJECT_TYPE_NEW_OUTPUT,
 };
+use crate::console_connection::ConsoleApiConnectInfo;
 #[cfg(all(windows, feature = "conhost"))]
-use crate::console_connection::{ConsoleApiConnectInfo, console_initialize_connect_info, create_console_connection};
+use crate::console_connection::{console_initialize_connect_info, create_console_connection};
 use crate::console_object::{ClientObject, ConsoleInputObject, ConsoleOutputObject, ScreenBufferFactory};
 #[cfg(all(windows, feature = "conhost"))]
 use crate::device_comm::IDeviceComm;
@@ -34,12 +39,11 @@ use crate::object_handle::{ConsoleHandleData, GENERIC_READ, GENERIC_WRITE};
 use crate::process_handle::ConsoleProcessHandle;
 #[cfg(all(windows, feature = "conhost"))]
 use crate::process_list::ConsoleProcessList;
-#[cfg(all(windows, feature = "conhost"))]
 use host::console_arguments::ConsoleArguments;
-#[cfg(all(windows, feature = "conhost"))]
-use host::console_information::ConsoleInformation;
+use host::console_information::{ConsoleFlags, ConsoleInformation};
 #[cfg(all(windows, feature = "conhost"))]
 use host::console_setup::{SettingsSource, set_up_console_settings};
+use host::settings::STARTF_USESHOWWINDOW;
 #[cfg(all(windows, feature = "conhost"))]
 use host::settings::Settings;
 
@@ -142,6 +146,107 @@ impl IoDispatchers {
 
         None
     }
+}
+
+/// The global state `_shouldAttemptHandoff` reads: the host's launch arguments,
+/// whether this process already received a handoff, and whether the session is
+/// interactive.
+#[derive(Debug, Clone, Copy)]
+pub struct HandoffContext<'a> {
+    /// The host's launch arguments.
+    pub launch: &'a ConsoleArguments,
+    /// `globals.handoffTarget`: this process is already another's handoff target.
+    pub handoff_target: bool,
+    /// `_isInteractiveUserSession()`: the session has an interactive desktop.
+    pub interactive: bool,
+}
+
+// `SW_*` from `winuser.h`: the show-window values that hide or minimize a window.
+const SW_HIDE: u32 = 0;
+const SW_SHOWMINIMIZED: u32 = 2;
+const SW_MINIMIZE: u32 = 6;
+const SW_SHOWMINNOACTIVE: u32 = 7;
+const SW_FORCEMINIMIZE: u32 = 11;
+
+/// `_shouldAttemptHandoff`. Decides, before the console is built, whether this
+/// connection may be handed to a delegation target.
+///
+/// A process already acting as a handoff target never chains to another; an
+/// initialized console, an attach rather than a create, `-ForceNoHandoff`, a
+/// self-hosted server handle or a headless (ConPTY) launch all decline, as do
+/// non-interactive sessions and connections that do not deserve a visible
+/// window. An explicit show-window value that hides or minimizes also declines.
+///
+/// Upstream guards this with `TIL_FEATURE_ATTEMPTHANDOFF_ENABLED` and returns
+/// `false` when it is off; the flag's Windows-only nature belongs at the call
+/// site, so this predicate is the enabled logic and stays testable everywhere.
+pub fn should_attempt_handoff(
+    context: &HandoffContext<'_>,
+    console: &ConsoleInformation,
+    connect: &ConsoleApiConnectInfo,
+) -> bool {
+    // If we are already a target for another handoff, do not chain.
+    if context.handoff_target {
+        return false;
+    }
+
+    // This console is already initialized; do not hand off to another one.
+    if console.flags().contains(ConsoleFlags::INITIALIZED) {
+        return false;
+    }
+
+    // An `AttachConsole`, not a console this client started: `ConsoleApp` is
+    // false for attach.
+    if !connect.console_app {
+        return false;
+    }
+
+    // The host was started with an argument that blocks handoff.
+    if context.launch.force_no_handoff() {
+        return false;
+    }
+
+    // Someone double-clicked the host or launched a child through it; host the
+    // console here and do not hand off.
+    if context.launch.should_create_server_handle() {
+        return false;
+    }
+
+    // A pty session never hands off.
+    if context.launch.is_headless() {
+        return false;
+    }
+
+    // Service desktops and non-interactive sessions have no terminal installed
+    // and must not be broken by one.
+    if !context.interactive {
+        return false;
+    }
+
+    // `ConsoleConnectionDeservesVisibleWindow` is `WindowVisible && (onDesktop ||
+    // !headless)`. A headless launch has already returned above, so the
+    // parenthesized term is always true here and only `WindowVisible` remains.
+    if !connect.window_visible {
+        return false;
+    }
+
+    // An explicit show-window value that hides or minimizes declines; every
+    // other value (show, maximize, restore, ...) falls through to `true`.
+    if connect.console_info.startup_flags() & STARTF_USESHOWWINDOW != 0
+        && is_hidden_show_window(connect.console_info.show_window())
+    {
+        return false;
+    }
+
+    true
+}
+
+/// Whether a `SW_*` show-window value hides or minimizes the window.
+fn is_hidden_show_window(value: u32) -> bool {
+    matches!(
+        value,
+        SW_HIDE | SW_SHOWMINIMIZED | SW_MINIMIZE | SW_SHOWMINNOACTIVE | SW_FORCEMINIMIZE
+    )
 }
 
 /// The host routines the IO dispatchers call: the console state an attached
@@ -753,5 +858,188 @@ mod tests {
         let _ = console_handle_connection_request(&mut context, &mut message);
 
         assert_eq!(message.reply_status(), NtStatus::BUFFER_TOO_SMALL);
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    use crate::console_abi::conmsgl1::MAX_PATH;
+    use host::settings::Settings;
+
+    // A launch the console driver hands a server handle to, which is the only
+    // shape where a handoff is considered at all.
+    const SERVER_LAUNCH: &str = "conhost.exe --server 0x4";
+
+    fn launch(commandline: &str) -> ConsoleArguments {
+        let mut arguments = ConsoleArguments::new(commandline, 0, 0);
+        let _ = arguments.parse_commandline();
+        arguments
+    }
+
+    fn connect() -> ConsoleApiConnectInfo {
+        ConsoleApiConnectInfo {
+            console_info: Settings::new(),
+            console_app: true,
+            window_visible: true,
+            process_group_id: 0,
+            title_length: 0,
+            title: [0u16; MAX_PATH + 1],
+            app_name_length: 0,
+            app_name: [0u16; 128],
+            cur_dir_length: 0,
+            cur_dir: [0u16; MAX_PATH + 1],
+        }
+    }
+
+    fn globals<'a>(launch: &'a ConsoleArguments) -> HandoffContext<'a> {
+        HandoffContext {
+            launch,
+            handoff_target: false,
+            interactive: true,
+        }
+    }
+
+    #[test]
+    fn an_interactive_session_with_a_server_handle_hands_off() {
+        let launch = launch(SERVER_LAUNCH);
+        let console = ConsoleInformation::new();
+
+        assert!(should_attempt_handoff(&globals(&launch), &console, &connect()));
+    }
+
+    #[test]
+    fn an_already_handed_off_process_does_not_chain() {
+        let launch = launch(SERVER_LAUNCH);
+        let console = ConsoleInformation::new();
+        let context = HandoffContext {
+            handoff_target: true,
+            ..globals(&launch)
+        };
+
+        assert!(!should_attempt_handoff(&context, &console, &connect()));
+    }
+
+    #[test]
+    fn an_initialized_console_does_not_hand_off() {
+        let launch = launch(SERVER_LAUNCH);
+        let mut console = ConsoleInformation::new();
+        console.flags_mut().insert(ConsoleFlags::INITIALIZED);
+
+        assert!(!should_attempt_handoff(&globals(&launch), &console, &connect()));
+    }
+
+    #[test]
+    fn an_attach_does_not_hand_off() {
+        let launch = launch(SERVER_LAUNCH);
+        let console = ConsoleInformation::new();
+        let connect = ConsoleApiConnectInfo {
+            console_app: false,
+            ..connect()
+        };
+
+        assert!(!should_attempt_handoff(&globals(&launch), &console, &connect));
+    }
+
+    #[test]
+    fn a_forced_no_handoff_launch_declines() {
+        let launch = launch("conhost.exe --server 0x4 -ForceNoHandoff");
+        let console = ConsoleInformation::new();
+
+        assert!(!should_attempt_handoff(&globals(&launch), &console, &connect()));
+    }
+
+    #[test]
+    fn a_self_hosted_launch_declines() {
+        let launch = launch("conhost.exe");
+        let console = ConsoleInformation::new();
+
+        assert!(launch.should_create_server_handle());
+        assert!(!should_attempt_handoff(&globals(&launch), &console, &connect()));
+    }
+
+    #[test]
+    fn a_headless_launch_declines() {
+        let launch = launch("conhost.exe --server 0x4 --headless");
+        let console = ConsoleInformation::new();
+
+        assert!(launch.is_headless());
+        assert!(!should_attempt_handoff(&globals(&launch), &console, &connect()));
+    }
+
+    #[test]
+    fn a_non_interactive_session_declines() {
+        let launch = launch(SERVER_LAUNCH);
+        let console = ConsoleInformation::new();
+        let context = HandoffContext {
+            interactive: false,
+            ..globals(&launch)
+        };
+
+        assert!(!should_attempt_handoff(&context, &console, &connect()));
+    }
+
+    #[test]
+    fn a_connection_without_a_visible_window_declines() {
+        let launch = launch(SERVER_LAUNCH);
+        let console = ConsoleInformation::new();
+        let connect = ConsoleApiConnectInfo {
+            window_visible: false,
+            ..connect()
+        };
+
+        assert!(!should_attempt_handoff(&globals(&launch), &console, &connect));
+    }
+
+    #[test]
+    fn an_explicit_hidden_or_minimized_window_declines() {
+        for show_window in [
+            SW_HIDE,
+            SW_SHOWMINIMIZED,
+            SW_MINIMIZE,
+            SW_SHOWMINNOACTIVE,
+            SW_FORCEMINIMIZE,
+        ] {
+            let launch = launch(SERVER_LAUNCH);
+            let console = ConsoleInformation::new();
+            let mut info = connect();
+            info.console_info.set_startup_flags(STARTF_USESHOWWINDOW);
+            info.console_info.set_show_window(show_window);
+
+            assert!(
+                !should_attempt_handoff(&globals(&launch), &console, &info),
+                "show window {show_window} should decline"
+            );
+        }
+    }
+
+    #[test]
+    fn an_explicit_show_or_maximize_window_still_hands_off() {
+        // SW_SHOWNORMAL, SW_SHOWMAXIMIZED and SW_RESTORE.
+        for show_window in [1, 3, 9] {
+            let launch = launch(SERVER_LAUNCH);
+            let console = ConsoleInformation::new();
+            let mut info = connect();
+            info.console_info.set_startup_flags(STARTF_USESHOWWINDOW);
+            info.console_info.set_show_window(show_window);
+
+            assert!(
+                should_attempt_handoff(&globals(&launch), &console, &info),
+                "show window {show_window} should still hand off"
+            );
+        }
+    }
+
+    #[test]
+    fn a_show_window_without_its_flag_is_ignored() {
+        let launch = launch(SERVER_LAUNCH);
+        let console = ConsoleInformation::new();
+        let mut info = connect();
+        info.console_info.set_show_window(SW_HIDE);
+
+        // `startup_flags` is zero, so `STARTF_USESHOWWINDOW` is unset and the
+        // hidden value is not consulted.
+        assert!(should_attempt_handoff(&globals(&launch), &console, &info));
     }
 }

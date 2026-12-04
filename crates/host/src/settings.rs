@@ -31,15 +31,15 @@ pub const DEFAULT_TT_FONT_FACENAME: &str = "__DefaultTTFont__";
 const COLOUR_ATTRIBUTES: u16 = 0x00ff;
 
 /// `STARTF_USESHOWWINDOW`.
-pub(crate) const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
+pub const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
 /// `STARTF_USESIZE`.
-pub(crate) const STARTF_USESIZE: u32 = 0x0000_0002;
+pub const STARTF_USESIZE: u32 = 0x0000_0002;
 /// `STARTF_USEPOSITION`.
-pub(crate) const STARTF_USEPOSITION: u32 = 0x0000_0004;
+pub const STARTF_USEPOSITION: u32 = 0x0000_0004;
 /// `STARTF_USECOUNTCHARS`.
-pub(crate) const STARTF_USECOUNTCHARS: u32 = 0x0000_0008;
+pub const STARTF_USECOUNTCHARS: u32 = 0x0000_0008;
 /// `STARTF_USEFILLATTRIBUTE`.
-pub(crate) const STARTF_USEFILLATTRIBUTE: u32 = 0x0000_0010;
+pub const STARTF_USEFILLATTRIBUTE: u32 = 0x0000_0010;
 
 /// The console settings.
 #[derive(Debug, Clone, PartialEq, Eq)]

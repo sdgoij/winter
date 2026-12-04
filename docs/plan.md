@@ -1319,10 +1319,12 @@ data first, so the layouts are pinned by tests before any FFI is written.
   is `Default`, a stock-host id is `Conhost`, anything else `Custom`)
   - Not ported: `s_GetAvailablePackages`/`s_SetDefaultByPackage`, which need the
     WinRT app-extension catalog and the registry writer
-- [ ] the handoff predicate, the COM handoff and the accessibility notifier —
-  what remains in the server; `IoDispatchers`' `_shouldAttemptHandoff` is next,
-  then `IConsoleHandoff`/`IDelegationConsole`/`IDelegationTerminal` under
-  `cfg(windows)`. The IO thread and its events, the VT I/O object and
+- [x] `IoDispatchers::_shouldAttemptHandoff` — `should_attempt_handoff`, the
+  pure predicate over the launch arguments, the console's initialized flag, the
+  connect information and the session's interactivity (ADR 098)
+- [ ] the COM handoff and the accessibility notifier — what remains in the
+  server; `IConsoleHandoff`/`IDelegationConsole`/`IDelegationTerminal` under
+  `cfg(windows)` are next. The IO thread and its events, the VT I/O object and
   `StartConsoleForCmdLine`'s child process are the application and pty layer's
 
 ### Cross-Platform PTY Abstraction
