@@ -250,8 +250,17 @@ impl PaintSink for VtPaint {
             let _ = self.output.write_all(&frame);
         }
 
-        // Image sequences go after the frame, so the terminal's cursor is where
-        // the console left it when the image draws.
+        // Image sequences go after the frame. Kitty and sixel draw at the
+        // cursor, which the frame may have left on the last cell it touched
+        // (a frame with no new text moves nothing), so put it back where the
+        // console's cursor is before the sequence is read.
+        if io.images.borrow().is_empty() {
+            return;
+        }
+        let mut sequences = host::vt_sequences::VtSequences::new();
+        let (row, column) = screen.text_buffer().cursor().position();
+        sequences.cursor_position(Point::new(column, row));
+        let _ = self.output.write_all(sequences.as_bytes());
         self.write_images(&io.images);
     }
 }

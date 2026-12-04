@@ -123,6 +123,8 @@ pub struct ConsoleInitialState {
     pub popup_fill_attribute: u16,
     /// The cursor's size, a percentage of the cell.
     pub cursor_size: u32,
+    /// `VirtualTerminalLevel`: non-zero starts the buffer with VT processing on.
+    pub virt_term_level: u32,
 }
 
 /// `TranslateConsoleTitle`. Converts an absolute path under the Windows
@@ -388,6 +390,7 @@ impl ConsoleInformation {
             window_size: settings.window_size(),
             popup_fill_attribute: settings.popup_fill_attribute(),
             cursor_size: settings.cursor_size(),
+            virt_term_level: settings.virt_term_level(),
         }
     }
 

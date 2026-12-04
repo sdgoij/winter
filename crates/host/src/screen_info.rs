@@ -158,6 +158,12 @@ impl ScreenInformation {
             TextAttribute::new(),
             TextAttribute::from_legacy_word(state.popup_fill_attribute),
         );
+        // Upstream's `SCREEN_INFORMATION` constructor: a non-zero
+        // `VirtualTerminalLevel` starts the buffer with VT processing on. A pty
+        // host sets the level to one, as `srvinit.cpp` does for ConPTY clients.
+        if state.virt_term_level != 0 {
+            screen.set_output_mode(screen.output_mode() | OutputMode::VIRTUAL_TERMINAL_PROCESSING);
+        }
         screen.set_viewport(Viewport::new(window), true);
         screen
     }
@@ -727,6 +733,7 @@ mod tests {
             window_size: Size::new(120, 30),
             popup_fill_attribute: 0x0040,
             cursor_size: 25,
+            virt_term_level: 0,
         };
 
         let screen = ScreenInformation::from_initial_state(&state);
@@ -735,5 +742,25 @@ mod tests {
         assert_eq!(screen.attributes(), TextAttribute::new());
         // The popup's background nibble 4 is legacy blue, ANSI 1.
         assert_eq!(screen.popup_attributes().get_background(), types::TextColor::index16(1));
+        assert!(
+            !screen.output_mode().contains(OutputMode::VIRTUAL_TERMINAL_PROCESSING),
+            "level zero keeps the classic mode"
+        );
+    }
+
+    #[test]
+    fn a_non_zero_virtual_terminal_level_starts_vt_processing() {
+        let state = ConsoleInitialState {
+            screen_buffer_size: Size::new(80, 24),
+            window_size: Size::new(80, 24),
+            popup_fill_attribute: 0x0007,
+            cursor_size: 25,
+            virt_term_level: 1,
+        };
+
+        let screen = ScreenInformation::from_initial_state(&state);
+
+        assert!(screen.output_mode().contains(OutputMode::VIRTUAL_TERMINAL_PROCESSING));
+        assert!(screen.output_mode().contains(OutputMode::PROCESSED_OUTPUT));
     }
 }

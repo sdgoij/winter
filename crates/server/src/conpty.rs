@@ -770,6 +770,10 @@ fn run_in_process_host(
     // SAFETY: the handles were created or opened by this process and are moved
     // here once.
     let server = unsafe { OwnedHandle::from_raw_handle(server.0) };
+    // The pty's stream handles make this a ConPTY to the settings pipeline: a
+    // pty client gets VT processing whatever the registry says (#1965).
+    let vt_in = input.0 as usize;
+    let vt_out = output.0 as usize;
     // The terminal reads the VT written to this half of the pty; the other half
     // carries its keystrokes in. `output` is the pipe's write end (the host
     // paints into it), `input` is the read end (the host reads keystrokes).
@@ -814,7 +818,7 @@ fn run_in_process_host(
     let mut settings = DefaultSettings;
     let mut screen_buffers = NoScreenBuffers;
     let mut io_host = NoIoHost;
-    let mut args = ConsoleArguments::new("", 0, 0);
+    let mut args = ConsoleArguments::new("", vt_in, vt_out);
     let _ = args.parse_commandline();
     // `--ambiguousIsWide` is conhost's process-wide width setting.
     types::codepoint_width::set_ambiguous_is_wide(args.ambiguous_is_wide());
