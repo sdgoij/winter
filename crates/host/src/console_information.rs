@@ -14,7 +14,7 @@ use bitflags::bitflags;
 use utils::Size;
 use utils::ticket_lock::RecursiveTicketLock;
 
-use crate::history::CommandHistoryList;
+use crate::history::{CommandHistory, CommandHistoryList};
 use crate::input_buffer::InputBuffer;
 use crate::settings::Settings;
 
@@ -176,6 +176,13 @@ impl ConsoleInformation {
     /// Returns the per-application command histories mutably.
     pub const fn history_mut(&mut self) -> &mut CommandHistoryList {
         &mut self.history
+    }
+
+    /// `CommandHistory::s_Allocate`: the history a client's commands are kept in,
+    /// sized from the settings.
+    pub fn allocate_command_history(&mut self, app_name: &str, settings: &Settings) -> &mut CommandHistory {
+        let max_commands = i32::try_from(settings.history_buffer_size()).unwrap_or(i32::MAX);
+        self.history.find_or_create(app_name, max_commands)
     }
 
     /// Returns the console flags.
@@ -536,5 +543,22 @@ mod tests {
         console.allocate_console("", &settings);
 
         assert!(!console.flags().contains(ConsoleFlags::QUICK_EDIT_MODE));
+    }
+
+    #[test]
+    fn a_command_history_is_sized_from_the_settings() {
+        let mut console = ConsoleInformation::new();
+        let mut settings = Settings::new();
+        settings.set_history_buffer_size(2);
+
+        console.allocate_command_history("cmd.exe", &settings).add("one", false);
+        console.allocate_command_history("cmd.exe", &settings).add("two", false);
+        console
+            .allocate_command_history("cmd.exe", &settings)
+            .add("three", false);
+
+        assert_eq!(console.history().len(), 1, "one history, keyed by application");
+        let history = console.history_mut().find_or_create("cmd.exe", 2);
+        assert_eq!(history.len(), 2, "the oldest command falls off the ring");
     }
 }

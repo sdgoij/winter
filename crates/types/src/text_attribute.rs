@@ -44,6 +44,30 @@ impl Default for TextAttribute {
     }
 }
 
+/// `FG_ATTRS`, the legacy foreground colour bits.
+const FG_ATTRS: u16 = 0x000f;
+/// `BG_ATTRS`, the legacy background colour bits.
+const BG_ATTRS: u16 = 0x00f0;
+/// `USED_META_ATTRS`, the legacy `COMMON_LVB_*` meta bits the attribute keeps;
+/// the lead and trail byte bits are dropped.
+const USED_META_ATTRS: u16 = 0xf400;
+
+/// The palette colour a legacy index names, or the default colour when the
+/// index is the default one.
+const fn legacy_colour(index: u16, default_index: u16) -> TextColor {
+    if index == default_index {
+        return TextColor::new();
+    }
+    TextColor::index16(transpose_legacy_index(index as u8))
+}
+
+/// `TextColor::TransposeLegacyIndex`: the legacy order swaps bits 0 and 2, but
+/// only when exactly one of them is set.
+const fn transpose_legacy_index(index: u8) -> u8 {
+    let one_bit_set = (index ^ (index >> 2)) & 1;
+    index ^ one_bit_set ^ (one_bit_set << 2)
+}
+
 impl TextAttribute {
     /// Creates a default text attribute (normal, no color).
     pub const fn new() -> Self {
@@ -58,12 +82,18 @@ impl TextAttribute {
     }
 
     /// Creates a text attribute from legacy WORD attributes.
-    pub const fn from_legacy_word(_word: u16) -> Self {
+    ///
+    /// The meta bits are kept as they are, as upstream's constructor keeps
+    /// them: the legacy grid and reverse-video bits share their values with the
+    /// attribute flags. The colour nibbles are transposed from the legacy bit
+    /// order to the ANSI one, and the default foreground (`7`) and background
+    /// (`0`) become the default colours rather than palette entries.
+    pub const fn from_legacy_word(word: u16) -> Self {
         TextAttribute {
-            attrs: CharacterAttributes::Normal,
+            attrs: CharacterAttributes::from_bits_truncate(word & USED_META_ATTRS),
             hyperlink_id: 0,
-            foreground: TextColor::new(),
-            background: TextColor::new(),
+            foreground: legacy_colour(word & FG_ATTRS, 7),
+            background: legacy_colour((word & BG_ATTRS) >> 4, 0),
             underline_color: TextColor::new(),
             mark_kind: MarkKind::None,
         }
@@ -367,6 +397,42 @@ impl TextAttribute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_default_legacy_word_is_the_default_attribute() {
+        assert_eq!(TextAttribute::from_legacy_word(0x0007), TextAttribute::new());
+    }
+
+    #[test]
+    fn the_legacy_colour_nibbles_are_transposed_to_the_ansi_order() {
+        // Foreground 4 is legacy blue, ANSI 1.
+        let red = TextAttribute::from_legacy_word(0x0004);
+        assert_eq!(red.get_foreground(), TextColor::index16(1));
+
+        // Background 1 is legacy blue, ANSI 4.
+        let blue = TextAttribute::from_legacy_word(0x0010);
+        assert_eq!(blue.get_background(), TextColor::index16(4));
+
+        // 15 is symmetric under the transposition and stays bright white.
+        let bright = TextAttribute::from_legacy_word(0x000f);
+        assert_eq!(bright.get_foreground(), TextColor::index16(15));
+    }
+
+    #[test]
+    fn the_legacy_meta_bits_are_kept() {
+        let reverse = TextAttribute::from_legacy_word(0x4007);
+        assert!(reverse.get_attrs().contains(CharacterAttributes::ReverseVideo));
+
+        let bottom = TextAttribute::from_legacy_word(0x8007);
+        assert!(bottom.get_attrs().contains(CharacterAttributes::BottomGridline));
+    }
+
+    #[test]
+    fn the_lead_and_trail_byte_bits_are_dropped() {
+        let attribute = TextAttribute::from_legacy_word(0x0307);
+
+        assert_eq!(attribute.get_attrs(), CharacterAttributes::Normal);
+    }
 
     #[test]
     fn test_default_is_none() {

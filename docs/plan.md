@@ -1292,9 +1292,15 @@ data first, so the layouts are pinned by tests before any FFI is written.
   the four code pages, and the title and original title synced from the
   settings, with `ConsoleInitialState` carrying the sizes the server's screen
   objects are created from
-- [ ] connect's remaining wiring — the screen objects, `CommandHistory`
-  allocation, the handoff and the accessibility notifier — and `Entrypoints`
-  (`ConsoleCreateIoThreadLegacy`) — what remains
+- [x] `TextAttribute::from_legacy_word` — the legacy colour nibbles transposed
+  to the ANSI order, the default indices as the default colours, and the meta
+  bits kept as upstream keeps them
+- [x] `ScreenInformation::from_initial_state` and
+  `ConsoleInformation::allocate_command_history` — the screen and the history a
+  connecting client is given
+- [ ] connect's remaining wiring — the screen-object factory over
+  `from_initial_state`, the handoff and the accessibility notifier — and
+  `Entrypoints` (`ConsoleCreateIoThreadLegacy`) — what remains
 
 ### Cross-Platform PTY Abstraction
 

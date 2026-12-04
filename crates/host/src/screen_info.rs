@@ -16,6 +16,8 @@ use types::virtual_key::{
 use types::{CursorType, TextAttribute, Viewport};
 use utils::{InclusiveRect, Point, Size};
 
+use crate::console_information::ConsoleInitialState;
+
 bitflags! {
     /// The console's output mode bits, the `ENABLE_*` flags of `dwMode`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,6 +76,23 @@ impl ScreenInformation {
         };
         screen.update_bottom();
         screen
+    }
+
+    /// `SCREEN_INFORMATION::CreateInstance`'s main-buffer half: a screen sized
+    /// from the state `allocate_console` settled.
+    ///
+    /// The portable screen has one viewport and no alternate buffer (ADR 012),
+    /// and the cursor is the renderer's, so only the buffer size, the cell
+    /// attribute and the popup attribute are taken.
+    pub fn from_initial_state(state: &ConsoleInitialState) -> Self {
+        let size = state.screen_buffer_size;
+        Self::new(
+            size.width(),
+            size.height(),
+            0,
+            TextAttribute::new(),
+            TextAttribute::from_legacy_word(state.popup_fill_attribute),
+        )
     }
 
     /// Returns the screen's text buffer.
@@ -622,5 +641,22 @@ mod tests {
         assert!(screen.conpty_cursor_position_may_be_wrong());
         screen.reset_conpty_cursor_position_may_be_wrong();
         assert!(!screen.conpty_cursor_position_may_be_wrong());
+    }
+
+    #[test]
+    fn a_screen_is_created_from_the_allocated_state() {
+        let state = ConsoleInitialState {
+            screen_buffer_size: Size::new(120, 40),
+            window_size: Size::new(120, 30),
+            popup_fill_attribute: 0x0040,
+            cursor_size: 25,
+        };
+
+        let screen = ScreenInformation::from_initial_state(&state);
+
+        assert_eq!(screen.buffer_size().size(), Size::new(120, 40));
+        assert_eq!(screen.attributes(), TextAttribute::new());
+        // The popup's background nibble 4 is legacy blue, ANSI 1.
+        assert_eq!(screen.popup_attributes().get_background(), types::TextColor::index16(1));
     }
 }
