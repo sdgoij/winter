@@ -1152,6 +1152,11 @@ API. Non-blocking I/O and signal forwarding belong to the input layer.
 
 ### Console host (ADR 097)
 
+**The route from the ported pieces to a console you can type in is
+[`docs/conhost-plan.md`](conhost-plan.md)** — the decisions (own window; the
+delegation console as the only way a real client attaches), the gap analysis and
+the phase-by-phase steps.
+
 The vendored DDK headers under `dep/Console/` are the ABI source. `condrv.h`,
 the three `conmsglN.h` layers and the Win32 structures they embed are ported as
 data first, so the layouts are pinned by tests before any FFI is written.
