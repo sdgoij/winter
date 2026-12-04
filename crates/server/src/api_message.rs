@@ -38,10 +38,10 @@ use crate::console_abi::conmsgl1::{
 };
 use crate::console_abi::conmsgl2::{
     ConsoleCreateScreenBufferMsg, ConsoleFillConsoleOutputMsg, ConsoleGetCursorInfoMsg, ConsoleGetLargestWindowSizeMsg,
-    ConsoleMsgBodyL2, ConsoleReadConsoleOutputMsg, ConsoleReadConsoleOutputStringMsg, ConsoleScreenBufferInfoMsg,
-    ConsoleScrollScreenBufferMsg, ConsoleSetCursorInfoMsg, ConsoleSetCursorPositionMsg, ConsoleSetScreenBufferSizeMsg,
-    ConsoleSetTextAttributeMsg, ConsoleSetWindowInfoMsg, ConsoleSetcpMsg, ConsoleWriteConsoleInputMsg,
-    ConsoleWriteConsoleOutputMsg, ConsoleWriteConsoleOutputStringMsg,
+    ConsoleGetTitleMsg, ConsoleMsgBodyL2, ConsoleReadConsoleOutputMsg, ConsoleReadConsoleOutputStringMsg,
+    ConsoleScreenBufferInfoMsg, ConsoleScrollScreenBufferMsg, ConsoleSetCursorInfoMsg, ConsoleSetCursorPositionMsg,
+    ConsoleSetScreenBufferSizeMsg, ConsoleSetTextAttributeMsg, ConsoleSetTitleMsg, ConsoleSetWindowInfoMsg,
+    ConsoleSetcpMsg, ConsoleWriteConsoleInputMsg, ConsoleWriteConsoleOutputMsg, ConsoleWriteConsoleOutputStringMsg,
 };
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
 use crate::device_comm::IDeviceComm;
@@ -572,6 +572,34 @@ impl ApiMessage {
     pub fn read_console_output_mut(&mut self) -> &mut ConsoleReadConsoleOutputMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l2.read_console_output }
+    }
+
+    /// The `GetConsoleTitle` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_title(&self) -> ConsoleGetTitleMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.get_console_title }
+    }
+
+    /// The `GetConsoleTitle` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_title_mut(&mut self) -> &mut ConsoleGetTitleMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.get_console_title }
+    }
+
+    /// The `SetConsoleTitle` body.
+    #[allow(unsafe_code)]
+    pub fn set_console_title(&self) -> ConsoleSetTitleMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.set_console_title }
+    }
+
+    /// The `SetConsoleTitle` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_console_title_mut(&mut self) -> &mut ConsoleSetTitleMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.set_console_title }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

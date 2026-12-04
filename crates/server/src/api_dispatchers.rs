@@ -362,6 +362,31 @@ pub trait IApiRoutines {
         region: Viewport,
         read: &mut Viewport,
     ) -> HResult;
+
+    /// `GetConsoleTitleWImpl`. Writes up to `buffer.len()` units, reports how
+    /// many it wrote and how many the whole title needs.
+    fn get_console_title_w(
+        &mut self,
+        buffer: &mut [u16],
+        written: &mut usize,
+        needed: &mut usize,
+        original: bool,
+    ) -> HResult;
+
+    /// `GetConsoleTitleAImpl`.
+    fn get_console_title_a(
+        &mut self,
+        buffer: &mut [u8],
+        written: &mut usize,
+        needed: &mut usize,
+        original: bool,
+    ) -> HResult;
+
+    /// `SetConsoleTitleWImpl`.
+    fn set_console_title_w(&mut self, title: &[u16]) -> HResult;
+
+    /// `SetConsoleTitleAImpl`.
+    fn set_console_title_a(&mut self, title: &[u8]) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -1569,6 +1594,66 @@ fn write_units(message: &mut ApiMessage, units: &[u16], written: usize) {
     }
 }
 
+/// `ServerGetConsoleTitle`. Writes the title into the reply and reports both the
+/// written and the needed length. The wide arm logs and discards the host's
+/// failure, as upstream does; the narrow arm returns it.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_title(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.get_console_title();
+
+    let capacity = match message.get_output_buffer() {
+        Ok(buffer) => buffer.len(),
+        Err(status) => return (status, false),
+    };
+
+    let mut written = 0usize;
+    let mut needed = 0usize;
+    let status = if request.unicode != 0 {
+        let mut units = vec![0u16; capacity / 2];
+        let _ = routines.get_console_title_w(&mut units, &mut written, &mut needed, request.original != 0);
+        write_units(message, &units, written);
+        message.get_console_title_mut().title_length = u32::try_from(needed).unwrap_or(u32::MAX);
+        message.set_reply_information(written.saturating_mul(2));
+        // Upstream logs the failure and still reports success for the wide arm.
+        HResult::S_OK
+    } else {
+        let status = {
+            let buffer = match message.get_output_buffer() {
+                Ok(buffer) => buffer,
+                Err(status) => return (status, false),
+            };
+            routines.get_console_title_a(buffer, &mut written, &mut needed, request.original != 0)
+        };
+        message.get_console_title_mut().title_length = u32::try_from(needed).unwrap_or(u32::MAX);
+        message.set_reply_information(written);
+        status
+    };
+
+    (status, false)
+}
+
+/// `ServerSetConsoleTitle`. Decodes the request's title and hands it to the host.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_set_console_title(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.set_console_title();
+
+    let status = {
+        let payload = match message.get_input_buffer() {
+            Ok(payload) => payload,
+            Err(status) => return (status, false),
+        };
+
+        if request.unicode != 0 {
+            let title = decode_utf16(payload);
+            routines.set_console_title_w(&title)
+        } else {
+            routines.set_console_title_a(payload)
+        }
+    };
+
+    (status, false)
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -1679,6 +1764,15 @@ mod tests {
         read_output_cells: Vec<(u16, u16)>,
         output_view: Viewport,
         output_status: HResult,
+        title_units: Vec<u16>,
+        title_bytes: Vec<u8>,
+        title_written: usize,
+        title_needed: usize,
+        title_status: HResult,
+        title_original: Option<bool>,
+        title_wide: bool,
+        set_title_w: Option<Vec<u16>>,
+        set_title_a: Option<Vec<u8>>,
     }
 
     impl RecordingRoutines {
@@ -2095,6 +2189,48 @@ mod tests {
             fill_cells(buffer, &self.read_output_cells);
             *read = self.output_view;
             self.output_status
+        }
+
+        fn get_console_title_w(
+            &mut self,
+            buffer: &mut [u16],
+            written: &mut usize,
+            needed: &mut usize,
+            original: bool,
+        ) -> HResult {
+            self.title_wide = true;
+            self.title_original = Some(original);
+            let count = self.title_written.min(buffer.len()).min(self.title_units.len());
+            buffer[..count].copy_from_slice(&self.title_units[..count]);
+            *written = count;
+            *needed = self.title_needed;
+            self.title_status
+        }
+
+        fn get_console_title_a(
+            &mut self,
+            buffer: &mut [u8],
+            written: &mut usize,
+            needed: &mut usize,
+            original: bool,
+        ) -> HResult {
+            self.title_wide = false;
+            self.title_original = Some(original);
+            let count = self.title_written.min(buffer.len()).min(self.title_bytes.len());
+            buffer[..count].copy_from_slice(&self.title_bytes[..count]);
+            *written = count;
+            *needed = self.title_needed;
+            self.title_status
+        }
+
+        fn set_console_title_w(&mut self, title: &[u16]) -> HResult {
+            self.set_title_w = Some(title.to_vec());
+            self.title_status
+        }
+
+        fn set_console_title_a(&mut self, title: &[u8]) -> HResult {
+            self.set_title_a = Some(title.to_vec());
+            self.title_status
         }
     }
 
@@ -3519,6 +3655,122 @@ mod tests {
         let rect = message.read_console_output().char_region;
         assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (2, 3, 1, 2));
     }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    fn message_with_payload(payload: &[u8], output_size: u32) -> (Rc<TestDevice>, ApiMessage) {
+        let device = Rc::new(TestDevice {
+            payload: payload.to_vec(),
+            ..TestDevice::default()
+        });
+        let mut message = ApiMessage::new(device.clone());
+        message.packet.descriptor.input_size = payload.len() as u32;
+        message.packet.descriptor.output_size = output_size;
+        (device, message)
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_wide_title_reports_written_and_needed() {
+        let (_device, mut message) = message_with_payload(&[], 10);
+        message.get_console_title_mut().unicode = 1;
+        message.get_console_title_mut().original = 1;
+        let mut routines = RecordingRoutines {
+            title_units: vec![u32::from('h') as u16, u32::from('i') as u16],
+            title_written: 2,
+            title_needed: 7,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_title(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.get_console_title().title_length, 7);
+        assert_eq!(message.complete.io_status.information, 4);
+        assert!(routines.title_wide);
+        assert_eq!(routines.title_original, Some(true));
+        assert_eq!(&message.output_buffer().unwrap()[..4], &[b'h', 0, b'i', 0]);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_narrow_title_reports_bytes() {
+        let (_device, mut message) = message_with_payload(&[], 10);
+        let mut routines = RecordingRoutines {
+            title_bytes: b"hi".to_vec(),
+            title_written: 2,
+            title_needed: 7,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_title(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.get_console_title().title_length, 7);
+        assert_eq!(message.complete.io_status.information, 2);
+        assert!(!routines.title_wide);
+        assert_eq!(routines.title_original, Some(false));
+        assert_eq!(&message.output_buffer().unwrap()[..2], b"hi");
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_wide_title_failure_is_discarded() {
+        let (_device, mut message) = message_with_payload(&[], 10);
+        message.get_console_title_mut().unicode = 1;
+        let mut routines = RecordingRoutines {
+            title_status: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_title(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.get_console_title().title_length, 0);
+        assert_eq!(message.complete.io_status.information, 0);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_narrow_title_failure_is_reported() {
+        let (_device, mut message) = message_with_payload(&[], 10);
+        let mut routines = RecordingRoutines {
+            title_status: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_title(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_wide_title_is_decoded() {
+        let payload: Vec<u8> = "hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let (_device, mut message) = message_with_payload(&payload, 0);
+        message.set_console_title_mut().unicode = 1;
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_title(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(
+            routines.set_title_w,
+            Some(vec![u32::from('h') as u16, u32::from('i') as u16])
+        );
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_narrow_title_is_passed_through() {
+        let (_device, mut message) = message_with_payload(b"hi", 0);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_title(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.set_title_a, Some(b"hi".to_vec()));
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -3856,6 +4108,22 @@ mod read_tests {
             _: Viewport,
             _: &mut Viewport,
         ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_title_w(&mut self, _: &mut [u16], _: &mut usize, _: &mut usize, _: bool) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_title_a(&mut self, _: &mut [u8], _: &mut usize, _: &mut usize, _: bool) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_title_w(&mut self, _: &[u16]) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_title_a(&mut self, _: &[u8]) -> HResult {
             HResult::S_OK
         }
     }
