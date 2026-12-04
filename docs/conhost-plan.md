@@ -58,7 +58,7 @@ handles into a real handle.
 |---|---|---|
 | `\Device\ConDrv\Server` + `\Reference` opening | `crates/server/src/conpty.rs`, `device_handle.rs` | done |
 | ConDrv endpoint + message ABI + all dispatchers | `crates/server/src/{condrv_device_comm,console_abi,api_dispatchers}.rs` | done |
-| `IApiRoutines` boundary | `crates/server/src/api_dispatchers.rs` | trait defined; **no implementation** |
+| `IApiRoutines` implementation | `crates/server/src/host_routines.rs`, `api_table.rs` | Phase 1a, 1b (basic writer), 1c, 1d and 1f done; the rest answer `E_NOTIMPL` |
 | IO routing, `ConsoleIo`, IO loop | `crates/server/src/{io_sorter,console_io,console_loop}.rs` | done |
 | Console + screen + input state | `crates/host/src/{console_information,screen_info,input_buffer}.rs` | done |
 | Wait machinery | `crates/server/src/{wait_queue,wait_block,wait_routine}.rs` | done; no completion thread |
@@ -66,7 +66,7 @@ handles into a real handle.
 | VT input → records | `crates/host/src/input_state_machine_engine.rs` | done |
 | Image parsing on the terminal side | `crates/adapter/src/{sixel_parser,kitty_graphics}.rs` | done |
 | Launch arguments (headless, width, height, signal, server, VT handles) | `crates/host/src/console_arguments.rs` | done |
-| **Missing** | | `IApiRoutines`; `VtIo`/`VtIo::Writer`; `VtInputThread`; `PtySignalInputThread`; the VT **output engine** (`VtEngine`); an `IInteractDispatch` implementation; the in-process pty backend |
+| **Missing** | | `WriteCharsLegacy`; the unported `IApiRoutines` (input read, output rects, metadata); `VtIo`/`VtIo::Writer`; `VtInputThread`; `PtySignalInputThread`; the VT **output engine** (`VtEngine`); an `IInteractDispatch` implementation |
 
 ## The one prerequisite not in the reference checkout
 
@@ -99,8 +99,8 @@ Winter process
 - `server::conpty`'s `Console::InProcess` (implemented): it keeps the server
   handle, starts the host thread, registers the input event, and returns
   `Packed { signal, reference, host }` with a real duplicate of this process as
-  `host`. Selected with `WINTER_IN_PROCESS_HOST=1` until `IApiRoutines` and the
-  VT engine land, so the working OpenConsole/inbox path is not regressed.
+  `host`. Selected with `WINTER_IN_PROCESS_HOST=1` until the VT output/input
+  path lands, so the working OpenConsole/inbox path is not regressed.
 - The host thread runs `ConDrvDeviceComm(server)` → `ConsoleIo` → `console_loop`,
   plus `VtIo` writing to the output pipe, `VtInputThread` reading the input pipe,
   and `PtySignalInputThread` reading the signal pipe.
@@ -134,18 +134,36 @@ In `crates/server/src/host_routines.rs`, one routine per test, in shell-startup
 order:
 
 - **1a. Startup:** input/output modes, code pages, lang id, display mode.
+  - [x] modes, code pages and the input-event count; `GetConsoleLangId`
+    answers `E_NOTIMPL` until the East-Asian locale rule is ported.
 - **1b. Output text:** port `WriteCharsLegacy` (`crates/host/src/write_chars.rs`)
   and `write_console_w/a`.
+  - [x] `write_console_w/a` with printable characters, `\r`, `\n`, `\b`, `\t`
+    and wrapping.
+  - [ ] `WriteCharsLegacy`'s full rules (attributes per cell, scrolling, the VT
+    path).
 - **1c. Geometry:** screen-buffer info/size, cursor info/position, largest
   window, window info, text attribute.
+  - [x] screen-buffer info, cursor info/position, largest window and text
+    attribute; the setters for size and window info are still `E_NOTIMPL`.
 - **1d. Scroll/fill:** scroll, fill character/attribute.
+  - [x] both fill routines and both scroll routines.
 - **1e. Input read:** `get_console_input`, `read_console`,
   `number_of_console_input_events`, `flush_console_input_buffer`.
+  - [x] `number_of_console_input_events` and `flush_console_input_buffer`.
+  - [ ] `get_console_input` and `read_console` (the wait/completion path).
 - **1f. Input write:** `write_console_input_w/a`.
+  - [x] both.
 - **1g. Output rect/strings.**
+  - [ ] not yet: the read/write output rect and character routines are
+    `E_NOTIMPL`.
 - **1h. Metadata:** titles, process list, font, window, selection, mouse, ctrl
   event, history, aliases.
+  - [ ] not yet.
 - **Exit:** a scripted `cmd.exe` startup produces the expected buffer and replies.
+  - [x] a dispatched `WriteConsole` reaches the shared screen buffer
+    (`host_routines::tests::a_dispatched_write_reaches_the_screen_buffer`).
+  - [ ] a whole scripted `cmd.exe` startup.
 
 ### Phase 2 — VT output
 

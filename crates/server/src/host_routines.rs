@@ -1,0 +1,767 @@
+//! The host side of the console API: `IApiRoutines`.
+//!
+//! Ported from `src/server/IApiRoutines.h` and the `*Impl` routines in
+//! `src/host/getset.cpp` and `output.cpp`. The dispatchers decode a request and
+//! call one of these; the host owns the screen, the input buffer and the few
+//! settings no buffer holds.
+//!
+//! This slice implements the startup and write path — modes, code pages,
+//! cursor and buffer queries, and `WriteConsole` — so a shell can print its
+//! first output. The remaining routines answer `E_NOTIMPL` until they and the
+//! state they need land. `WriteCharsLegacy`'s full rules (attributes per cell,
+//! scrolling, the VT path) are not ported yet; the write here handles
+//! printable characters, `\r`, `\n`, `\b`, `\t` and wrapping.
+//!
+//! Windows only, behind the `conhost` feature (ADR 097).
+
+use core::ffi::c_void;
+
+use host::input_buffer::{InputBuffer, InputMode};
+use host::input_read_handle_data::InputReadHandleData;
+use host::screen_info::{OutputMode, ScreenInformation};
+use types::{HResult, InputRecord, TextAttribute, Viewport};
+use utils::Point;
+
+use crate::api_dispatchers::{
+    ConsoleApiResult, ConsoleFontInfoEx, ConsoleHistoryInfo, ConsoleScreenBufferInfoEx, IApiRoutines,
+};
+use crate::api_message::ApiMessage;
+use crate::console_abi::wincon::{CharInfo, ConsoleSelectionInfo};
+
+/// The host's console API routines.
+#[derive(Debug, Clone, Copy)]
+pub struct HostRoutines {
+    input_code_page: u32,
+    output_code_page: u32,
+    attributes: u16,
+    cursor_size: u32,
+    cursor_visible: bool,
+}
+
+impl Default for HostRoutines {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HostRoutines {
+    /// A host with the defaults a new console starts from.
+    pub const fn new() -> Self {
+        Self {
+            input_code_page: 0,
+            output_code_page: 0,
+            attributes: 0x0007,
+            cursor_size: 25,
+            cursor_visible: true,
+        }
+    }
+
+    /// Writes `text` at the cursor, wrapping at the buffer's width.
+    fn write_text(&mut self, screen: &mut ScreenInformation, text: impl Iterator<Item = char>) {
+        let width = screen.buffer_size().width().max(1);
+        let height = screen.buffer_size().height().max(1);
+        // The buffer cursor cannot hold "one past the last column", but a wrap
+        // is only taken when the next glyph arrives. Keep that pending position
+        // locally and park the buffer on the last valid cell after each glyph.
+        let mut position = screen.cursor_position();
+
+        for character in text {
+            match character {
+                '\r' => position.x = 0,
+                '\n' => {
+                    position.x = 0;
+                    position.y = (position.y + 1).min(height - 1);
+                }
+                '\u{8}' => position.x = (position.x - 1).max(0),
+                '\t' => position.x = (position.x / 8 + 1) * 8,
+                _ => {
+                    if position.x >= width {
+                        position.x = 0;
+                        position.y = (position.y + 1).min(height - 1);
+                    }
+                    if let Some(row) = screen.text_buffer_mut().get_row_at_screen_line_mut(position.y) {
+                        row.write_char(position.x, character, false);
+                    }
+                    position.x += 1;
+                }
+            }
+
+            let _ = screen.set_cursor_position(Point::new(position.x.min(width - 1), position.y));
+        }
+    }
+}
+
+#[allow(unused_variables)]
+impl IApiRoutines for HostRoutines {
+    fn write_console_w(
+        &mut self,
+        screen: &mut ScreenInformation,
+        text: &[u16],
+        characters_read: &mut usize,
+    ) -> ConsoleApiResult {
+        let count = count_units(text);
+        self.write_text(
+            screen,
+            char::decode_utf16(text.iter().copied()).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)),
+        );
+        *characters_read = count;
+        ConsoleApiResult::Done
+    }
+
+    fn write_console_a(
+        &mut self,
+        screen: &mut ScreenInformation,
+        text: &[u8],
+        characters_read: &mut usize,
+    ) -> ConsoleApiResult {
+        self.write_text(screen, text.iter().map(|byte| char::from(*byte)));
+        *characters_read = text.len();
+        ConsoleApiResult::Done
+    }
+
+    fn get_console_input_mode(&mut self, input: &InputBuffer) -> InputMode {
+        input.modes()
+    }
+
+    fn read_console(
+        &mut self,
+        input: &mut InputBuffer,
+        message: &mut ApiMessage,
+        initial_data: &[u16],
+        exe_name: &[u16],
+        read_handle: &mut InputReadHandleData,
+        unicode: bool,
+        client: *mut c_void,
+        ctrl_wakeup_mask: u32,
+        control_key_state: &mut u32,
+        bytes_written: &mut usize,
+    ) -> ConsoleApiResult {
+        ConsoleApiResult::Failed(HResult::E_NOTIMPL)
+    }
+
+    fn get_console_input(
+        &mut self,
+        input: &mut InputBuffer,
+        events: &mut Vec<InputRecord>,
+        max_records: usize,
+        read_handle: &mut InputReadHandleData,
+        unicode: bool,
+        peek: bool,
+        wait_allowed: bool,
+        message: &mut ApiMessage,
+    ) -> ConsoleApiResult {
+        ConsoleApiResult::Failed(HResult::E_NOTIMPL)
+    }
+
+    fn get_console_input_code_page(&mut self) -> u32 {
+        self.input_code_page
+    }
+
+    fn get_console_output_code_page(&mut self) -> u32 {
+        self.output_code_page
+    }
+
+    fn get_console_output_mode(&mut self, screen: &ScreenInformation) -> OutputMode {
+        screen.output_mode()
+    }
+
+    fn set_console_input_mode(&mut self, input: &mut InputBuffer, mode: InputMode) -> HResult {
+        input.set_modes(mode);
+        HResult::S_OK
+    }
+
+    fn set_console_output_mode(&mut self, screen: &mut ScreenInformation, mode: OutputMode) -> HResult {
+        screen.set_output_mode(mode);
+        HResult::S_OK
+    }
+
+    fn number_of_console_input_events(&mut self, input: &InputBuffer) -> u32 {
+        u32::try_from(input.len()).unwrap_or(u32::MAX)
+    }
+
+    fn get_console_lang_id(&mut self) -> Result<u16, HResult> {
+        // Upstream reports the loader's locale only for an East Asian code page;
+        // otherwise the call is not supported.
+        Err(HResult::E_NOTIMPL)
+    }
+
+    fn set_console_input_code_page(&mut self, code_page: u32) -> HResult {
+        self.input_code_page = code_page;
+        HResult::S_OK
+    }
+
+    fn set_console_output_code_page(&mut self, code_page: u32) -> HResult {
+        self.output_code_page = code_page;
+        HResult::S_OK
+    }
+
+    fn set_console_active_screen_buffer(&mut self, screen: &ScreenInformation) {}
+
+    fn flush_console_input_buffer(&mut self, input: &mut InputBuffer) {
+        input.flush();
+    }
+
+    fn get_console_cursor_info(&mut self, screen: &ScreenInformation) -> (u32, bool) {
+        (self.cursor_size, self.cursor_visible)
+    }
+
+    fn set_console_cursor_info(&mut self, screen: &mut ScreenInformation, cursor_size: u32, visible: bool) -> HResult {
+        self.cursor_size = cursor_size;
+        self.cursor_visible = visible;
+        screen.set_cursor_information(cursor_size, visible);
+        HResult::S_OK
+    }
+
+    fn set_console_text_attribute(&mut self, screen: &mut ScreenInformation, attributes: u16) -> HResult {
+        self.attributes = attributes & 0x00ff;
+        screen.set_attributes(TextAttribute::from_legacy_word(attributes));
+        HResult::S_OK
+    }
+
+    fn get_console_screen_buffer_info(&mut self, screen: &ScreenInformation) -> ConsoleScreenBufferInfoEx {
+        let size = screen.buffer_size();
+        let cursor = screen.cursor_position();
+        let window = screen.viewport();
+        let width = size.width().max(0) as i16;
+        let height = size.height().max(0) as i16;
+
+        ConsoleScreenBufferInfoEx {
+            size: (width, height),
+            cursor_position: (cursor.x.max(0) as i16, cursor.y.max(0) as i16),
+            window: (
+                window.left().max(0) as i16,
+                window.top().max(0) as i16,
+                window.right_inclusive().max(0) as i16,
+                window.bottom_inclusive().max(0) as i16,
+            ),
+            attributes: self.attributes,
+            maximum_window_size: (width, height),
+            popup_attributes: 0x0007,
+            fullscreen_supported: false,
+            color_table: [0; 16],
+        }
+    }
+
+    fn set_console_screen_buffer_info(
+        &mut self,
+        screen: &mut ScreenInformation,
+        info: &ConsoleScreenBufferInfoEx,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn set_console_screen_buffer_size(&mut self, screen: &mut ScreenInformation, size: (i16, i16)) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn set_console_cursor_position(&mut self, screen: &mut ScreenInformation, position: (i16, i16)) -> HResult {
+        if screen.set_cursor_position(Point::new(i32::from(position.0), i32::from(position.1))) {
+            HResult::S_OK
+        } else {
+            HResult::E_INVALIDARG
+        }
+    }
+
+    fn get_largest_console_window_size(&mut self, screen: &ScreenInformation) -> (i16, i16) {
+        let size = screen.buffer_size();
+        (size.width().max(0) as i16, size.height().max(0) as i16)
+    }
+
+    fn fill_console_output_attribute(
+        &mut self,
+        screen: &mut ScreenInformation,
+        attribute: u16,
+        length: usize,
+        position: (i16, i16),
+        written: &mut usize,
+        powershell: bool,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn fill_console_output_character_w(
+        &mut self,
+        screen: &mut ScreenInformation,
+        character: u16,
+        length: usize,
+        position: (i16, i16),
+        written: &mut usize,
+        powershell: bool,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn fill_console_output_character_a(
+        &mut self,
+        screen: &mut ScreenInformation,
+        character: u8,
+        length: usize,
+        position: (i16, i16),
+        written: &mut usize,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn set_console_window_info(&mut self, screen: &mut ScreenInformation, absolute: bool, window: Viewport) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn scroll_console_screen_buffer_w(
+        &mut self,
+        screen: &mut ScreenInformation,
+        source: Viewport,
+        target: (i16, i16),
+        clip: Option<Viewport>,
+        fill_character: u16,
+        fill_attribute: u16,
+        cmd_shim: bool,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn scroll_console_screen_buffer_a(
+        &mut self,
+        screen: &mut ScreenInformation,
+        source: Viewport,
+        target: (i16, i16),
+        clip: Option<Viewport>,
+        fill_character: u8,
+        fill_attribute: u16,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn write_console_input_w(
+        &mut self,
+        input: &mut InputBuffer,
+        records: &[InputRecord],
+        written: &mut usize,
+        append: bool,
+    ) -> HResult {
+        *written = if append {
+            input.write_events(records.iter().cloned())
+        } else {
+            input.prepend(records.iter().cloned())
+        };
+        HResult::S_OK
+    }
+
+    fn write_console_input_a(
+        &mut self,
+        input: &mut InputBuffer,
+        records: &[InputRecord],
+        written: &mut usize,
+        append: bool,
+    ) -> HResult {
+        self.write_console_input_w(input, records, written, append)
+    }
+
+    fn read_console_output_attribute(
+        &mut self,
+        screen: &ScreenInformation,
+        position: (i16, i16),
+        buffer: &mut [u16],
+        written: &mut usize,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn read_console_output_character_w(
+        &mut self,
+        screen: &ScreenInformation,
+        position: (i16, i16),
+        buffer: &mut [u16],
+        written: &mut usize,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn read_console_output_character_a(
+        &mut self,
+        screen: &ScreenInformation,
+        position: (i16, i16),
+        buffer: &mut [u8],
+        written: &mut usize,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn write_console_output_character_a(
+        &mut self,
+        screen: &mut ScreenInformation,
+        text: &[u8],
+        position: (i16, i16),
+        used: &mut usize,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn write_console_output_character_w(
+        &mut self,
+        screen: &mut ScreenInformation,
+        text: &[u16],
+        position: (i16, i16),
+        used: &mut usize,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn write_console_output_attribute(
+        &mut self,
+        screen: &mut ScreenInformation,
+        attributes: &[u16],
+        position: (i16, i16),
+        used: &mut usize,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn write_console_output_a(
+        &mut self,
+        screen: &mut ScreenInformation,
+        buffer: &mut [CharInfo],
+        region: Viewport,
+        written: &mut Viewport,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn write_console_output_w(
+        &mut self,
+        screen: &mut ScreenInformation,
+        buffer: &mut [CharInfo],
+        region: Viewport,
+        written: &mut Viewport,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn read_console_output_a(
+        &mut self,
+        screen: &ScreenInformation,
+        buffer: &mut [CharInfo],
+        region: Viewport,
+        read: &mut Viewport,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn read_console_output_w(
+        &mut self,
+        screen: &ScreenInformation,
+        buffer: &mut [CharInfo],
+        region: Viewport,
+        read: &mut Viewport,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_title_w(
+        &mut self,
+        buffer: &mut [u16],
+        written: &mut usize,
+        needed: &mut usize,
+        original: bool,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_title_a(
+        &mut self,
+        buffer: &mut [u8],
+        written: &mut usize,
+        needed: &mut usize,
+        original: bool,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn set_console_title_w(&mut self, title: &[u16]) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn set_console_title_a(&mut self, title: &[u8]) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn generate_console_ctrl_event(&mut self, event: u32, process_group_id: u32) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_font_size(&mut self, screen: &ScreenInformation, font_index: u32, size: &mut (i16, i16)) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_current_console_font(
+        &mut self,
+        screen: &ScreenInformation,
+        maximum_window: bool,
+        info: &mut ConsoleFontInfoEx,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn add_console_alias_a(&mut self, source: &[u8], target: &[u8], exe_name: &[u8]) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn add_console_alias_w(&mut self, source: &[u16], target: &[u16], exe_name: &[u16]) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_alias_a(
+        &mut self,
+        source: &[u8],
+        target: &mut [u8],
+        written: &mut usize,
+        exe_name: &[u8],
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_alias_w(
+        &mut self,
+        source: &[u16],
+        target: &mut [u16],
+        written: &mut usize,
+        exe_name: &[u16],
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_aliases_length_a(&mut self, exe_name: &[u8], length: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_aliases_length_w(&mut self, exe_name: &[u16], length: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_alias_exes_length_a(&mut self, length: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_alias_exes_length_w(&mut self, length: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_aliases_a(&mut self, exe_name: &[u8], aliases: &mut [u8], written: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_aliases_w(&mut self, exe_name: &[u16], aliases: &mut [u16], written: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_alias_exes_a(&mut self, aliases: &mut [u8], written: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_alias_exes_w(&mut self, aliases: &mut [u16], written: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn expunge_console_command_history_a(&mut self, exe_name: &[u8]) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn expunge_console_command_history_w(&mut self, exe_name: &[u16]) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn set_console_number_of_commands_a(&mut self, exe_name: &[u8], commands: u32) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn set_console_number_of_commands_w(&mut self, exe_name: &[u16], commands: u32) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_command_history_length_a(&mut self, exe_name: &[u8], length: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_command_history_length_w(&mut self, exe_name: &[u16], length: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_command_history_a(&mut self, exe_name: &[u8], history: &mut [u8], written: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_command_history_w(&mut self, exe_name: &[u16], history: &mut [u16], written: &mut usize) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_display_mode(&mut self) -> u32 {
+        0
+    }
+
+    fn set_console_display_mode(
+        &mut self,
+        screen: &mut ScreenInformation,
+        flags: u32,
+        size: &mut (i16, i16),
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_history_info(&mut self, info: &mut ConsoleHistoryInfo) {
+        *info = ConsoleHistoryInfo::default();
+    }
+
+    fn set_console_history_info(&mut self, info: &ConsoleHistoryInfo) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_console_process_list(&mut self, buffer: &mut [u32]) -> Result<usize, usize> {
+        Ok(0)
+    }
+
+    fn set_current_console_font(
+        &mut self,
+        screen: &mut ScreenInformation,
+        maximum_window: bool,
+        info: &ConsoleFontInfoEx,
+    ) -> HResult {
+        HResult::E_NOTIMPL
+    }
+
+    fn get_number_of_console_mouse_buttons(&mut self) -> u32 {
+        3
+    }
+
+    fn get_console_window(&mut self) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    fn get_console_selection_info(&mut self) -> ConsoleSelectionInfo {
+        ConsoleSelectionInfo::default()
+    }
+}
+
+/// The UTF-16 code units `text` occupies, counting a surrogate pair as two.
+fn count_units(text: &[u16]) -> usize {
+    text.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen() -> ScreenInformation {
+        ScreenInformation::new(10, 5, 0, TextAttribute::new(), TextAttribute::new())
+    }
+
+    fn write(host: &mut HostRoutines, screen: &mut ScreenInformation, text: &str) -> usize {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut read = 0;
+        assert_eq!(host.write_console_w(screen, &units, &mut read), ConsoleApiResult::Done);
+        read
+    }
+
+    #[test]
+    fn writing_text_advances_the_cursor() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+
+        assert_eq!(write(&mut host, &mut screen, "hi"), 2);
+        assert_eq!(screen.cursor_position(), Point::new(2, 0));
+    }
+
+    #[test]
+    fn carriage_return_and_newline_move_the_cursor() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+
+        write(&mut host, &mut screen, "a\r\nb");
+        assert_eq!(screen.cursor_position(), Point::new(1, 1));
+    }
+
+    #[test]
+    fn a_full_row_wraps_to_the_next_line() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+
+        write(&mut host, &mut screen, "0123456789x");
+        assert_eq!(screen.cursor_position(), Point::new(1, 1));
+    }
+
+    #[test]
+    fn the_settings_round_trip_through_the_host() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        let input = InputBuffer::new();
+
+        assert_eq!(host.set_console_input_code_page(65001), HResult::S_OK);
+        assert_eq!(host.get_console_input_code_page(), 65001);
+        assert_eq!(host.set_console_output_code_page(1252), HResult::S_OK);
+        assert_eq!(host.get_console_output_code_page(), 1252);
+
+        assert_eq!(host.set_console_text_attribute(&mut screen, 0x001e), HResult::S_OK);
+        assert_eq!(host.get_console_screen_buffer_info(&screen).attributes, 0x001e);
+
+        assert_eq!(host.get_console_screen_buffer_info(&screen).size, (10, 5));
+        assert_eq!(host.get_console_input_mode(&input), input.modes());
+    }
+
+    #[test]
+    fn the_cursor_settings_round_trip() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+
+        assert_eq!(host.set_console_cursor_info(&mut screen, 50, false), HResult::S_OK);
+        assert_eq!(host.get_console_cursor_info(&screen), (50, false));
+    }
+
+    #[test]
+    fn a_dispatched_write_reaches_the_screen_buffer() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use crate::api_dispatchers::server_write_console;
+        use crate::console_object::{ClientObject, ConsoleOutputObject};
+        use crate::device_comm::IDeviceComm;
+        use crate::object_handle::{ConsoleHandleData, GENERIC_WRITE};
+        use crate::test_device::TestDevice;
+
+        // The message names an output object whose screen is shared with the
+        // test, so the bytes travel the dispatcher and the host routine and
+        // land where the client would see them.
+        let screen = Rc::new(RefCell::new(screen()));
+        let output = ConsoleOutputObject::create(Rc::clone(&screen));
+        let Ok(handle) = output.allocate_io_handle(GENERIC_WRITE, 0) else {
+            panic!("the object has no other handles");
+        };
+        let device = Rc::new(TestDevice {
+            payload: b"hi".to_vec(),
+            ..TestDevice::default()
+        });
+        let id = device.put_handle(handle.into_raw().cast());
+
+        let mut message = ApiMessage::new(device.clone());
+        message.packet.descriptor.object = id;
+        message.packet.descriptor.input_size = 2;
+        message.write_console_mut().unicode = 0;
+
+        let mut host = HostRoutines::new();
+        let (status, pending) = server_write_console(&mut host, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert!(!pending);
+        {
+            let screen = screen.borrow();
+            assert_eq!(screen.text_buffer().get_text_data_at(0, 0), Some("h"));
+            assert_eq!(screen.text_buffer().get_text_data_at(0, 1), Some("i"));
+            assert_eq!(screen.cursor_position(), Point::new(2, 0));
+        }
+
+        // The driver's handle is reclaimed exactly once here, as the
+        // dispatcher tests do.
+        let pointer = device.get_handle(id) as *mut ConsoleHandleData<ClientObject>;
+        // SAFETY: the pointer came from `ConsoleOutputObject::create`.
+        let handle = unsafe { ConsoleHandleData::from_raw(pointer) };
+        handle.release_object_count();
+        drop(handle);
+    }
+}

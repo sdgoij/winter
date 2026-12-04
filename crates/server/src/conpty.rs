@@ -49,11 +49,13 @@ use host::console_information::ConsoleInformation;
 use host::delegation_config::DelegationPair;
 
 #[cfg(feature = "conhost")]
+use crate::api_table::ApiTable;
+#[cfg(feature = "conhost")]
 use crate::condrv_device_comm::ConDrvDeviceComm;
 #[cfg(feature = "conhost")]
 use crate::console_abi::condrv::CdIoServerInformation;
 #[cfg(feature = "conhost")]
-use crate::console_defaults::{DefaultSettings, NoIoHost, NoScreenBuffers, NotImplementedApi};
+use crate::console_defaults::{DefaultSettings, NoIoHost, NoScreenBuffers};
 #[cfg(feature = "conhost")]
 use crate::console_io::ConsoleIo;
 #[cfg(feature = "conhost")]
@@ -62,6 +64,8 @@ use crate::console_loop::run;
 use crate::console_object::ClientObject;
 #[cfg(feature = "conhost")]
 use crate::device_comm::IDeviceComm;
+#[cfg(feature = "conhost")]
+use crate::host_routines::HostRoutines;
 #[cfg(feature = "conhost")]
 use crate::process_list::ConsoleProcessList;
 #[cfg(feature = "conhost")]
@@ -795,9 +799,12 @@ fn run_in_process_host(
         io_host: &mut io_host,
         handoff: None,
     };
-    let mut api = NotImplementedApi;
+    // The sorter's entries are bound to the host routines here, the way
+    // upstream's `s_ConsoleDispatchTable` names a `Server*` dispatcher per row.
+    let mut api = HostRoutines::new();
+    let mut table = ApiTable::new(&mut api);
 
-    let _ = run(&device, &mut api, &mut io);
+    let _ = run(&device, &mut table, &mut io);
 }
 
 /// A real handle to this process for `Packed.host`. The pseudo-handle would mean

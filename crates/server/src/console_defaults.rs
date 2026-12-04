@@ -1,9 +1,9 @@
 //! Default providers for the in-process console host.
 //!
 //! The in-process host in [`conpty`](crate::conpty) needs a `SettingsSource`, a
-//! `ScreenBufferFactory`, an `IoHostRoutines` and an `ApiRoutines`. The real
-//! settings pipeline, screen-buffer factory and API host are the application's
-//! and are still being ported; these are the defaults it runs with until then.
+//! `ScreenBufferFactory` and an `IoHostRoutines`. The real settings pipeline and
+//! screen-buffer factory are still being ported; these are the defaults it runs
+//! with until then. The API host is [`HostRoutines`](crate::host_routines::HostRoutines).
 //!
 //! Windows only, behind the `conhost` feature (ADR 097).
 
@@ -14,7 +14,6 @@ use host::registry::ConsoleSettings;
 use types::{HResult, NtStatus};
 
 use crate::api_message::ApiMessage;
-use crate::api_sorter::{ApiRoutines, ConsoleApiRoutine};
 use crate::console_abi::condrv::CdCreateObjectInformation;
 use crate::console_abi::conmsgl2::ConsoleCreateScreenBufferMsg;
 use crate::console_object::{ClientObject, ConsoleOutputObject, ScreenBufferFactory};
@@ -65,16 +64,5 @@ pub struct NoIoHost;
 impl IoHostRoutines for NoIoHost {
     fn remove_console(&mut self, _: &ConsoleProcessHandle<ClientObject>) -> HResult {
         HResult::S_OK
-    }
-}
-
-/// Answers every console API routine with `E_NOTIMPL`. The host boundary is
-/// ported in Phase 1; until then the in-process host can create a console but
-/// cannot serve its API calls.
-pub struct NotImplementedApi;
-
-impl ApiRoutines for NotImplementedApi {
-    fn call(&mut self, _: ConsoleApiRoutine, _: &mut ApiMessage) -> (HResult, bool) {
-        (HResult::E_NOTIMPL, false)
     }
 }

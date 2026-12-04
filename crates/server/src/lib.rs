@@ -49,8 +49,12 @@
 //!   console host's IO loop drives (Windows, `conhost`)
 //! - [`console_loop`] — the IO loop itself: read a driver request, serve it and
 //!   complete it until a handoff or a disconnect (Windows, `conhost`)
-//! - [`console_defaults`] — the default providers the in-process host runs with
-//!   until the settings, factory and API host are ported (Windows, `conhost`)
+//! - [`console_defaults`] — the default settings, factory and IO providers the
+//!   in-process host runs with until the real pipeline is ported (Windows,
+//!   `conhost`)
+//! - [`host_routines`] — `HostRoutines`, the `IApiRoutines` implementation
+//!   (modes, code pages, cursor and buffer queries, `WriteConsole`) (Windows,
+//!   `conhost`)
 //! - [`pty`] — the pty façade: `PtySize`, `PtyCommand` and the platform `Pty`
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client, and
 //!   `IDeviceComm`, the console driver endpoint
@@ -86,6 +90,9 @@ pub mod device_handle;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod entrypoints;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod host_routines;
 #[cfg(unix)]
 #[allow(unsafe_code)]
 mod posix_pty;
