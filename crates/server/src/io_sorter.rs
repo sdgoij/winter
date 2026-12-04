@@ -33,22 +33,22 @@ pub trait IoRoutines {
     /// `ConsoleDispatchRequest`, a user-defined IO that carries a console API
     /// request.
     fn console_dispatch_request<'message>(
-        &self,
+        &mut self,
         api: &mut dyn ApiRoutines,
         message: &'message mut ApiMessage,
     ) -> IoReply<'message>;
 
     /// `ConsoleHandleConnectionRequest`.
-    fn console_handle_connection_request<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message>;
+    fn console_handle_connection_request<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message>;
 
     /// `ConsoleClientDisconnectRoutine`.
-    fn console_client_disconnect_routine<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message>;
+    fn console_client_disconnect_routine<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message>;
 
     /// `ConsoleCreateObject`.
-    fn console_create_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message>;
+    fn console_create_object<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message>;
 
     /// `ConsoleCloseObject`.
-    fn console_close_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message>;
+    fn console_close_object<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message>;
 }
 
 /// Completes a raw read or write through one layer-1 routine, as upstream does
@@ -75,7 +75,7 @@ impl IoSorter {
     /// descriptor's function code.
     pub fn service_io_operation<'message>(
         api: &mut dyn ApiRoutines,
-        io: &dyn IoRoutines,
+        io: &mut dyn IoRoutines,
         message: &'message mut ApiMessage,
     ) -> IoReply<'message> {
         message.state = ApiMessageState::default();
@@ -153,7 +153,7 @@ mod tests {
 
     impl IoRoutines for RecordingIo {
         fn console_dispatch_request<'message>(
-            &self,
+            &mut self,
             _: &mut dyn ApiRoutines,
             message: &'message mut ApiMessage,
         ) -> IoReply<'message> {
@@ -161,22 +161,28 @@ mod tests {
             Some(message)
         }
 
-        fn console_handle_connection_request<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
+        fn console_handle_connection_request<'message>(
+            &mut self,
+            message: &'message mut ApiMessage,
+        ) -> IoReply<'message> {
             self.calls.borrow_mut().push("connect");
             Some(message)
         }
 
-        fn console_client_disconnect_routine<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
+        fn console_client_disconnect_routine<'message>(
+            &mut self,
+            message: &'message mut ApiMessage,
+        ) -> IoReply<'message> {
             self.calls.borrow_mut().push("disconnect");
             Some(message)
         }
 
-        fn console_create_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
+        fn console_create_object<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
             self.calls.borrow_mut().push("create");
             Some(message)
         }
 
-        fn console_close_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
+        fn console_close_object<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
             self.calls.borrow_mut().push("close");
             Some(message)
         }
@@ -212,12 +218,12 @@ mod tests {
     fn the_preamble_clears_the_message_and_keeps_the_identifier() {
         let device = Rc::new(TestDevice::default());
         let mut api = RecordingApi::default();
-        let io = RecordingIo::default();
+        let mut io = RecordingIo::default();
         let mut message = request(&device, 0xffff_ffff);
         message.state.write_offset = 5;
         message.complete.io_status.information = 9;
 
-        let reply = IoSorter::service_io_operation(&mut api, &io, &mut message);
+        let reply = IoSorter::service_io_operation(&mut api, &mut io, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.state, ApiMessageState::default());
@@ -245,10 +251,10 @@ mod tests {
         for (function, expected) in cases {
             let device = Rc::new(TestDevice::default());
             let mut api = RecordingApi::default();
-            let io = RecordingIo::default();
+            let mut io = RecordingIo::default();
             let mut message = request(&device, function);
 
-            let reply = IoSorter::service_io_operation(&mut api, &io, &mut message);
+            let reply = IoSorter::service_io_operation(&mut api, &mut io, &mut message);
 
             assert!(reply.is_some());
             assert_eq!(*io.calls.borrow(), vec![expected]);
@@ -260,12 +266,12 @@ mod tests {
     fn a_raw_write_becomes_a_write_console_request() {
         let device = Rc::new(TestDevice::default());
         let mut api = RecordingApi::default();
-        let io = RecordingIo::default();
+        let mut io = RecordingIo::default();
         let mut message = request(&device, CONSOLE_IO_RAW_WRITE);
         message.body_l1_mut().write_console.num_bytes = 123;
         message.body_l1_mut().write_console.unicode = 1;
 
-        let reply = IoSorter::service_io_operation(&mut api, &io, &mut message);
+        let reply = IoSorter::service_io_operation(&mut api, &mut io, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(api.calls, vec![ConsoleApiRoutine::ServerWriteConsole]);
@@ -278,11 +284,11 @@ mod tests {
     fn a_raw_read_becomes_a_read_console_request_with_ctrl_z() {
         let device = Rc::new(TestDevice::default());
         let mut api = RecordingApi::default();
-        let io = RecordingIo::default();
+        let mut io = RecordingIo::default();
         let mut message = request(&device, CONSOLE_IO_RAW_READ);
         message.body_l1_mut().read_console.num_bytes = 123;
 
-        let reply = IoSorter::service_io_operation(&mut api, &io, &mut message);
+        let reply = IoSorter::service_io_operation(&mut api, &mut io, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(api.calls, vec![ConsoleApiRoutine::ServerReadConsole]);
@@ -299,10 +305,10 @@ mod tests {
             pending: true,
             ..RecordingApi::default()
         };
-        let io = RecordingIo::default();
+        let mut io = RecordingIo::default();
         let mut message = request(&device, CONSOLE_IO_RAW_READ);
 
-        let reply = IoSorter::service_io_operation(&mut api, &io, &mut message);
+        let reply = IoSorter::service_io_operation(&mut api, &mut io, &mut message);
 
         assert!(reply.is_none());
         assert_eq!(api.calls, vec![ConsoleApiRoutine::ServerReadConsole]);
@@ -312,10 +318,10 @@ mod tests {
     fn a_raw_flush_reaches_the_flush_routine() {
         let device = Rc::new(TestDevice::default());
         let mut api = RecordingApi::default();
-        let io = RecordingIo::default();
+        let mut io = RecordingIo::default();
         let mut message = request(&device, CONSOLE_IO_RAW_FLUSH);
 
-        let reply = IoSorter::service_io_operation(&mut api, &io, &mut message);
+        let reply = IoSorter::service_io_operation(&mut api, &mut io, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(api.calls, vec![ConsoleApiRoutine::ServerFlushConsoleInputBuffer]);
@@ -329,10 +335,10 @@ mod tests {
             result: HResult::E_FAIL,
             ..RecordingApi::default()
         };
-        let io = RecordingIo::default();
+        let mut io = RecordingIo::default();
         let mut message = request(&device, CONSOLE_IO_RAW_WRITE);
 
-        let reply = IoSorter::service_io_operation(&mut api, &io, &mut message);
+        let reply = IoSorter::service_io_operation(&mut api, &mut io, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status().0, 0xC007_4005u32 as i32);

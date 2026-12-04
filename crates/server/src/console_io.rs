@@ -1,0 +1,224 @@
+//! `ConsoleIo` — the production [`IoRoutines`] implementation.
+//!
+//! [`IoSorter`](crate::io_sorter::IoSorter) routes a driver IO by its function
+//! code. This bundles the state the routines need — the attached processes, the
+//! console, the driver, the settings providers, the launch arguments, the
+//! delegation state, the current screen objects and the host routines a
+//! disconnect calls — and dispatches each kind to its `IoDispatchers` routine.
+//!
+//! A delegation handoff is not a reply. `ConsoleHandleConnectionRequest` returns
+//! `HandedOff`, and this implementation stores it for the application's IO loop
+//! to take with [`ConsoleIo::take_handoff`]. The loop then relays the signal
+//! pipe, waits for the client process and exits without answering the connect
+//! (ADR 098).
+//!
+//! Windows only, behind the `conhost` feature (ADR 097).
+
+use core::ffi::c_void;
+use std::rc::Rc;
+
+use host::console_arguments::ConsoleArguments;
+use host::console_information::ConsoleInformation;
+use host::console_setup::SettingsSource;
+use host::delegation_config::DelegationPair;
+
+use crate::api_message::ApiMessage;
+use crate::api_sorter::ApiRoutines;
+use crate::console_handoff::{ConnectionRequest, HandoffSuccess};
+use crate::console_object::{ClientObject, ConsoleInputObject, ConsoleOutputObject, ScreenBufferFactory};
+use crate::device_comm::IDeviceComm;
+use crate::io_dispatchers;
+use crate::io_dispatchers::{ConnectionContext, IoDispatchers, IoHostRoutines};
+use crate::io_sorter::{IoReply, IoRoutines};
+use crate::process_list::ConsoleProcessList;
+
+/// The console's IO state, implementing upstream's `IoDispatchers` table.
+pub struct ConsoleIo<'a> {
+    /// The console's attached processes.
+    pub processes: &'a mut ConsoleProcessList<ClientObject>,
+    /// The driver endpoint the session is served over.
+    pub device_comm: &'a dyn IDeviceComm,
+    /// The registry and shortcut providers.
+    pub settings_source: &'a mut dyn SettingsSource,
+    /// The host's launch arguments.
+    pub launch: &'a ConsoleArguments,
+    /// Whether the host runs on a desktop.
+    pub on_desktop: bool,
+    /// The console's input-available event.
+    pub input_event: *mut c_void,
+    /// Whether the session is interactive (`_isInteractiveUserSession`).
+    pub interactive: bool,
+    /// `globals.handoffTarget`: this process is already another's target.
+    pub handoff_target: bool,
+    /// The console and terminal a session may delegate to.
+    pub delegation_pair: DelegationPair,
+    /// `globals.defaultTerminalMarkerCheckRequired`.
+    pub default_terminal_marker_check_required: bool,
+    /// The console the session serves.
+    pub console: &'a mut ConsoleInformation,
+    /// The console's current input object, once created.
+    pub current_input: Option<Rc<ConsoleInputObject>>,
+    /// The console's current output object, once created.
+    pub current_output: Option<Rc<ConsoleOutputObject>>,
+    /// The factory a `NEW_OUTPUT` create request goes through.
+    pub screen_buffers: &'a mut dyn ScreenBufferFactory,
+    /// The host routines a disconnect calls.
+    pub io_host: &'a mut dyn IoHostRoutines,
+    handoff: Option<HandoffSuccess>,
+}
+
+impl ConsoleIo<'_> {
+    /// Takes the delegation handoff the last connect produced, leaving none.
+    ///
+    /// The caller must not answer that connect: it relays [`HandoffSuccess`]'s
+    /// signal pipe, waits for its client process and exits.
+    pub fn take_handoff(&mut self) -> Option<HandoffSuccess> {
+        self.handoff.take()
+    }
+}
+
+impl IoRoutines for ConsoleIo<'_> {
+    fn console_dispatch_request<'message>(
+        &mut self,
+        api: &mut dyn ApiRoutines,
+        message: &'message mut ApiMessage,
+    ) -> IoReply<'message> {
+        IoDispatchers::console_dispatch_request(api, message)
+    }
+
+    fn console_handle_connection_request<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
+        let mut context = ConnectionContext {
+            processes: &mut *self.processes,
+            device_comm: self.device_comm,
+            settings_source: &mut *self.settings_source,
+            launch: self.launch,
+            on_desktop: self.on_desktop,
+            input_event: self.input_event,
+            interactive: self.interactive,
+            handoff_target: self.handoff_target,
+            delegation_pair: self.delegation_pair,
+            default_terminal_marker_check_required: self.default_terminal_marker_check_required,
+            console: &mut *self.console,
+        };
+
+        match io_dispatchers::console_handle_connection_request(&mut context, message) {
+            ConnectionRequest::Served(message) => Some(message),
+            ConnectionRequest::HandedOff(success) => {
+                // `attempt_handoff` may have fallen back to conhost; keep the
+                // updated delegation state for the next connect.
+                self.delegation_pair = context.delegation_pair;
+                self.default_terminal_marker_check_required = context.default_terminal_marker_check_required;
+                self.handoff = Some(success);
+                None
+            }
+        }
+    }
+
+    fn console_client_disconnect_routine<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
+        Some(io_dispatchers::console_client_disconnect_routine(
+            &mut *self.io_host,
+            message,
+        ))
+    }
+
+    fn console_create_object<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
+        IoDispatchers::console_create_object(
+            message,
+            self.current_input.as_ref(),
+            self.current_output.as_ref(),
+            &mut *self.screen_buffers,
+        )
+    }
+
+    fn console_close_object<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
+        Some(IoDispatchers::console_close_object(message))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use host::console_setup::LinkSettings;
+    use host::registry::ConsoleSettings;
+    use types::{HResult, NtStatus};
+
+    use crate::console_abi::condrv::{CONSOLE_IO_CLOSE_OBJECT, CdCreateObjectInformation};
+    use crate::console_abi::conmsgl2::ConsoleCreateScreenBufferMsg;
+    use crate::process_handle::ConsoleProcessHandle;
+    use crate::test_device::TestDevice;
+
+    struct NoSettings;
+    impl SettingsSource for NoSettings {
+        fn globals(&mut self) -> ConsoleSettings {
+            ConsoleSettings::default()
+        }
+        fn defaults(&mut self) -> ConsoleSettings {
+            ConsoleSettings::default()
+        }
+        fn link(&mut self, _: &str, _: u32) -> Option<LinkSettings> {
+            None
+        }
+        fn for_title(&mut self, _: &str) -> ConsoleSettings {
+            ConsoleSettings::default()
+        }
+    }
+
+    struct NoFactory;
+    impl ScreenBufferFactory for NoFactory {
+        fn create_screen_buffer(
+            &mut self,
+            _: &mut ApiMessage,
+            _: &CdCreateObjectInformation,
+            _: &ConsoleCreateScreenBufferMsg,
+        ) -> Result<Rc<ConsoleOutputObject>, NtStatus> {
+            Err(NtStatus::UNSUCCESSFUL)
+        }
+    }
+
+    struct NoHost;
+    impl IoHostRoutines for NoHost {
+        fn remove_console(&mut self, _: &ConsoleProcessHandle<ClientObject>) -> HResult {
+            HResult::S_OK
+        }
+    }
+
+    #[test]
+    fn a_fresh_console_io_has_no_handoff_and_closes_a_null_object() {
+        let device = Rc::new(TestDevice::default());
+        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let mut console = ConsoleInformation::new();
+        let mut settings = NoSettings;
+        let mut factory = NoFactory;
+        let mut host = NoHost;
+        let launch = ConsoleArguments::new("", 0, 0);
+        let mut message = ApiMessage::new(device.clone());
+        message.packet.descriptor.function = CONSOLE_IO_CLOSE_OBJECT;
+
+        let mut io = ConsoleIo {
+            processes: &mut processes,
+            device_comm: device.as_ref(),
+            settings_source: &mut settings,
+            launch: &launch,
+            on_desktop: false,
+            input_event: core::ptr::null_mut(),
+            interactive: true,
+            handoff_target: false,
+            delegation_pair: DelegationPair::DEFAULT,
+            default_terminal_marker_check_required: false,
+            console: &mut console,
+            current_input: None,
+            current_output: None,
+            screen_buffers: &mut factory,
+            io_host: &mut host,
+            handoff: None,
+        };
+
+        assert!(io.take_handoff().is_none());
+
+        let reply = io.console_close_object(&mut message);
+
+        assert!(reply.is_some());
+        assert_eq!(message.reply_status(), NtStatus::SUCCESS);
+    }
+}

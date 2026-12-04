@@ -45,6 +45,8 @@
 //!   settings a new console begins with
 //! - [`console_handoff`] — `attemptHandoff`, which hands an interactive session
 //!   to its delegation target (Windows, `conhost`)
+//! - [`console_io`] — `ConsoleIo`, the production `IoRoutines` implementation a
+//!   console host's IO loop drives (Windows, `conhost`)
 //! - [`pty`] — the pty façade: `PtySize`, `PtyCommand` and the platform `Pty`
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client, and
 //!   `IDeviceComm`, the console driver endpoint
@@ -66,6 +68,9 @@ mod conpty;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod console_handoff;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod console_io;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod device_handle;

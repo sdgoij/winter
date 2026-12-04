@@ -5478,7 +5478,7 @@ mod tests {
         struct ForwardingIo;
         impl IoRoutines for ForwardingIo {
             fn console_dispatch_request<'message>(
-                &self,
+                &mut self,
                 api: &mut dyn SorterRoutines,
                 message: &'message mut ApiMessage,
             ) -> IoReply<'message> {
@@ -5486,24 +5486,24 @@ mod tests {
             }
 
             fn console_handle_connection_request<'message>(
-                &self,
+                &mut self,
                 message: &'message mut ApiMessage,
             ) -> IoReply<'message> {
                 Some(message)
             }
 
             fn console_client_disconnect_routine<'message>(
-                &self,
+                &mut self,
                 message: &'message mut ApiMessage,
             ) -> IoReply<'message> {
                 Some(message)
             }
 
-            fn console_create_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
+            fn console_create_object<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
                 Some(message)
             }
 
-            fn console_close_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
+            fn console_close_object<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
                 Some(message)
             }
         }
@@ -5522,7 +5522,8 @@ mod tests {
         };
         let mut api = ApiTable::new(&mut routines);
 
-        let reply = IoSorter::service_io_operation(&mut api, &ForwardingIo, &mut message);
+        let mut io = ForwardingIo;
+        let reply = IoSorter::service_io_operation(&mut api, &mut io, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.console_get_cp().code_page, 65001);

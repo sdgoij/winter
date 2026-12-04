@@ -1334,6 +1334,13 @@ data first, so the layouts are pinned by tests before any FFI is written.
   reports a handoff to the caller
   - Not ported: `HostSignalInputThread` (the caller relays the signal pipe) and
     the accessibility notifier
+- [x] `crates/server/src/console_io.rs` — `ConsoleIo`, the production
+  `IoRoutines` implementation: the five IO routines over the ported
+  dispatchers, the delegation state and the current screen objects they need,
+  and `take_handoff` for the caller's loop to relay and exit. `IoRoutines` now
+  takes `&mut self`
+  - Not ported: the IO loop itself (reading the driver, completing replies,
+    the input event), which remains the application's
 - [ ] the accessibility notifier — `NotifyWinEvent`/UIA, the server's remaining
   unported block. The IO thread and its events, the VT I/O object and
   `StartConsoleForCmdLine`'s child process are the application and pty layer's
