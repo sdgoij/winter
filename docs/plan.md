@@ -1238,13 +1238,16 @@ data first, so the layouts are pinned by tests before any FFI is written.
   emulator: `term::OutputStateMachineEngine` driving a `ConsoleVtDispatch` that
   applies print, C0, cursor movement, erasure, insertion/deletion, scrolling,
   SGR (through the adapter's shared graphics parser), the DECAWM/IRM/LNM/DECOM
-  modes, the DECSTBM scroll margins and the `?1049` alternate buffer (a buffer
-  swap whose switch `VtPaint` forwards to the terminal); it designates the
-  G0-G3 character sets and applies the GL/GR and single shifts through
+  modes, the DECSTBM/DECSLRM scroll margins and the `?1049` alternate buffer
+  (a buffer swap whose switch `VtPaint` forwards to the terminal); it designates
+  the G0-G3 character sets and applies the GL/GR and single shifts through
   `adapter::TerminalOutput`; it answers DSR
   (CPR/DECXCPR and the status reports), DA1/DA2/DA3 and DECREQTPARM into a
   reply queue the IO loop empties into the client's input buffer, as upstream's
-  `ReturnResponse` does; unported families record through `unhandled`
+  `ReturnResponse` does; DECRQSS answers SGR, DECSTBM, DECSLRM and DECSCA (the
+  rest with the error form), and S8C1T/S7C1T switch the replies between 8-bit
+  C1 controls and 7-bit escape sequences; unported families record through
+  `unhandled`
 - [x] `HostRoutines` shares one `Rc<RefCell<ConsoleInformation>>` with
   `ConsoleIo`, so a cooked read records into the console's own history
 - [x] `crates/host/src/vt_sequences.rs` — the VT output engine's primitive

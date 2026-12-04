@@ -19,6 +19,7 @@
 use core::ffi::c_void;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use buffer::OutputCell;
 use host::console_information::ConsoleInformation;
@@ -67,8 +68,8 @@ pub struct HostRoutines {
     passthrough: ImagePassthrough,
     /// The VT output parser for `ENABLE_VIRTUAL_TERMINAL_PROCESSING` writes.
     vt: ConsoleVt,
-    /// Responses (DSR/DA) the parser owes the client's input stream.
-    replies: Rc<RefCell<Vec<String>>>,
+    /// Responses (DSR/DA/DECRQSS) the parser owes the client's input stream.
+    replies: Arc<Mutex<Vec<String>>>,
 }
 
 impl Default for HostRoutines {
@@ -95,7 +96,7 @@ impl HostRoutines {
         ctrl: Rc<RefCell<CtrlEvents>>,
         images: Rc<RefCell<Vec<u8>>>,
     ) -> Self {
-        let replies = Rc::new(RefCell::new(Vec::new()));
+        let replies = Arc::new(Mutex::new(Vec::new()));
         Self {
             input_code_page: 0,
             output_code_page: 0,
@@ -106,15 +107,15 @@ impl HostRoutines {
             ctrl,
             images,
             passthrough: ImagePassthrough::new(),
-            vt: ConsoleVt::with_replies(Rc::clone(&replies)),
+            vt: ConsoleVt::with_replies(Arc::clone(&replies)),
             replies,
         }
     }
 
     /// The response queue the parser writes into; the IO loop empties it into
     /// the client's input buffer.
-    pub fn replies(&self) -> Rc<RefCell<Vec<String>>> {
-        Rc::clone(&self.replies)
+    pub fn replies(&self) -> Arc<Mutex<Vec<String>>> {
+        Arc::clone(&self.replies)
     }
 
     /// Splits image sequences out of `text`, queueing them for the terminal and
@@ -1579,7 +1580,10 @@ mod tests {
         let mut read = 0;
         let _ = host.write_console_w(&screen, &text, &mut read);
 
-        assert_eq!(&*host.replies().borrow(), &["\x1b[3;4R".to_string()]);
+        assert_eq!(
+            &*host.replies().lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            &["\x1b[3;4R".to_string()]
+        );
     }
 
     #[test]

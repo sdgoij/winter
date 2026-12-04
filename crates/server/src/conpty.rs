@@ -1569,7 +1569,7 @@ mod in_process_spike {
             current_output: None,
             ctrl: CtrlEvents::create(),
             images: Rc::new(RefCell::new(Vec::new())),
-            replies: Rc::new(RefCell::new(Vec::new())),
+            replies: Arc::new(Mutex::new(Vec::new())),
             screen_buffers: &mut factory,
             io_host: &mut io_host,
             handoff: None,

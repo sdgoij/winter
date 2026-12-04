@@ -157,6 +157,7 @@ mod tests {
     use core::cell::Cell;
     use core::ffi::c_void;
     use std::cell::RefCell;
+    use std::sync::{Arc, Mutex};
 
     use host::console_arguments::ConsoleArguments;
     use host::console_information::ConsoleInformation;
@@ -301,7 +302,7 @@ mod tests {
             current_output: None,
             ctrl: CtrlEvents::create(),
             images: Rc::new(RefCell::new(Vec::new())),
-            replies: Rc::new(RefCell::new(Vec::new())),
+            replies: Arc::new(Mutex::new(Vec::new())),
             screen_buffers: &mut factory,
             io_host: &mut host,
             handoff: None,
