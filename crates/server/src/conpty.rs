@@ -27,7 +27,6 @@ use windows_sys::Win32::Foundation::{
 #[cfg(feature = "conhost")]
 use windows_sys::Win32::Storage::FileSystem::{SYNCHRONIZE, WriteFile};
 use windows_sys::Win32::System::Console::HPCON;
-#[cfg(not(feature = "conhost"))]
 use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole};
 #[cfg(feature = "conhost")]
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -105,9 +104,7 @@ pub struct Pty {
 
 /// The console host behind a pty.
 enum Console {
-    /// The inbox `CreatePseudoConsole`, used only by a build without the
-    /// `conhost` feature.
-    #[cfg(not(feature = "conhost"))]
+    /// The inbox `CreatePseudoConsole`.
     Inbox(HPCON),
     /// The console host served by this process itself. The server handle is the
     /// terminal's own; a thread runs the ported `console_loop` over it.
@@ -157,7 +154,6 @@ impl Console {
     /// is the duration of one `CreateProcessW` call.
     fn attribute(&self) -> HPCON {
         match self {
-            #[cfg(not(feature = "conhost"))]
             Console::Inbox(pseudo_console) => *pseudo_console,
             #[cfg(feature = "conhost")]
             Console::InProcess(in_process) => std::ptr::from_ref(&in_process.packed) as HPCON,
@@ -166,7 +162,6 @@ impl Console {
 
     fn resize(&mut self, size: PtySize) -> io::Result<()> {
         match self {
-            #[cfg(not(feature = "conhost"))]
             Console::Inbox(pseudo_console) => {
                 // SAFETY: the pseudoconsole is live until `close`.
                 let result = unsafe { ResizePseudoConsole(*pseudo_console, coord(size)) };
@@ -180,7 +175,6 @@ impl Console {
     /// Closes the console exactly once; clearing the handles makes it idempotent.
     fn close(&mut self) {
         match self {
-            #[cfg(not(feature = "conhost"))]
             Console::Inbox(pseudo_console) => {
                 if *pseudo_console != 0 {
                     // SAFETY: the handle is live and cleared below.
@@ -569,7 +563,6 @@ fn quote(argument: &OsStr) -> String {
 }
 
 /// Converts a size to the `COORD` ConPTY expects.
-#[cfg(not(feature = "conhost"))]
 fn coord(size: PtySize) -> COORD {
     COORD {
         X: size.cols as i16,
@@ -638,8 +631,7 @@ struct IoStatusBlock {
     information: usize,
 }
 
-/// The inbox pseudoconsole, used by a build without the `conhost` feature.
-#[cfg(not(feature = "conhost"))]
+/// The inbox pseudoconsole.
 fn inbox_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Console> {
     let mut pseudo_console: HPCON = 0;
     // SAFETY: the handles are live pipes we own, and the out-pointer is a
@@ -653,20 +645,19 @@ fn inbox_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Con
 
 /// Creates the console behind a pty.
 ///
-/// With the `conhost` feature the host is this process: Winter opens the ConDrv
-/// server, serves it on a thread, and passes itself as the host (ADR 097), so no
-/// external host process and no copied `OpenConsole.exe` is involved. A build
-/// without the feature falls back to the inbox pseudoconsole.
+/// The inbox pseudoconsole (`CreatePseudoConsole`) is the default: it is the
+/// host every Windows client is tested against. The ported in-process host is
+/// opt-in with `WINTER_IN_PROCESS_HOST` until an MSYS client (Git's `sh`, which
+/// `just` runs recipes through) stops crashing in its console startup under it;
+/// a build without the `conhost` feature has only the inbox host.
 fn create_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Console> {
     #[cfg(feature = "conhost")]
+    if std::env::var_os("WINTER_IN_PROCESS_HOST").is_some()
+        && let Some(console) = in_process_console(input, output)?
     {
-        let _ = size;
-        in_process_console(input, output)?.ok_or_else(|| io::Error::other("the in-process console host did not start"))
+        return Ok(console);
     }
-    #[cfg(not(feature = "conhost"))]
-    {
-        inbox_console(size, input, output)
-    }
+    inbox_console(size, input, output)
 }
 
 /// Starts the console host in this process and returns it.
@@ -999,7 +990,6 @@ fn wide(text: &OsStr) -> Vec<u16> {
 }
 
 /// Converts a failed HRESULT to an `io::Error`.
-#[cfg(not(feature = "conhost"))]
 fn hresult_error(result: i32) -> io::Error {
     io::Error::other(format!("HRESULT {result:#010x}"))
 }
