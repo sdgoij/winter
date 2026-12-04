@@ -1287,9 +1287,13 @@ data first, so the layouts are pinned by tests before any FFI is written.
   the desktop defaults, the registry's globals and defaults, the shortcut's
   title and settings, the client's startup information, the command line and
   validation, with the registry and link providers behind `SettingsSource`
-- [ ] the rest of `SetUpConsole`/connect — `CONSOLE_INFORMATION::AllocateConsole`
-  (the buffers, renderer and input thread), the handoff, the accessibility
-  notifier and `RemoveConsole`'s console state — and `Entrypoints`
+- [x] `CONSOLE_INFORMATION::allocate_console` — the portable half of
+  `AllocateConsole`: the auto-position, quick-edit and history-no-dup flags,
+  the four code pages, and the title and original title synced from the
+  settings, with `ConsoleInitialState` carrying the sizes the server's screen
+  objects are created from
+- [ ] connect's remaining wiring — the screen objects, `CommandHistory`
+  allocation, the handoff and the accessibility notifier — and `Entrypoints`
   (`ConsoleCreateIoThreadLegacy`) — what remains
 
 ### Cross-Platform PTY Abstraction

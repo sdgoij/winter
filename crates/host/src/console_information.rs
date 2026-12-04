@@ -11,10 +11,12 @@
 //! the pending clipboard text.
 
 use bitflags::bitflags;
+use utils::Size;
 use utils::ticket_lock::RecursiveTicketLock;
 
 use crate::history::CommandHistoryList;
 use crate::input_buffer::InputBuffer;
+use crate::settings::Settings;
 
 bitflags! {
     /// `CONSOLE_INFORMATION::Flags` from `server.h`.
@@ -88,9 +90,29 @@ pub struct ConsoleInformation {
     link_title: String,
     bracketed_paste_mode: bool,
     pending_clipboard: Option<ClipboardData>,
+    code_page: u32,
+    output_code_page: u32,
+    default_code_page: u32,
+    default_output_code_page: u32,
     /// `None` when no read is pending; `Some(presenting_popup)` when one is.
     cooked_read: Option<bool>,
     lock: RecursiveTicketLock,
+}
+
+/// The state `AllocateConsole` settles before the buffers exist.
+///
+/// The port's screen buffers are the server's objects (ADR 012), so the host
+/// returns what they are created from instead of creating them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConsoleInitialState {
+    /// The screen buffer's size in cells.
+    pub screen_buffer_size: Size,
+    /// The window's size in cells.
+    pub window_size: Size,
+    /// The popup fill attribute.
+    pub popup_fill_attribute: u16,
+    /// The cursor's size, a percentage of the cell.
+    pub cursor_size: u32,
 }
 
 impl ConsoleInformation {
@@ -107,6 +129,10 @@ impl ConsoleInformation {
             link_title: String::new(),
             bracketed_paste_mode: false,
             pending_clipboard: None,
+            code_page: 0,
+            output_code_page: 0,
+            default_code_page: 0,
+            default_output_code_page: 0,
             cooked_read: None,
             lock: RecursiveTicketLock::new(),
         }
@@ -207,6 +233,77 @@ impl ConsoleInformation {
     /// Returns the shortcut's title.
     pub fn link_title(&self) -> &str {
         &self.link_title
+    }
+
+    /// Returns the input code page.
+    pub const fn code_page(&self) -> u32 {
+        self.code_page
+    }
+
+    /// Sets the input code page.
+    pub const fn set_code_page(&mut self, code_page: u32) {
+        self.code_page = code_page;
+    }
+
+    /// Returns the output code page.
+    pub const fn output_code_page(&self) -> u32 {
+        self.output_code_page
+    }
+
+    /// Sets the output code page.
+    pub const fn set_output_code_page(&mut self, code_page: u32) {
+        self.output_code_page = code_page;
+    }
+
+    /// Returns the code page a new process starts from.
+    pub const fn default_code_page(&self) -> u32 {
+        self.default_code_page
+    }
+
+    /// Sets the code page a new process starts from.
+    pub const fn set_default_code_page(&mut self, code_page: u32) {
+        self.default_code_page = code_page;
+    }
+
+    /// Returns the output code page a new process starts from.
+    pub const fn default_output_code_page(&self) -> u32 {
+        self.default_output_code_page
+    }
+
+    /// Sets the output code page a new process starts from.
+    pub const fn set_default_output_code_page(&mut self, code_page: u32) {
+        self.default_output_code_page = code_page;
+    }
+
+    /// `CONSOLE_INFORMATION::AllocateConsole`, the portable half: synchronises
+    /// the flags, the code pages and the title, and reports what the screen
+    /// buffers are created from.
+    ///
+    /// Upstream creates the input buffer and the screen buffers here; the port
+    /// already owns its input buffer and leaves the output buffers to the
+    /// server's objects (ADR 012). `TranslateConsoleTitle` is not ported, so the
+    /// client's title also becomes the original title.
+    pub fn allocate_console(&mut self, title: &str, settings: &Settings) -> ConsoleInitialState {
+        let flags = self.flags_mut();
+        flags.set(ConsoleFlags::AUTO_POSITION, settings.auto_position());
+        flags.set(ConsoleFlags::QUICK_EDIT_MODE, settings.quick_edit());
+        flags.set(ConsoleFlags::HISTORY_NODUP, settings.history_no_dup());
+
+        let code_page = settings.code_page();
+        self.code_page = code_page;
+        self.output_code_page = code_page;
+        self.default_code_page = code_page;
+        self.default_output_code_page = code_page;
+
+        self.set_title(title);
+        self.set_original_title(title);
+
+        ConsoleInitialState {
+            screen_buffer_size: settings.screen_buffer_size(),
+            window_size: settings.window_size(),
+            popup_fill_attribute: settings.popup_fill_attribute(),
+            cursor_size: settings.cursor_size(),
+        }
     }
 
     /// Returns whether pasted text is bracketed.
@@ -397,5 +494,47 @@ mod tests {
             .insert(ConsoleFlags::QUICK_EDIT_MODE | ConsoleFlags::HISTORY_NODUP);
         assert!(console.flags().contains(ConsoleFlags::QUICK_EDIT_MODE));
         assert_eq!(console.flags().bits(), 0x0010_0800);
+    }
+
+    #[test]
+    fn allocating_a_console_syncs_the_settings() {
+        let mut console = ConsoleInformation::new();
+        let mut settings = Settings::new();
+        settings.set_quick_edit(false);
+        settings.set_auto_position(false);
+        settings.set_history_no_dup(true);
+        settings.set_code_page(65001);
+        settings.set_cursor_size(50);
+        settings.set_popup_fill_attribute(0x0007);
+        settings.set_screen_buffer_size(Size::new(120, 9001));
+        settings.set_window_size(Size::new(120, 30));
+
+        let state = console.allocate_console("Title", &settings);
+
+        assert!(!console.flags().contains(ConsoleFlags::QUICK_EDIT_MODE));
+        assert!(!console.flags().contains(ConsoleFlags::AUTO_POSITION));
+        assert!(console.flags().contains(ConsoleFlags::HISTORY_NODUP));
+        assert_eq!(console.code_page(), 65001);
+        assert_eq!(console.output_code_page(), 65001);
+        assert_eq!(console.default_code_page(), 65001);
+        assert_eq!(console.default_output_code_page(), 65001);
+        assert_eq!(console.title(), "Title");
+        assert_eq!(console.original_title(), "Title");
+        assert_eq!(state.screen_buffer_size, Size::new(120, 9001));
+        assert_eq!(state.window_size, Size::new(120, 30));
+        assert_eq!(state.cursor_size, 50);
+        assert_eq!(state.popup_fill_attribute, 0x0007);
+    }
+
+    #[test]
+    fn allocating_a_console_clears_a_flag_the_settings_turned_off() {
+        let mut console = ConsoleInformation::new();
+        console.flags_mut().insert(ConsoleFlags::QUICK_EDIT_MODE);
+        let mut settings = Settings::new();
+        settings.set_quick_edit(false);
+
+        console.allocate_console("", &settings);
+
+        assert!(!console.flags().contains(ConsoleFlags::QUICK_EDIT_MODE));
     }
 }
