@@ -102,7 +102,17 @@ impl IoRoutines for ConsoleIo<'_> {
         };
 
         match io_dispatchers::console_handle_connection_request(&mut context, message) {
-            ConnectionRequest::Served(message) => Some(message),
+            ConnectionRequest::Served { message, input, output } => {
+                // The connect created the console's current screen objects; keep
+                // them so `ConsoleCreateObject` can hand out handles to them.
+                if let Some(input) = input {
+                    self.current_input = Some(input);
+                }
+                if let Some(output) = output {
+                    self.current_output = Some(output);
+                }
+                Some(message)
+            }
             ConnectionRequest::HandedOff(success) => {
                 // `attempt_handoff` may have fallen back to conhost; keep the
                 // updated delegation state for the next connect.

@@ -20,6 +20,7 @@
 use core::ffi::c_void;
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::rc::Rc;
 
 use host::console_information::ConsoleInformation;
 use host::delegation_config::{DelegationPair, Guid};
@@ -36,6 +37,7 @@ use windows_sys::core::{GUID, IUnknown_Vtbl};
 use crate::api_message::ApiMessage;
 use crate::console_abi::condrv::CdIoDescriptor;
 use crate::console_connection::ConsoleApiConnectInfo;
+use crate::console_object::{ConsoleInputObject, ConsoleOutputObject};
 use crate::device_comm::IDeviceComm;
 use crate::io_dispatchers::{HandoffContext, should_attempt_handoff};
 
@@ -96,8 +98,17 @@ pub struct HandoffSuccess {
 
 /// The result of serving a connect request.
 pub enum ConnectionRequest<'message> {
-    /// The console was created; the message carries the reply to complete.
-    Served(&'message mut ApiMessage),
+    /// The console was created; the message carries the reply to complete, and
+    /// the objects are its current input and output. They are `None` when the
+    /// request failed before they were created.
+    Served {
+        /// The reply to complete.
+        message: &'message mut ApiMessage,
+        /// The console's current input object.
+        input: Option<Rc<ConsoleInputObject>>,
+        /// The console's current output object.
+        output: Option<Rc<ConsoleOutputObject>>,
+    },
     /// The session was handed off. The caller must not answer the connect; it
     /// relays the signals, waits for the client process and exits.
     HandedOff(HandoffSuccess),

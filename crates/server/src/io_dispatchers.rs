@@ -328,7 +328,11 @@ pub fn console_handle_connection_request<'message>(
         Ok(info) => info,
         Err(status) => {
             message.set_reply_status(status);
-            return ConnectionRequest::Served(message);
+            return ConnectionRequest::Served {
+                message,
+                input: None,
+                output: None,
+            };
         }
     };
 
@@ -378,11 +382,20 @@ pub fn console_handle_connection_request<'message>(
         Ok(connection) => connection,
         Err(status) => {
             message.set_reply_status(status);
-            return ConnectionRequest::Served(message);
+            return ConnectionRequest::Served {
+                message,
+                input: None,
+                output: None,
+            };
         }
     };
 
-    ConnectionRequest::Served(write_connection_information(message, &connection.information))
+    let message = write_connection_information(message, &connection.information);
+    ConnectionRequest::Served {
+        message,
+        input: Some(connection.input),
+        output: Some(connection.output),
+    }
 }
 
 /// The title the connect message carries, as a string.
@@ -853,11 +866,13 @@ mod tests {
             console: &mut console,
         };
 
-        let message = match console_handle_connection_request(&mut context, &mut message) {
-            ConnectionRequest::Served(message) => message,
+        let (message, input, output) = match console_handle_connection_request(&mut context, &mut message) {
+            ConnectionRequest::Served { message, input, output } => (message, input, output),
             ConnectionRequest::HandedOff(_) => panic!("no delegation target is configured"),
         };
 
+        assert!(input.is_some(), "the current input object is handed back");
+        assert!(output.is_some(), "the current output object is handed back");
         assert_eq!(message.reply_status(), NtStatus::SUCCESS);
         assert_eq!(
             message.complete.io_status.information,
@@ -905,7 +920,7 @@ mod tests {
         };
 
         let message = match console_handle_connection_request(&mut context, &mut message) {
-            ConnectionRequest::Served(message) => message,
+            ConnectionRequest::Served { message, .. } => message,
             ConnectionRequest::HandedOff(_) => panic!("no delegation target is configured"),
         };
 
