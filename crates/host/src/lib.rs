@@ -30,6 +30,7 @@
 //! - [`console_arguments`] — `ConsoleArguments`, the host's own launch arguments
 //! - [`console_setup`] — `SetUpConsole`'s settings pipeline: the registry, the
 //!   shortcut, the client's startup information and the command line, in order
+//! - [`delegation_config`] — which console and terminal a session may delegate to
 //! - [`input_key_info`] — `InputKeyInfo`, one key press and its modifiers
 //! - [`input_read_handle_data`] — `InputReadHandleData`, the continuation a
 //!   read keeps across calls and the count of readers on the handle
@@ -45,6 +46,7 @@ pub mod cmdline;
 pub mod console_arguments;
 pub mod console_information;
 pub mod console_setup;
+pub mod delegation_config;
 pub mod history;
 pub mod input_buffer;
 pub mod input_key_info;

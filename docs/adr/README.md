@@ -133,3 +133,4 @@ Rules:
 | [095](095-kitty-query-replies.md) | The kitty support and feature queries are answered, and the Windows pty spells an APC reply as Win32 input records because ConPTY discards input APCs | Accepted |
 | [096](096-conpty-cursor-sync-in-apc.md) | ConPTY inserts a cursor sync inside a long APC; the parser dispatches it and returns to the string, so the payload survives and the host's flush unblocks | Accepted |
 | [097](097-conhost-platform-seam.md) | The console host's Win32 seam is ported behind named platform modules (`cfg(windows)`, a `conhost` feature): the `src/server` driver endpoint, `directio`/`handle`/`tracing`, and the `unsafe` exemptions they need | Accepted |
+| [098](098-port-becomes-delegation-server.md) | The port's purpose is extended from mirroring the source to being the console side of a delegation target: `DelegationConfig` in `host`, then `_shouldAttemptHandoff` and the COM handoff; the session-0 service model is rejected | Accepted |
