@@ -9,6 +9,7 @@
 //! it (ADR 026).
 
 mod actions;
+mod compatibility;
 mod defaults;
 mod extensions;
 mod fonts;
@@ -23,6 +24,7 @@ mod validation;
 mod watch;
 
 pub use actions::Action;
+pub use compatibility::Compatibility;
 pub use defaults::ensure_file;
 pub use extensions::{ExtensionCommand, Extensions};
 pub use fonts::Font;
@@ -66,6 +68,8 @@ pub struct Settings {
     pub theme: Option<String>,
     /// The themes this installation knows.
     pub themes: Vec<Theme>,
+    /// The compatibility switches.
+    pub compatibility: Compatibility,
     /// The `[extensions]` table: what this installation does not load.
     pub extensions: Extensions,
     /// The grid's type.
@@ -87,6 +91,7 @@ fn empty() -> Settings {
         schemes: Vec::new(),
         theme: None,
         themes: Vec::new(),
+        compatibility: Compatibility::default(),
         extensions: Extensions::default(),
         font: Font::default(),
     }

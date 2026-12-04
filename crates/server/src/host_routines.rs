@@ -620,6 +620,84 @@ fn read_output_characters(screen: &ScreenInformation, origin: (i16, i16), amount
     characters
 }
 
+/// The legacy attribute word of every cell from `origin`, in reading order.
+fn read_output_attributes(screen: &ScreenInformation, origin: (i16, i16), amount: usize) -> Vec<u16> {
+    let width = screen.text_buffer().screen_width();
+    let height = screen.text_buffer().screen_height();
+    let mut x = i32::from(origin.0);
+    let mut y = i32::from(origin.1);
+    if amount == 0 || x < 0 || x >= width || y < 0 || y >= height {
+        return Vec::new();
+    }
+
+    let mut attributes = Vec::with_capacity(amount);
+    while y < height && attributes.len() < amount {
+        let Some(row) = screen.text_buffer().get_row_at_screen_line(y) else {
+            break;
+        };
+        while x < width && attributes.len() < amount {
+            // Both halves of a wide glyph carry the lead's attributes.
+            let lead = row.adjust_to_glyph_start(x);
+            attributes.push(row.get_cell(lead).get_attributes().to_legacy_word());
+            x += 1;
+        }
+        x = 0;
+        y += 1;
+    }
+    attributes
+}
+
+/// Fills `cells` with the requested rectangle, row by row.
+fn read_console_output_cells(
+    screen: &ScreenInformation,
+    cells: &mut [CharInfo],
+    region: Viewport,
+    read: &mut Viewport,
+) -> HResult {
+    let buffer = screen.text_buffer();
+    let width = buffer.screen_width();
+    let height = buffer.screen_height();
+
+    let stride = region.width().max(0) as usize;
+    let left = region.left().max(0);
+    let top = region.top().max(0);
+    let right = region.right_inclusive().min(width - 1);
+    let bottom = region.bottom_inclusive().min(height - 1);
+
+    if stride == 0 || right < left || bottom < top {
+        *read = Viewport::from_origin_size(region.origin(), Size::new(0, 0));
+        return HResult::S_OK;
+    }
+
+    let columns = (right - left + 1) as usize;
+    let rows = (bottom - top + 1) as usize;
+    let offset_x = (left - region.left()).max(0) as usize;
+    let offset_y = (top - region.top()).max(0) as usize;
+    let start = offset_y.saturating_mul(stride).saturating_add(offset_x);
+    let required = start
+        .saturating_add(rows.saturating_sub(1).saturating_mul(stride))
+        .saturating_add(columns);
+    if cells.len() < required {
+        return HResult::E_INVALIDARG;
+    }
+
+    for (row_index, y) in (top..=bottom).enumerate() {
+        let Some(row) = buffer.get_row_at_screen_line(y) else {
+            break;
+        };
+        let base = start + row_index * stride;
+        for column in 0..columns {
+            let x = left + column as i32;
+            let cell = row.get_cell(x);
+            let character = cell.chars().encode_utf16().next().unwrap_or(0);
+            cells[base + column] = CharInfo::new(character, cell.get_attributes().to_legacy_word());
+        }
+    }
+
+    *read = Viewport::from_origin_size(Point::new(left, top), Size::new(columns as i32, rows as i32));
+    HResult::S_OK
+}
+
 /// The fill cell a scroll leaves behind: an all-zero request means "a space in
 /// the buffer's current colours", and a control character is written as a
 /// space.
@@ -1268,7 +1346,11 @@ impl IApiRoutines for HostRoutines {
         buffer: &mut [u16],
         written: &mut usize,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let attributes = read_output_attributes(screen, position, buffer.len());
+        let count = attributes.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&attributes[..count]);
+        *written = count;
+        HResult::S_OK
     }
 
     fn read_console_output_character_w(
@@ -1374,7 +1456,7 @@ impl IApiRoutines for HostRoutines {
         region: Viewport,
         read: &mut Viewport,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        read_console_output_cells(screen, buffer, region, read)
     }
 
     fn read_console_output_w(
@@ -1384,7 +1466,7 @@ impl IApiRoutines for HostRoutines {
         region: Viewport,
         read: &mut Viewport,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        read_console_output_cells(screen, buffer, region, read)
     }
 
     fn get_console_title_w(
@@ -2258,6 +2340,45 @@ mod tests {
         );
         assert_eq!(written, 2);
         assert_eq!(buffer, [u16::from(b'a'), u16::from(b'b')]);
+    }
+
+    #[test]
+    fn a_cell_read_returns_characters_and_attributes() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        screen.set_attributes(TextAttribute::from_legacy_word(0x001e));
+        write(&mut host, &mut screen, "ab");
+
+        let region = Viewport::from_origin_size(Point::new(0, 0), Size::new(2, 1));
+        let mut cells = vec![CharInfo::new(0, 0); 2];
+        let mut read = Viewport::default();
+        assert_eq!(
+            host.read_console_output_w(&screen, &mut cells, region, &mut read),
+            HResult::S_OK
+        );
+
+        assert_eq!(cells[0].character(), u16::from(b'a'));
+        assert_eq!(cells[1].character(), u16::from(b'b'));
+        assert_eq!(cells[0].attributes, 0x001e);
+        assert_eq!(read.width(), 2);
+        assert_eq!(read.height(), 1);
+    }
+
+    #[test]
+    fn an_attribute_read_returns_the_attribute_words() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        screen.set_attributes(TextAttribute::from_legacy_word(0x001e));
+        write(&mut host, &mut screen, "ab");
+
+        let mut buffer = [0u16; 2];
+        let mut written = 0;
+        assert_eq!(
+            host.read_console_output_attribute(&screen, (0, 0), &mut buffer, &mut written),
+            HResult::S_OK
+        );
+        assert_eq!(written, 2);
+        assert_eq!(buffer, [0x001e, 0x001e]);
     }
 
     #[test]

@@ -259,14 +259,15 @@ order:
 
 ### Phase 5 — Parity
 
-- [x] Colours and attributes, wide/ambiguous cells and combining marks.
+- [x] Colours and attributes, wide/ambiguous cells and combining marks. The
+  `[compatibility] ambiguous_width` setting selects the wide reading of East
+  Asian Ambiguous characters.
 - [x] Scrollback/resize reflow, alt buffer, cursor sync (ADR 096).
 - [x] Modes: bracketed paste, mouse, focus, win32-input-mode, kitty protocol.
 - [x] Image forwarding for sixel/kitty.
-- [x] `IApiRoutines` tail: titles, aliases, command history and history settings.
-  Font metrics, the window handle, display mode and whole-cell output reads
-  stay `E_NOTIMPL`: a pty has no window or font, and no in-process client reads
-  whole cells.
+- [x] `IApiRoutines` tail: titles, aliases, command history and history
+  settings, and the whole-cell and attribute output reads. Font metrics, the
+  window handle and display mode stay `E_NOTIMPL`: a pty has no window or font.
 
 ## Test strategy
 

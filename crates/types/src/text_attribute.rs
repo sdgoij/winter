@@ -99,6 +99,29 @@ impl TextAttribute {
         }
     }
 
+    /// `GetLegacyAttributes`: the legacy `WORD` this attribute came from.
+    ///
+    /// The palette indices are transposed back to the legacy bit order, a
+    /// non-palette colour falls back to the default nibble, and `Intense`
+    /// brightens a low palette index, as upstream's `GetLegacyAttributes` does.
+    pub const fn to_legacy_word(&self) -> u16 {
+        let foreground = if self.foreground.is_index16() {
+            transpose_legacy_index(self.foreground.get_index())
+        } else {
+            7
+        };
+        let background = if self.background.is_index16() {
+            transpose_legacy_index(self.background.get_index()) & 0x0f
+        } else {
+            0
+        };
+        let meta = self.attrs.bits() & USED_META_ATTRS;
+        let brighten = self.attrs.contains(CharacterAttributes::Intense)
+            && self.foreground.is_index16()
+            && self.foreground.get_index() < 8;
+        (foreground as u16) | ((background as u16) << 4) | meta | if brighten { 0x08 } else { 0 }
+    }
+
     /// Creates a text attribute from RGB colors.
     pub const fn from_rgb(fg_rgb: u32, bg_rgb: u32, underline_rgb: Option<u32>) -> Self {
         let underline_color = if let Some(rgb) = underline_rgb {
@@ -416,6 +439,24 @@ mod tests {
         // 15 is symmetric under the transposition and stays bright white.
         let bright = TextAttribute::from_legacy_word(0x000f);
         assert_eq!(bright.get_foreground(), TextColor::index16(15));
+    }
+
+    #[test]
+    fn a_legacy_word_round_trips_through_the_attribute() {
+        for word in [0x0007u16, 0x0004, 0x001e, 0x0070, 0x000f, 0x4007] {
+            assert_eq!(
+                TextAttribute::from_legacy_word(word).to_legacy_word(),
+                word,
+                "word {word:#06x} did not round-trip"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_palette_colour_falls_back_to_the_default_nibble() {
+        let attribute = TextAttribute::from_rgb(0xff0000, 0, None);
+        // Default foreground 7, default background 0.
+        assert_eq!(attribute.to_legacy_word(), 0x0007);
     }
 
     #[test]

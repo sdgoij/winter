@@ -43,6 +43,14 @@ impl CharInfo {
             attributes,
         }
     }
+
+    /// The wide character, whichever arm a client reads.
+    #[allow(unsafe_code)]
+    pub const fn character(&self) -> u16 {
+        // SAFETY: `new` initializes the wide arm, and both arms are plain
+        // integers, so reading the wide one is defined.
+        unsafe { self.character.unicode_char }
+    }
 }
 
 /// `POINT`.

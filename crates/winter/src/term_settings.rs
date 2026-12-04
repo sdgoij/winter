@@ -46,6 +46,10 @@ impl TerminalSettings {
     /// as the file wrote it. Tests pass a path of their own so they never touch
     /// the user's cache directory.
     fn with_script(settings: &Settings, profile: Option<&settings::Profile>, script: Option<&Path>) -> Self {
+        // The width policy is process-wide: the console host and the renderer
+        // must agree on a cell's columns, so set it before either shapes a cell.
+        types::codepoint_width::set_ambiguous_is_wide(settings.compatibility.ambiguous_width);
+
         let profile = profile.cloned().unwrap_or_default();
         let command = PtyCommand::new(&profile.command).args(profile.args.iter().cloned());
         let command = shell_integration::attach(command, script);

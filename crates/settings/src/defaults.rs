@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::{CURRENT_VERSION, DEFAULT_KEYBINDINGS, Font, Settings, default_profiles, migration, parser};
+use crate::{CURRENT_VERSION, Compatibility, DEFAULT_KEYBINDINGS, Font, Settings, default_profiles, migration, parser};
 
 /// The settings in force before any file is read.
 pub fn settings() -> Settings {
@@ -22,6 +22,7 @@ pub fn settings() -> Settings {
         schemes: Vec::new(),
         theme: None,
         themes: Vec::new(),
+        compatibility: Compatibility::default(),
         extensions: crate::Extensions::default(),
         font: Font::default(),
     }
