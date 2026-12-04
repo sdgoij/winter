@@ -85,8 +85,9 @@ impl IDeviceComm for TestDevice {
         handle as usize
     }
 
-    fn get_handle(&self, _: usize) -> *mut c_void {
-        ptr::null_mut()
+    fn get_handle(&self, id: usize) -> *mut c_void {
+        // ConDrv hands the value back as the pointer it was given.
+        id as *mut c_void
     }
 
     fn get_server_handle(&self) -> Result<*mut c_void, HResult> {

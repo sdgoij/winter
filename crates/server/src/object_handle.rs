@@ -130,6 +130,24 @@ impl<Client> ConsoleHandleData<Client> {
     pub fn client_input_mut(&mut self) -> Option<&mut InputReadHandleData> {
         self.client_input.as_mut()
     }
+
+    /// Leaks the handle into a raw pointer the driver can carry between
+    /// messages, as `PutHandle` does upstream.
+    pub fn into_raw(self) -> *mut Self {
+        Box::into_raw(Box::new(self))
+    }
+
+    /// Recovers a handle from a pointer [`into_raw`](Self::into_raw) produced.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must have come from `into_raw` on this same type, and must not
+    /// already have been recovered.
+    pub unsafe fn from_raw(pointer: *mut Self) -> Box<Self> {
+        // SAFETY: the caller guarantees the pointer came from `into_raw` and
+        // has not been reclaimed.
+        unsafe { Box::from_raw(pointer) }
+    }
 }
 
 #[cfg(test)]

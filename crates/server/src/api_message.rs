@@ -20,6 +20,7 @@
 
 use core::ffi::c_void;
 use core::ptr;
+use core::ptr::NonNull;
 use std::rc::Rc;
 
 use types::{HResult, NtStatus};
@@ -35,6 +36,7 @@ use crate::console_abi::conmsgl1::{ConsoleGetConsoleInputMsg, ConsoleReadConsole
 use crate::console_abi::conmsgl2::{ConsoleCreateScreenBufferMsg, ConsoleMsgBodyL2};
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
 use crate::device_comm::IDeviceComm;
+use crate::object_handle::ConsoleHandleData;
 
 /// The create-object arm of [`ApiMessagePayload`].
 #[repr(C)]
@@ -249,6 +251,44 @@ impl ApiMessage {
     /// `CompleteIo` through the device comm the message was created with.
     pub fn complete_io(&self) -> HResult {
         self.device_comm.complete_io(&self.complete)
+    }
+
+    /// `GetObjectHandle`. The console object the request names, as a pointer the
+    /// driver carried between messages.
+    ///
+    /// The pointer must be treated as borrowed for the message's lifetime; the
+    /// handler that owns the object is what keeps it alive, exactly as upstream
+    /// relies on the driver's reference.
+    pub fn get_object_handle<Client>(&self) -> Option<NonNull<ConsoleHandleData<Client>>> {
+        NonNull::new(self.device_comm.get_handle(self.packet.descriptor.object).cast())
+    }
+
+    /// `GetProcessHandle`. The client process the request names.
+    #[cfg(all(windows, feature = "conhost"))]
+    pub fn get_process_handle<Client>(&self) -> Option<NonNull<crate::process_handle::ConsoleProcessHandle<Client>>> {
+        NonNull::new(self.device_comm.get_handle(self.packet.descriptor.process).cast())
+    }
+
+    /// `CreateObject`, the payload of a create request.
+    #[allow(unsafe_code)]
+    pub fn create_object(&self) -> CdCreateObjectInformation {
+        // SAFETY: the create arm is the live one for a create request, and the
+        // packet is zeroed at construction then filled by the driver.
+        unsafe { self.packet.payload.create.create_object }
+    }
+
+    /// The create payload, for amending it.
+    #[allow(unsafe_code)]
+    pub fn create_object_mut(&mut self) -> &mut CdCreateObjectInformation {
+        // SAFETY: as `create_object`.
+        unsafe { &mut self.packet.payload.create.create_object }
+    }
+
+    /// `CreateScreenBuffer`, the rest of a new-output create request.
+    #[allow(unsafe_code)]
+    pub fn create_screen_buffer(&self) -> ConsoleCreateScreenBufferMsg {
+        // SAFETY: the create arm is the live one for a create request.
+        unsafe { self.packet.payload.create.create_screen_buffer }
     }
 
     /// `ReadMessageInput`. Reads `buffer.len()` bytes starting `offset` bytes
@@ -542,5 +582,66 @@ mod tests {
 
         assert_eq!(clone.state.input_buffer_size, 8);
         assert!(matches!(clone.get_input_buffer(), Ok(bytes) if bytes.len() == 8));
+    }
+
+    #[test]
+    fn the_object_handle_round_trips_through_the_device() {
+        let device = Rc::new(TestDevice::default());
+        let handle: ConsoleHandleData<()> = ConsoleHandleData::new(0, 0);
+        let raw = handle.into_raw();
+        let id = device.put_handle(raw.cast());
+        let mut message = ApiMessage::new(device);
+        message.packet.descriptor.object = id;
+
+        let Some(pointer) = message.get_object_handle::<()>() else {
+            panic!("the descriptor names a handle");
+        };
+        assert_eq!(pointer.as_ptr(), raw);
+
+        // SAFETY: the pointer came from `into_raw` and is reclaimed once here.
+        drop(unsafe { ConsoleHandleData::from_raw(pointer.as_ptr()) });
+    }
+
+    #[test]
+    fn an_unset_object_handle_is_none() {
+        let device = Rc::new(TestDevice::default());
+        let mut message = ApiMessage::new(device);
+        message.packet.descriptor.object = 0;
+
+        assert!(message.get_object_handle::<()>().is_none());
+    }
+
+    #[test]
+    fn the_create_payload_is_read_and_written() {
+        let device = Rc::new(TestDevice::default());
+        let mut message = ApiMessage::new(device);
+        message.create_object_mut().object_type = crate::console_abi::condrv::CD_IO_OBJECT_TYPE_GENERIC;
+
+        assert_eq!(
+            message.create_object().object_type,
+            crate::console_abi::condrv::CD_IO_OBJECT_TYPE_GENERIC
+        );
+        assert_eq!(message.create_screen_buffer(), ConsoleCreateScreenBufferMsg::default());
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_process_handle_round_trips_through_the_device() {
+        use crate::process_handle::ConsoleProcessHandle;
+
+        let device = Rc::new(TestDevice::default());
+        let process: ConsoleProcessHandle<()> = ConsoleProcessHandle::new(u32::MAX, 1, 1);
+        let raw = Box::into_raw(Box::new(process));
+        let id = device.put_handle(raw.cast());
+        let mut message = ApiMessage::new(device);
+        message.packet.descriptor.process = id;
+
+        let Some(pointer) = message.get_process_handle::<()>() else {
+            panic!("the descriptor names a process");
+        };
+        assert_eq!(pointer.as_ptr(), raw);
+
+        // SAFETY: the box was leaked into the device and is reclaimed once here.
+        drop(unsafe { Box::from_raw(pointer.as_ptr()) });
     }
 }
