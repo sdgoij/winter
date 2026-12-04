@@ -60,6 +60,7 @@ impl InputPump {
         state.input = io.current_input.as_ref().map(|object| Rc::clone(object.buffer()));
         state.screen = io.current_output.as_ref().map(|object| Rc::clone(object.screen()));
         state.wait_queue = io.current_input.as_ref().map(|object| object.wait_queue());
+        state.ctrl = Some(Rc::clone(&io.ctrl));
     }
 }
 

@@ -202,8 +202,13 @@ order:
 - [x] `crates/server/src/interact.rs` — `ConsoleInteractDispatch`, the
   production `IInteractDispatch`: it writes records into the shared input
   buffer, wakes the queued read, and applies a terminal cursor report. Per-cell
-  input runs are key records; `GenerateConsoleCtrlEvent` is still `E_NOTIMPL`,
-  so Ctrl+C reaches the client as a record.
+  input runs are key records.
+- [x] `crates/server/src/ctrl_event.rs` — `CtrlEvents`, the Ctrl+C/Ctrl+Break
+  queue ported from `HandleCtrlEvent`/`ProcessCtrlEvents`. In processed-input
+  mode `write_ctrl_key` raises a request instead of writing a record; the IO
+  loop delivers it to the matching process group through user32's
+  `ConsoleControl(ConsoleEndTask)` and wakes the queued read. The API's
+  `GenerateConsoleCtrlEvent` queues the same request.
 - [x] `crates/server/src/input_pump.rs` — `InputPump`, the `VtInputThread`
   equivalent. While a read is queued the host polls the pty's input pipe
   (`PeekNamedPipe`, 1 ms) and feeds each chunk to the input state machine. It

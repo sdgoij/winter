@@ -14,13 +14,20 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adapter::IInteractDispatch;
-use host::input_buffer::InputBuffer;
+use host::input_buffer::{InputBuffer, InputMode};
 use host::screen_info::ScreenInformation;
 use types::dispatch_types::{VTInt, WindowManipulationType};
+use types::virtual_key::VK_ESCAPE;
 use types::{DeviceAttributes, InputRecord};
 use utils::Point;
 
+use crate::ctrl_event::{self, CtrlEvents};
 use crate::wait_queue::ConsoleWaitQueue;
+
+/// `VK_CANCEL`, the virtual key of Ctrl+Break.
+const VK_CANCEL: u16 = 0x03;
+/// `VK_C`, the virtual key of the `C` key.
+const VK_C: u16 = 0x43;
 
 /// The console objects the input parser reports to.
 #[derive(Default)]
@@ -31,6 +38,9 @@ pub struct ConsoleState {
     pub screen: Option<Rc<RefCell<ScreenInformation>>>,
     /// The input object's wait queue, so a queued read can be completed.
     pub wait_queue: Option<Rc<RefCell<ConsoleWaitQueue>>>,
+    /// The console's pending Ctrl events, shared with the IO loop and the host
+    /// routines so a Ctrl+C becomes a real interrupt.
+    pub ctrl: Option<Rc<RefCell<CtrlEvents>>>,
 }
 
 /// `InteractDispatch`: the input parser's host side.
@@ -58,6 +68,22 @@ impl ConsoleInteractDispatch {
         if let Some(input) = input {
             input.borrow_mut().write_events(records);
             self.notify_readers();
+        }
+    }
+
+    /// Queues a Ctrl event for the whole attached process group.
+    fn request_ctrl(&self, event: u32) {
+        let ctrl = self.state.borrow().ctrl.clone();
+        if let Some(ctrl) = ctrl {
+            ctrl.borrow_mut().request(event, 0);
+        }
+    }
+
+    /// Drops every pending input record, as Ctrl+Break does.
+    fn flush_input(&self) {
+        let input = self.state.borrow().input.clone();
+        if let Some(input) = input {
+            input.borrow_mut().flush();
         }
     }
 }
@@ -92,9 +118,39 @@ impl IInteractDispatch for ConsoleInteractDispatch {
     }
 
     fn write_ctrl_key(&self, event: &InputRecord) {
-        // Dispatching a real interrupt needs `GenerateConsoleCtrlEvent`, which
-        // the host routines do not port yet; the key reaches the client as a
-        // record instead.
+        // `HandleGenericKeyEvent`: in processed-input mode a Ctrl+C or Ctrl+Break
+        // is an interrupt, not a record. Ctrl+Esc and Alt+Esc never reach the
+        // buffer either. Everything else is written as it came in.
+        let InputRecord::Key(key) = event else {
+            self.append(std::iter::once(*event));
+            return;
+        };
+
+        let processed = self
+            .state
+            .borrow()
+            .input
+            .as_ref()
+            .is_some_and(|input| input.borrow().modes().contains(InputMode::PROCESSED));
+
+        if key.control_keys.ctrl() && !key.control_keys.alt() && key.key_down {
+            match key.virtual_key {
+                VK_C if processed => {
+                    self.request_ctrl(ctrl_event::CTRL_C_EVENT);
+                    return;
+                }
+                VK_CANCEL => {
+                    self.flush_input();
+                    self.request_ctrl(ctrl_event::CTRL_BREAK_EVENT);
+                    return;
+                }
+                VK_ESCAPE => return,
+                _ => {}
+            }
+        } else if key.control_keys.alt() && key.key_down && key.virtual_key == VK_ESCAPE {
+            return;
+        }
+
         self.append(std::iter::once(*event));
     }
 
@@ -153,7 +209,8 @@ impl IInteractDispatch for ConsoleInteractDispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use types::{InputRecord, KeyEventRecord};
+    use crate::ctrl_event::CtrlRequest;
+    use types::{ControlKeyState, InputRecord, KeyEventRecord};
 
     fn state() -> Rc<RefCell<ConsoleState>> {
         Rc::new(RefCell::new(ConsoleState {
@@ -166,7 +223,26 @@ mod tests {
                 types::TextAttribute::new(),
             )))),
             wait_queue: None,
+            ctrl: Some(CtrlEvents::create()),
         }))
+    }
+
+    fn ctrl_key(virtual_key: u16) -> InputRecord {
+        InputRecord::Key(KeyEventRecord {
+            key_down: true,
+            repeat_count: 1,
+            virtual_key,
+            scan_code: 0,
+            character: '\0',
+            control_keys: ControlKeyState {
+                left_ctrl: true,
+                ..ControlKeyState::default()
+            },
+        })
+    }
+
+    fn pending_ctrl(state: &Rc<RefCell<ConsoleState>>) -> Vec<CtrlRequest> {
+        state.borrow().ctrl.as_ref().unwrap().borrow_mut().take()
     }
 
     #[test]
@@ -245,5 +321,63 @@ mod tests {
         // A printable key becomes a down and an up record.
         assert_eq!(input.len(), 2);
         assert_eq!(input.read(1)[0].key().map(|key| key.character), Some('a'));
+    }
+
+    #[test]
+    fn ctrl_c_in_processed_mode_raises_an_interrupt_instead_of_a_record() {
+        let state = state();
+        let dispatch = ConsoleInteractDispatch::new(Rc::clone(&state));
+
+        dispatch.write_ctrl_key(&ctrl_key(VK_C));
+
+        assert!(state.borrow().input.as_ref().unwrap().borrow().is_empty());
+        assert_eq!(
+            pending_ctrl(&state),
+            vec![CtrlRequest {
+                event: ctrl_event::CTRL_C_EVENT,
+                limiting_process_id: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn ctrl_c_without_processed_input_is_written() {
+        let state = state();
+        state
+            .borrow()
+            .input
+            .as_ref()
+            .unwrap()
+            .borrow_mut()
+            .set_modes(InputMode::new_console().without(InputMode::PROCESSED));
+        let dispatch = ConsoleInteractDispatch::new(Rc::clone(&state));
+
+        dispatch.write_ctrl_key(&ctrl_key(VK_C));
+
+        assert_eq!(state.borrow().input.as_ref().unwrap().borrow().len(), 1);
+        assert!(pending_ctrl(&state).is_empty());
+    }
+
+    #[test]
+    fn ctrl_break_flushes_the_buffer_and_raises_an_interrupt() {
+        let state = state();
+        state.borrow().input.as_ref().unwrap().borrow_mut().write_text("ab");
+        let dispatch = ConsoleInteractDispatch::new(Rc::clone(&state));
+
+        dispatch.write_ctrl_key(&ctrl_key(VK_CANCEL));
+
+        assert!(state.borrow().input.as_ref().unwrap().borrow().is_empty());
+        assert_eq!(pending_ctrl(&state)[0].event, ctrl_event::CTRL_BREAK_EVENT);
+    }
+
+    #[test]
+    fn ctrl_escape_is_dropped() {
+        let state = state();
+        let dispatch = ConsoleInteractDispatch::new(Rc::clone(&state));
+
+        dispatch.write_ctrl_key(&ctrl_key(VK_ESCAPE));
+
+        assert!(state.borrow().input.as_ref().unwrap().borrow().is_empty());
+        assert!(pending_ctrl(&state).is_empty());
     }
 }

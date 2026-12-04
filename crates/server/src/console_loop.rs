@@ -102,6 +102,8 @@ pub fn run(
         if !signal.pump(io) {
             return IoLoopExit::Disconnected;
         }
+        // The API routine or the input parser may have raised a Ctrl event.
+        io.process_ctrl_events();
 
         // A client blocked in a read cannot issue another request, so this is
         // where the terminal's keystrokes are collected.
@@ -109,6 +111,9 @@ pub fn run(
             if !input.pump(io) {
                 break;
             }
+            // Ctrl+C decoded while the read waits must reach the process now,
+            // or the read would never return.
+            io.process_ctrl_events();
             // A resize may also arrive while a read is queued.
             if !signal.pump(io) {
                 return IoLoopExit::Disconnected;
@@ -133,6 +138,9 @@ pub fn run(
         // The request may have changed the screen; give the terminal the result
         // before blocking on the next read.
         paint.paint(io);
+        // `GenerateConsoleCtrlEvent` from a client is delivered here, before the
+        // loop blocks for the next request.
+        io.process_ctrl_events();
 
         if let Some(success) = io.take_handoff() {
             return IoLoopExit::HandedOff(success);
@@ -159,6 +167,7 @@ mod tests {
     use crate::console_abi::condrv::{CdCreateObjectInformation, CdIoComplete, CdIoOperation, CdIoServerInformation};
     use crate::console_abi::conmsgl2::ConsoleCreateScreenBufferMsg;
     use crate::console_object::{ClientObject, ConsoleOutputObject, ScreenBufferFactory};
+    use crate::ctrl_event::CtrlEvents;
     use crate::io_dispatchers::IoHostRoutines;
     use crate::process_handle::ConsoleProcessHandle;
     use crate::process_list::ConsoleProcessList;
@@ -288,6 +297,7 @@ mod tests {
             console: Rc::clone(&console),
             current_input: None,
             current_output: None,
+            ctrl: CtrlEvents::create(),
             screen_buffers: &mut factory,
             io_host: &mut host,
             handoff: None,

@@ -1249,6 +1249,11 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `PtySignalInputThread` equivalent: it frames the pty's out-of-band messages
   and applies resize (relayout and a `WindowSize` record) and clear, polled by
   the IO loop at the top of each iteration and while a read is queued
+- [x] `crates/server/src/ctrl_event.rs` — `CtrlEvents`, the Ctrl+C/Ctrl+Break
+  queue: the input parser and `GenerateConsoleCtrlEvent` raise a request, and
+  the IO loop delivers it to the matching process group through user32's
+  `ConsoleControl(ConsoleEndTask)`, terminating the pending read as upstream's
+  `ProcessCtrlEvents` does
 - [x] `ServerReadConsole` — payload exe-name/initial-character decoding, the
   `PROCESSED_INPUT` check and the Ctrl+Z rule, behind `conhost`
 - [x] `ServerGetConsoleInput` — the read flags, the reply capacity and the

@@ -34,6 +34,7 @@ fn windows_main() -> i32 {
     use server::console_io::ConsoleIo;
     use server::console_loop::{IoLoopExit, NoInput, NoPaint, NoSignal, run};
     use server::console_object::ClientObject;
+    use server::ctrl_event::CtrlEvents;
     use server::device_comm::IDeviceComm;
     use server::entrypoints::start_console_for_server_handle;
     use server::process_list::ConsoleProcessList;
@@ -101,6 +102,7 @@ fn windows_main() -> i32 {
         console: Rc::clone(&console),
         current_input: None,
         current_output: None,
+        ctrl: CtrlEvents::create(),
         screen_buffers: &mut factory,
         io_host: &mut host,
         handoff: None,

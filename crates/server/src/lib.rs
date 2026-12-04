@@ -49,6 +49,9 @@
 //!   console host's IO loop drives (Windows, `conhost`)
 //! - [`console_loop`] — the IO loop itself: read a driver request, serve it and
 //!   complete it until a handoff or a disconnect (Windows, `conhost`)
+//! - [`ctrl_event`] — `CtrlEvents`, the Ctrl+C/Ctrl+Break requests the input
+//!   parser and the API raise, and their delivery through CSRSS (Windows,
+//!   `conhost`)
 //! - [`paint_loop`] — `VtPaint`, which writes the console's screen to the pty
 //!   output after each served request (Windows, `conhost`)
 //! - [`interact`] — `ConsoleInteractDispatch`, the input parser's host side
@@ -91,6 +94,9 @@ pub mod console_io;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod console_loop;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod ctrl_event;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod device_handle;

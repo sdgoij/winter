@@ -37,6 +37,7 @@ use crate::api_dispatchers::{
 };
 use crate::api_message::ApiMessage;
 use crate::console_abi::wincon::{CharInfo, ConsoleSelectionInfo};
+use crate::ctrl_event::CtrlEvents;
 use crate::input_record_wire;
 use crate::wait_block::ConsoleWaitBlock;
 use crate::wait_routine::IWaitRoutine;
@@ -55,6 +56,8 @@ pub struct HostRoutines {
     cursor_visible: bool,
     /// The console the server and the read path share.
     console: Rc<RefCell<ConsoleInformation>>,
+    /// The Ctrl events this routine queues for the IO loop to deliver.
+    ctrl: Rc<RefCell<CtrlEvents>>,
 }
 
 impl Default for HostRoutines {
@@ -71,6 +74,12 @@ impl HostRoutines {
 
     /// A host serving `console`, the same object the IO loop owns.
     pub fn with_console(console: Rc<RefCell<ConsoleInformation>>) -> Self {
+        Self::with_console_and_ctrl(console, CtrlEvents::create())
+    }
+
+    /// A host serving `console` and queueing Ctrl events into `ctrl`, the queue
+    /// the IO loop delivers.
+    pub fn with_console_and_ctrl(console: Rc<RefCell<ConsoleInformation>>, ctrl: Rc<RefCell<CtrlEvents>>) -> Self {
         Self {
             input_code_page: 0,
             output_code_page: 0,
@@ -78,6 +87,7 @@ impl HostRoutines {
             cursor_size: 25,
             cursor_visible: true,
             console,
+            ctrl,
         }
     }
 
@@ -1037,7 +1047,11 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn generate_console_ctrl_event(&mut self, event: u32, process_group_id: u32) -> HResult {
-        HResult::E_NOTIMPL
+        // `ServerGenerateConsoleCtrlEvent` resolves the group against the
+        // process list, which lives with the IO loop. Queue the request; the
+        // loop delivers it to the matching group.
+        self.ctrl.borrow_mut().request(event, process_group_id);
+        HResult::S_OK
     }
 
     fn get_console_font_size(&mut self, screen: &ScreenInformation, font_index: u32, size: &mut (i16, i16)) -> HResult {

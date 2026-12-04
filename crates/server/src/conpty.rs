@@ -786,6 +786,7 @@ fn run_in_process_host(
 
     let mut processes = ConsoleProcessList::<ClientObject>::new();
     let console = Rc::new(RefCell::new(ConsoleInformation::new()));
+    let ctrl = crate::ctrl_event::CtrlEvents::create();
     let mut settings = DefaultSettings;
     let mut screen_buffers = NoScreenBuffers;
     let mut io_host = NoIoHost;
@@ -806,13 +807,14 @@ fn run_in_process_host(
         console: Rc::clone(&console),
         current_input: None,
         current_output: None,
+        ctrl: Rc::clone(&ctrl),
         screen_buffers: &mut screen_buffers,
         io_host: &mut io_host,
         handoff: None,
     };
     // The sorter's entries are bound to the host routines here, the way
     // upstream's `s_ConsoleDispatchTable` names a `Server*` dispatcher per row.
-    let mut api = HostRoutines::with_console(Rc::clone(&console));
+    let mut api = HostRoutines::with_console_and_ctrl(Rc::clone(&console), ctrl);
     let mut table = ApiTable::new(&mut api);
     let mut paint = VtPaint::new(vt_output);
     let state = Rc::new(RefCell::new(ConsoleState::default()));
@@ -1450,6 +1452,7 @@ mod in_process_spike {
     use crate::console_io::ConsoleIo;
     use crate::console_loop::{NoInput, NoPaint, NoSignal, run};
     use crate::console_object::{ClientObject, ConsoleOutputObject, ScreenBufferFactory};
+    use crate::ctrl_event::CtrlEvents;
     use crate::device_comm::IDeviceComm;
     use crate::io_dispatchers::IoHostRoutines;
     use crate::process_handle::ConsoleProcessHandle;
@@ -1559,6 +1562,7 @@ mod in_process_spike {
             console: Rc::clone(&console),
             current_input: None,
             current_output: None,
+            ctrl: CtrlEvents::create(),
             screen_buffers: &mut factory,
             io_host: &mut io_host,
             handoff: None,

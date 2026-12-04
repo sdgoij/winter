@@ -22,11 +22,13 @@ use host::console_arguments::ConsoleArguments;
 use host::console_information::ConsoleInformation;
 use host::console_setup::SettingsSource;
 use host::delegation_config::DelegationPair;
+use types::WaitTerminationReason;
 
 use crate::api_message::ApiMessage;
 use crate::api_sorter::ApiRoutines;
 use crate::console_handoff::{ConnectionRequest, HandoffSuccess};
 use crate::console_object::{ClientObject, ConsoleInputObject, ConsoleOutputObject, ScreenBufferFactory};
+use crate::ctrl_event::{self, CtrlEvents};
 use crate::device_comm::IDeviceComm;
 use crate::io_dispatchers;
 use crate::io_dispatchers::{ConnectionContext, IoDispatchers, IoHostRoutines};
@@ -61,6 +63,9 @@ pub struct ConsoleIo<'a> {
     pub current_input: Option<Rc<ConsoleInputObject>>,
     /// The console's current output object, once created.
     pub current_output: Option<Rc<ConsoleOutputObject>>,
+    /// The Ctrl events the input parser and the API queued, shared with the
+    /// host routines and the input dispatch.
+    pub ctrl: Rc<RefCell<CtrlEvents>>,
     /// The factory a `NEW_OUTPUT` create request goes through.
     pub screen_buffers: &'a mut dyn ScreenBufferFactory,
     /// The host routines a disconnect calls.
@@ -87,6 +92,40 @@ impl ConsoleIo<'_> {
         self.current_input
             .as_ref()
             .is_some_and(|input| !input.wait_queue().borrow().is_empty())
+    }
+
+    /// Raises the Ctrl events the input parser and the API queued.
+    ///
+    /// `ProcessCtrlEvents`: each request is delivered to every process in its
+    /// group through CSRSS, the queued read is woken with the matching reason,
+    /// and a Ctrl+Break empties the input buffer first, as upstream does.
+    pub fn process_ctrl_events(&mut self) {
+        let requests = self.ctrl.borrow_mut().take();
+        for request in requests {
+            let ctrl_close = request.event == ctrl_event::CTRL_CLOSE_EVENT;
+            let records = self
+                .processes
+                .get_termination_records_by_group_id(request.limiting_process_id, ctrl_close);
+            let flags = ctrl_event::ctrl_flag(request.event);
+            for record in &records {
+                ctrl_event::end_task(record.process_id, request.event, flags);
+            }
+
+            let Some(input) = self.current_input.as_ref() else {
+                continue;
+            };
+            if request.event == ctrl_event::CTRL_BREAK_EVENT {
+                input.buffer().borrow_mut().flush();
+            }
+            let reason = match request.event {
+                ctrl_event::CTRL_C_EVENT => WaitTerminationReason::CTRL_C,
+                ctrl_event::CTRL_BREAK_EVENT => WaitTerminationReason::CTRL_BREAK,
+                _ => WaitTerminationReason::empty(),
+            };
+            if !reason.is_empty() {
+                input.wait_queue().borrow_mut().notify_waiters_with(true, reason);
+            }
+        }
     }
 }
 
@@ -233,6 +272,7 @@ mod tests {
             console: Rc::clone(&console),
             current_input: None,
             current_output: None,
+            ctrl: CtrlEvents::create(),
             screen_buffers: &mut factory,
             io_host: &mut host,
             handoff: None,
