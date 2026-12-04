@@ -4305,6 +4305,7 @@ dependencies = [
  "host",
  "libc",
  "types",
+ "utils",
  "windows-sys 0.61.2",
 ]
 
