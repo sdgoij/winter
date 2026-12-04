@@ -66,7 +66,7 @@ handles into a real handle.
 | VT input → records | `crates/host/src/input_state_machine_engine.rs` | done |
 | Image parsing on the terminal side | `crates/adapter/src/{sixel_parser,kitty_graphics}.rs` | done |
 | Launch arguments (headless, width, height, signal, server, VT handles) | `crates/host/src/console_arguments.rs` | done |
-| **Missing** | | `WriteCharsLegacy`; the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; `PtySignalInputThread`; the VT **output engine**'s invalid map and image pass-through |
+| **Missing** | | `WriteCharsLegacy`; the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; the VT **output engine**'s invalid map and image pass-through |
 
 ## The one prerequisite not in the reference checkout
 
@@ -210,7 +210,10 @@ order:
   runs on the host thread rather than a second thread, so the console's `Rc`
   state never has to cross a thread; driver requests are deferred until the
   read is served.
-- [ ] `PtySignalInputThread`: `[8, cols, rows]` resize; close.
+- [x] `PtySignalInputThread`: `[8, cols, rows]` resize; clear. Ported as
+  `crates/server/src/signal_pump.rs`; the `SignalSource` seam on the IO loop runs
+  it at the top of an iteration and while a read is queued. Polled rather than a
+  second thread, as `InputPump` is.
 - [x] `Console::InProcess` in `server::conpty`: keep the server handle, start the
   host thread, register the input event, return the `Packed` struct with a real
   duplicate of this process; close detaches the thread after closing the

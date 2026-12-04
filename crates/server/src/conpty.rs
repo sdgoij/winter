@@ -77,6 +77,8 @@ use crate::paint_loop::VtPaint;
 #[cfg(feature = "conhost")]
 use crate::process_list::ConsoleProcessList;
 #[cfg(feature = "conhost")]
+use crate::signal_pump::SignalPump;
+#[cfg(feature = "conhost")]
 use windows_sys::Win32::System::Threading::{CreateEventW, PROCESS_ALL_ACCESS};
 
 /// A running client attached to a ConPTY pseudoconsole.
@@ -760,7 +762,7 @@ fn run_in_process_host(
     // carries its keystrokes in.
     let vt_output = unsafe { File::from_raw_handle(input.0) };
     let vt_input = unsafe { File::from_raw_handle(output.0) };
-    let _signal = unsafe { OwnedHandle::from_raw_handle(signal.0) };
+    let signal = unsafe { File::from_raw_handle(signal.0) };
 
     let Ok(comm) = ConDrvDeviceComm::new(server) else {
         let _ = ready.send(false);
@@ -815,8 +817,16 @@ fn run_in_process_host(
     let mut paint = VtPaint::new(vt_output);
     let state = Rc::new(RefCell::new(ConsoleState::default()));
     let mut input_pump = InputPump::new(vt_input, Rc::clone(&state));
+    let mut signal_pump = SignalPump::new(signal);
 
-    let _ = run(&device, &mut table, &mut io, &mut paint, &mut input_pump);
+    let _ = run(
+        &device,
+        &mut table,
+        &mut io,
+        &mut paint,
+        &mut input_pump,
+        &mut signal_pump,
+    );
 }
 
 /// A real handle to this process for `Packed.host`. The pseudo-handle would mean
@@ -1438,7 +1448,7 @@ mod in_process_spike {
     use crate::console_abi::condrv::CdCreateObjectInformation;
     use crate::console_abi::conmsgl2::ConsoleCreateScreenBufferMsg;
     use crate::console_io::ConsoleIo;
-    use crate::console_loop::{NoInput, NoPaint, run};
+    use crate::console_loop::{NoInput, NoPaint, NoSignal, run};
     use crate::console_object::{ClientObject, ConsoleOutputObject, ScreenBufferFactory};
     use crate::device_comm::IDeviceComm;
     use crate::io_dispatchers::IoHostRoutines;
@@ -1554,7 +1564,7 @@ mod in_process_spike {
             handoff: None,
         };
         let mut api = SpyApi { calls: spy };
-        let _ = run(&device, &mut api, &mut io, &mut NoPaint, &mut NoInput);
+        let _ = run(&device, &mut api, &mut io, &mut NoPaint, &mut NoInput, &mut NoSignal);
     }
 
     #[test]

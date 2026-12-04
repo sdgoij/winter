@@ -1245,8 +1245,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/server/src/interact.rs` — `ConsoleInteractDispatch`, the
   production `IInteractDispatch`, writing records into the shared input buffer
   and applying cursor reports
-- [x] `crates/server/src/input_pump.rs` — `InputPump`, which polls the pty's
-  input pipe while a read is queued and feeds the input state machine
+- [x] `crates/server/src/signal_pump.rs` — `SignalPump`, the
+  `PtySignalInputThread` equivalent: it frames the pty's out-of-band messages
+  and applies resize (relayout and a `WindowSize` record) and clear, polled by
+  the IO loop at the top of each iteration and while a read is queued
 - [x] `ServerReadConsole` — payload exe-name/initial-character decoding, the
   `PROCESSED_INPUT` check and the Ctrl+Z rule, behind `conhost`
 - [x] `ServerGetConsoleInput` — the read flags, the reply capacity and the

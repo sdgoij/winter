@@ -67,6 +67,24 @@ impl InputSource for NoInput {
     }
 }
 
+/// What the IO loop calls for the terminal's out-of-band messages — resize and
+/// clear. Upstream reads these on a thread of its own
+/// (`PtySignalInputThread`); here they are polled, because a resize is always
+/// followed by output the loop is about to serve.
+pub trait SignalSource {
+    /// Applies whatever the signal pipe holds. `false` ends the session.
+    fn pump(&mut self, io: &mut ConsoleIo<'_>) -> bool;
+}
+
+/// A signal source for a session with no terminal of its own.
+pub struct NoSignal;
+
+impl SignalSource for NoSignal {
+    fn pump(&mut self, _io: &mut ConsoleIo<'_>) -> bool {
+        true
+    }
+}
+
 /// `ConsoleIoThread`. Serves driver requests until one hands the session off or
 /// the driver goes away.
 pub fn run(
@@ -75,15 +93,25 @@ pub fn run(
     io: &mut ConsoleIo<'_>,
     paint: &mut dyn PaintSink,
     input: &mut dyn InputSource,
+    signal: &mut dyn SignalSource,
 ) -> IoLoopExit {
     let mut receive = ApiMessage::new(Rc::clone(device_comm));
 
     loop {
+        // A resize can arrive at any time; apply it before serving the driver.
+        if !signal.pump(io) {
+            return IoLoopExit::Disconnected;
+        }
+
         // A client blocked in a read cannot issue another request, so this is
         // where the terminal's keystrokes are collected.
         while io.has_pending_read() {
             if !input.pump(io) {
                 break;
+            }
+            // A resize may also arrive while a read is queued.
+            if !signal.pump(io) {
+                return IoLoopExit::Disconnected;
             }
         }
 
@@ -265,7 +293,14 @@ mod tests {
             handoff: None,
         };
 
-        let exit = run(&dyn_device, &mut api, &mut io, &mut NoPaint, &mut NoInput);
+        let exit = run(
+            &dyn_device,
+            &mut api,
+            &mut io,
+            &mut NoPaint,
+            &mut NoInput,
+            &mut NoSignal,
+        );
 
         assert!(matches!(exit, IoLoopExit::Disconnected));
         assert_eq!(device.calls.get(), 2, "one request, then the disconnect");

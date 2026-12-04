@@ -54,6 +54,8 @@
 //! - [`interact`] — `ConsoleInteractDispatch`, the input parser's host side
 //! - [`input_pump`] — `InputPump`, which feeds the pty's input pipe to the input
 //!   state machine while a read is queued
+//! - [`signal_pump`] — `SignalPump`, which applies the pty's out-of-band signal
+//!   messages (resize and clear) (Windows, `conhost`)
 //! - [`console_defaults`] — the default settings, factory and IO providers the
 //!   in-process host runs with until the real pipeline is ported (Windows,
 //!   `conhost`)
@@ -119,6 +121,9 @@ pub mod process_list;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod process_policy;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod signal_pump;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod win_nt_control;
