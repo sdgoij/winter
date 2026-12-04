@@ -1215,8 +1215,12 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `ConsoleOutputObject`, `ClientObject` and the `ScreenBufferFactory` seam: each
   host buffer paired with its handle header and wait queue
 - [x] `ConsoleProcessHandle::wait_block_queue` — the per-process queue
-- [ ] `Entrypoints`, `IoDispatchers`' connect/disconnect and the API dispatcher
-  routines — what remains of the `cfg(windows)` backend
+- [x] `ConsoleWaitBlock::create_wait` — `s_CreateWait` through the message's
+  process and object handles
+- [x] `crates/server/src/api_dispatchers.rs` — the `IApiRoutines` host boundary
+  and `ServerWriteConsole`
+- [ ] `ServerReadConsole`/`GetConsoleInput` and the rest of the API dispatchers,
+  `IoDispatchers`' connect/disconnect, and `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction
 

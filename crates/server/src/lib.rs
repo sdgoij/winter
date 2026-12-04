@@ -18,6 +18,8 @@
 //!   in reading its request and writing its reply
 //! - [`api_message`] — `ApiMessage`, one console API request and the buffers
 //!   that serve it
+//! - [`api_dispatchers`] — the console API routines ported so far: the host
+//!   boundary and `ServerWriteConsole`
 //! - [`api_sorter`] — `ApiSorter`, the request table, size validation and
 //!   dispatch
 //! - [`io_sorter`] — `IoSorter`, the routing from a driver IO to its routine
@@ -76,6 +78,8 @@ pub mod process_policy;
 pub mod win_nt_control;
 
 #[allow(unsafe_code)]
+pub mod api_dispatchers;
+#[allow(unsafe_code)]
 pub mod api_message;
 pub mod api_message_state;
 #[allow(unsafe_code)]
@@ -92,6 +96,7 @@ pub mod io_sorter;
 pub mod object_handle;
 pub mod object_header;
 pub mod pty;
+#[allow(unsafe_code)]
 pub mod wait_block;
 pub mod wait_queue;
 pub mod wait_routine;

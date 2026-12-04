@@ -32,8 +32,10 @@ pub struct TestDevice {
     pub reads: RefCell<Vec<Operation>>,
     /// Every write the message made, in order.
     pub writes: RefCell<Vec<Operation>>,
-    /// The byte a read fills its buffer with.
+    /// The byte a read fills its buffer with when `payload` is empty.
     pub fill: u8,
+    /// Bytes a read returns, indexed by the operation's offset.
+    pub payload: Vec<u8>,
 }
 
 impl IDeviceComm for TestDevice {
@@ -51,7 +53,14 @@ impl IDeviceComm for TestDevice {
 
     fn read_input(&self, operation: &CdIoOperation) -> HResult {
         let size = operation.buffer.size as usize;
-        let data = vec![self.fill; size];
+        let offset = operation.buffer.offset as usize;
+        let mut data = vec![self.fill; size];
+
+        if !self.payload.is_empty() && offset < self.payload.len() {
+            let available = (self.payload.len() - offset).min(size);
+            data[..available].copy_from_slice(&self.payload[offset..offset + available]);
+        }
+
         // SAFETY: the caller handed us a buffer of `size` bytes to fill.
         unsafe {
             ptr::copy_nonoverlapping(data.as_ptr(), operation.buffer.data.cast::<u8>(), size);

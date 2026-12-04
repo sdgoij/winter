@@ -16,8 +16,13 @@ use std::rc::{Rc, Weak};
 
 use types::WaitTerminationReason;
 
+#[cfg(all(windows, feature = "conhost"))]
+use types::HResult;
+
 use crate::api_message::ApiMessage;
 use crate::api_sorter::{API_NUMBER_GETCONSOLEINPUT, API_NUMBER_READCONSOLE, API_NUMBER_WRITECONSOLE};
+#[cfg(all(windows, feature = "conhost"))]
+use crate::console_object::ClientObject;
 use crate::input_record_wire;
 use crate::wait_queue::ConsoleWaitQueue;
 use crate::wait_routine::IWaitRoutine;
@@ -66,6 +71,34 @@ impl ConsoleWaitBlock {
     /// other one.
     pub(crate) fn queues(&self) -> &[(u64, Weak<RefCell<ConsoleWaitQueue>>)] {
         &self.queues
+    }
+
+    /// `s_CreateWait`. Finds the client process's queue and the object's queue
+    /// from the message's driver handles and queues a new block on both.
+    ///
+    /// Upstream derives both queues through `GetProcessHandle` and
+    /// `GetObjectHandle`; here the same pointers arrive through the device
+    /// comm's handle exchange.
+    #[cfg(all(windows, feature = "conhost"))]
+    pub fn create_wait(message: &ApiMessage, waiter: Box<dyn IWaitRoutine>) -> HResult {
+        let Some(process) = message.get_process_handle::<ClientObject>() else {
+            return HResult::E_HANDLE;
+        };
+        let Some(object) = message.get_object_handle::<ClientObject>() else {
+            return HResult::E_HANDLE;
+        };
+
+        // SAFETY: both pointers name objects this process created and handed to
+        // the driver, which returns them until the object is closed or the
+        // client disconnects.
+        let object_queue = match unsafe { &*object.as_ptr() }.get_wait_queue() {
+            Ok(queue) => queue,
+            Err(status) => return status,
+        };
+        let process_queue = unsafe { (*process.as_ptr()).wait_block_queue.clone() };
+
+        Self::create(&process_queue, &object_queue, message.clone(), waiter);
+        HResult::S_OK
     }
 
     /// The message this block will reply to.
@@ -148,5 +181,131 @@ impl ConsoleWaitBlock {
         // Upstream ignores this: the pipe may be closed under us.
         let _ = self.message.complete_io();
         true
+    }
+}
+
+#[cfg(all(test, windows, feature = "conhost"))]
+mod tests {
+    use super::*;
+
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use host::input_buffer::InputBuffer;
+    use types::{InputRecord, NtStatus, ReplyDataType};
+
+    use crate::api_sorter::API_NUMBER_READCONSOLE;
+    use crate::console_object::{ClientObject, ConsoleInputObject};
+    use crate::device_comm::IDeviceComm;
+    use crate::object_handle::{ConsoleHandleData, FILE_SHARE_READ, GENERIC_READ};
+    use crate::process_handle::ConsoleProcessHandle;
+    use crate::test_device::TestDevice;
+
+    struct FinishingWaiter;
+
+    impl IWaitRoutine for FinishingWaiter {
+        fn reply_type(&self) -> ReplyDataType {
+            ReplyDataType::Read
+        }
+
+        fn notify(
+            &mut self,
+            _: WaitTerminationReason,
+            _: bool,
+            num_bytes: &mut usize,
+            _: &mut u32,
+            _: &mut Vec<InputRecord>,
+        ) -> Option<NtStatus> {
+            *num_bytes = 0;
+            Some(NtStatus::SUCCESS)
+        }
+    }
+
+    struct Setup {
+        device: Rc<TestDevice>,
+        input: Rc<ConsoleInputObject>,
+        process_pointer: *mut ConsoleProcessHandle<ClientObject>,
+        object_id: usize,
+        message: ApiMessage,
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            // SAFETY: the process box was leaked into the device in `setup` and
+            // is reclaimed exactly once here.
+            drop(unsafe { Box::from_raw(self.process_pointer) });
+
+            let pointer = self.device.get_handle(self.object_id) as *mut ConsoleHandleData<ClientObject>;
+            // SAFETY: the object handle was leaked into the device in `setup`
+            // and is reclaimed exactly once here.
+            let handle = unsafe { ConsoleHandleData::from_raw(pointer) };
+            handle.release_object_count();
+            drop(handle);
+        }
+    }
+
+    fn setup() -> Setup {
+        let device = Rc::new(TestDevice::default());
+        let input = ConsoleInputObject::create(Rc::new(RefCell::new(InputBuffer::new())));
+        let Ok(handle) = input.allocate_io_handle(GENERIC_READ, FILE_SHARE_READ) else {
+            panic!("the object has no other handles");
+        };
+        let raw = handle.into_raw();
+        let object_id = device.put_handle(raw.cast());
+
+        let process: ConsoleProcessHandle<ClientObject> = ConsoleProcessHandle::new(u32::MAX, 1, 1);
+        let process_pointer = Box::into_raw(Box::new(process));
+        let process_id = device.put_handle(process_pointer.cast());
+
+        let mut message = ApiMessage::new(device.clone());
+        message.packet.descriptor.object = object_id;
+        message.packet.descriptor.process = process_id;
+        message.header_mut().api_number = API_NUMBER_READCONSOLE;
+        message.read_console_mut().process_control_z = 0;
+
+        Setup {
+            device,
+            input,
+            process_pointer,
+            object_id,
+            message,
+        }
+    }
+
+    #[test]
+    fn a_wait_joins_the_process_and_object_queues() {
+        let setup = setup();
+
+        let status = ConsoleWaitBlock::create_wait(&setup.message, Box::new(FinishingWaiter));
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(setup.input.wait_queue().borrow().len(), 1);
+        // SAFETY: the process pointer is live until this test's `Setup` drops.
+        let process_queue = unsafe { (*setup.process_pointer).wait_block_queue.clone() };
+        assert_eq!(process_queue.borrow().len(), 1);
+
+        assert!(setup.input.wait_queue().borrow_mut().notify_waiters(false));
+        assert!(setup.input.wait_queue().borrow().is_empty());
+        assert!(process_queue.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_missing_object_handle_fails() {
+        let mut setup = setup();
+        setup.message.packet.descriptor.object = 0;
+
+        let status = ConsoleWaitBlock::create_wait(&setup.message, Box::new(FinishingWaiter));
+
+        assert_eq!(status, HResult::E_HANDLE);
+    }
+
+    #[test]
+    fn a_missing_process_handle_fails() {
+        let mut setup = setup();
+        setup.message.packet.descriptor.process = 0;
+
+        let status = ConsoleWaitBlock::create_wait(&setup.message, Box::new(FinishingWaiter));
+
+        assert_eq!(status, HResult::E_HANDLE);
     }
 }
