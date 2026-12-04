@@ -251,6 +251,15 @@ impl VtEngine {
     /// `ECH` when that is cheaper than printing them, unless the row wrapped or
     /// carries a visible attribute that `ECH` would not paint.
     pub fn paint_line(&mut self, text: &str, columns: i32, position: Point, line_wrapped: bool) {
+        self.paint_text_run(text, columns, position, line_wrapped, true);
+    }
+
+    /// Paints one attribute run of a row.
+    ///
+    /// `allow_erase` is false for a run that is not the last of its row: the
+    /// trailing-space `ECH` optimisation assumes nothing follows the text, and a
+    /// later run would have to paint over what it erased.
+    pub fn paint_text_run(&mut self, text: &str, columns: i32, position: Point, line_wrapped: bool, allow_erase: bool) {
         let characters: Vec<char> = text.chars().collect();
         let non_space_length = characters
             .iter()
@@ -258,7 +267,7 @@ impl VtEngine {
             .map_or(0, |index| index + 1);
         let num_spaces = characters.len() - non_space_length;
 
-        let use_erase_char = num_spaces > ERASE_CHARACTER_STRING_LENGTH && !self.has_visual_attributes();
+        let use_erase_char = allow_erase && num_spaces > ERASE_CHARACTER_STRING_LENGTH && !self.has_visual_attributes();
         let remove_spaces = !line_wrapped && use_erase_char;
         let text_length = if remove_spaces {
             non_space_length
@@ -421,6 +430,76 @@ impl VtEngine {
     }
 }
 
+/// The frame's dirty set, ported from `src/renderer/vt/invalidate.cpp`.
+///
+/// Upstream receives `Invalidate(region)` calls from the buffer and keeps a
+/// bitmap of the cells that changed. The port tracks a row at a time — enough
+/// for a line-oriented console — and a single cursor flag; a paint emits only
+/// the rows this map names.
+#[derive(Debug, Clone, Default)]
+pub struct InvalidMap {
+    rows: Vec<bool>,
+    cursor: bool,
+}
+
+impl InvalidMap {
+    /// Creates a map with `height` rows, all clean.
+    pub fn new(height: usize) -> Self {
+        Self {
+            rows: vec![false; height],
+            cursor: false,
+        }
+    }
+
+    /// `Invalidate`: marks one row dirty.
+    pub fn invalidate(&mut self, row: usize) {
+        if let Some(dirty) = self.rows.get_mut(row) {
+            *dirty = true;
+        }
+    }
+
+    /// `InvalidateAll`: marks every row dirty.
+    pub fn invalidate_all(&mut self) {
+        self.rows.fill(true);
+    }
+
+    /// `InvalidateCursor`: marks the cursor as moved.
+    pub fn invalidate_cursor(&mut self) {
+        self.cursor = true;
+    }
+
+    /// Changes the row count; new rows start dirty so they are painted once.
+    pub fn resize(&mut self, height: usize) {
+        self.rows.resize(height, true);
+    }
+
+    /// Whether `row` is dirty.
+    pub fn is_invalid(&self, row: usize) -> bool {
+        self.rows.get(row).copied().unwrap_or(false)
+    }
+
+    /// Whether the cursor moved.
+    pub fn cursor_invalid(&self) -> bool {
+        self.cursor
+    }
+
+    /// Whether any row is dirty.
+    pub fn rows_invalid(&self) -> bool {
+        self.rows.iter().any(|dirty| *dirty)
+    }
+
+    /// Whether anything needs painting.
+    pub fn any(&self) -> bool {
+        self.cursor || self.rows_invalid()
+    }
+
+    /// `reset_all`: clears every row and the cursor.
+    pub fn reset(&mut self) {
+        self.rows.fill(false);
+        self.cursor = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,5 +623,68 @@ mod tests {
         engine.paint_line("abc   ", 6, Point::new(0, 0), false);
 
         assert_eq!(frame(&mut engine), "abc   ");
+    }
+
+    #[test]
+    fn a_non_final_run_prints_its_trailing_spaces() {
+        let mut engine = VtEngine::new(viewport(40, 25));
+        engine.paint_text_run("abc               ", 18, Point::new(0, 0), false, false);
+
+        // A later run paints over these cells, so erasing them would race it.
+        assert_eq!(frame(&mut engine), "abc               ");
+    }
+
+    #[test]
+    fn each_run_can_carry_its_own_attributes() {
+        let mut engine = VtEngine::new(viewport(20, 25));
+        let mut coloured = TextAttribute::new();
+        coloured.set_indexed_foreground(2);
+        engine.set_attributes(coloured);
+        engine.paint_text_run("ab", 2, Point::new(0, 0), false, false);
+        engine.set_attributes(TextAttribute::new());
+        engine.paint_text_run("cd", 2, Point::new(2, 0), false, true);
+
+        let frame = frame(&mut engine);
+        assert!(frame.starts_with("\x1b[32m"), "frame was {frame:?}");
+        assert!(frame.contains("ab"), "frame was {frame:?}");
+        assert!(frame.ends_with("cd"), "frame was {frame:?}");
+    }
+
+    #[test]
+    fn an_invalid_map_starts_clean_and_names_what_changed() {
+        let mut map = InvalidMap::new(3);
+        assert!(!map.any());
+
+        map.invalidate(1);
+        assert!(map.is_invalid(1));
+        assert!(!map.is_invalid(0));
+        assert!(map.rows_invalid());
+
+        map.invalidate_cursor();
+        assert!(map.cursor_invalid());
+
+        map.reset();
+        assert!(!map.any());
+    }
+
+    #[test]
+    fn invalidating_all_marks_every_row() {
+        let mut map = InvalidMap::new(2);
+        map.invalidate_all();
+
+        assert!(map.is_invalid(0));
+        assert!(map.is_invalid(1));
+    }
+
+    #[test]
+    fn a_new_row_after_a_resize_starts_dirty() {
+        let mut map = InvalidMap::new(1);
+        map.reset();
+
+        map.resize(3);
+
+        assert!(!map.is_invalid(0), "an existing row keeps its state");
+        assert!(map.is_invalid(1));
+        assert!(map.is_invalid(2));
     }
 }

@@ -1236,12 +1236,14 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/host/src/vt_sequences.rs` — the VT output engine's primitive
   sequences, ported from `src/renderer/vt/VtSequences.cpp`
 - [x] `crates/host/src/vt_engine.rs` — the frame engine's tracked cursor and
-  attributes, the `XtermEngine` cursor-move minimisation, and the row painter
-  (trailing-space erasure, wrapped rows, the delayed EOL wrap), with golden
-  byte tests; the invalid map and image pass-through are still to come
+  attributes, the `XtermEngine` cursor-move minimisation, the row painter
+  (trailing-space erasure, wrapped rows, the delayed EOL wrap), the `InvalidMap`
+  row dirty set (with per-run painting and attribute runs), with golden byte
+  tests; image pass-through is still to come
 - [x] `crates/server/src/paint_loop.rs` — `VtPaint`, the output half of the
-  in-process session: after each served request it writes a VT frame to the
-  pty output pipe when the screen's mutation or cursor changed
+  in-process session: it diffs the screen against its last frame, marks changed
+  rows in an `InvalidMap` and emits only those, as per-cell attribute runs,
+  moving the terminal's cursor minimally
 - [x] `crates/server/src/interact.rs` — `ConsoleInteractDispatch`, the
   production `IInteractDispatch`, writing records into the shared input buffer
   and applying cursor reports

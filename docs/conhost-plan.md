@@ -187,13 +187,13 @@ order:
   resize; golden byte tests per primitive.
   - [x] the row painter (`_PaintUtf8BufferLine`): trailing-space erasure with
     `ECH`, wrapped rows that suppress the newline, and the delayed EOL wrap.
-  - [ ] the invalid map (a frame currently repaints every row).
+  - [x] the invalid map (`src/renderer/vt/invalidate.cpp`): `InvalidMap` tracks a
+    dirty row set and the cursor; `VtPaint` diffs the screen against its last
+    frame and emits only changed rows, as per-cell attribute runs.
   - [ ] image pass-through (DCS/APC verbatim).
 - [x] Paint loop: `server::paint_loop::VtPaint` writes a frame after each served
-  request when the screen's mutation or cursor changed, directly to the pty
-  output pipe.
-- [ ] Paint loop follow-up: replace the mutation-triggered full repaint with the
-  invalid map, and pass the truly minimal frame.
+  request, directly to the pty output pipe, covering only the dirty rows and the
+  minimally moved cursor.
 - **Exit:** golden byte tests per primitive; a sixel/kitty sequence reaches the
   pipe intact (the ADR 055 requirement).
 

@@ -2,8 +2,8 @@
 //!
 //! The in-process host owns both halves of the session. This is the output
 //! half: after each served request, [`VtPaint`] looks at the console's current
-//! screen and writes a VT frame to the pty output pipe when the screen or the
-//! cursor changed.
+//! screen and writes a VT frame to the pty output pipe, emitting only the rows
+//! that changed.
 //!
 //! Upstream renders on a thread of its own, driven by an invalidation map. The
 //! host thread already blocks on the driver, so painting there after each
@@ -13,21 +13,78 @@
 
 use std::io::Write;
 
+use buffer::Row;
 use host::screen_info::ScreenInformation;
-use host::vt_engine::VtEngine;
-use types::Viewport;
+use host::vt_engine::{InvalidMap, VtEngine};
+use types::{TextAttribute, Viewport};
 use utils::{Point, Size};
 
 use crate::console_io::ConsoleIo;
 use crate::console_loop::PaintSink;
 
+/// One run of cells sharing an attribute, as the terminal will be told.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Run {
+    attributes: TextAttribute,
+    /// The characters of the run; a wide glyph's trailing half adds none.
+    text: String,
+    /// The run's display width, which can exceed `text.chars().count()`.
+    columns: i32,
+}
+
+/// What the terminal was last told a row contains.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct RowSnapshot {
+    runs: Vec<Run>,
+    wrapped: bool,
+}
+
+/// Builds the runs of one row, grouping consecutive cells by attribute.
+fn row_snapshot(line: &Row, width: i32) -> RowSnapshot {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut column = 0;
+
+    while column < width {
+        let attributes = *line.get_cell(line.adjust_to_glyph_start(column)).get_attributes();
+        let start = column;
+        let mut text = String::new();
+
+        while column < width && *line.get_cell(line.adjust_to_glyph_start(column)).get_attributes() == attributes {
+            // The trailing half of a wide glyph is not a character of its own;
+            // the lead already occupies both columns.
+            if !line.is_trailing_half(column) {
+                let character = line.get_cell(column).chars().chars().next().unwrap_or(' ');
+                text.push(if character == '\0' { ' ' } else { character });
+            }
+            column += 1;
+        }
+
+        runs.push(Run {
+            attributes,
+            text,
+            columns: column - start,
+        });
+    }
+
+    RowSnapshot {
+        runs,
+        wrapped: line.is_wrap(),
+    }
+}
+
 /// Paints the current console screen to the terminal.
 pub struct VtPaint {
     engine: VtEngine,
-    /// The screen's mutation the last frame covered.
-    last_mutation: Option<u64>,
+    /// The rows and cursor a frame must cover.
+    invalid: InvalidMap,
+    /// What the terminal currently shows, for the row diff.
+    rows: Vec<RowSnapshot>,
+    /// The screen size the last frame covered.
+    last_size: Option<(i32, i32)>,
     /// The cursor the last frame left.
     last_cursor: Option<(i32, i32)>,
+    /// The buffer mutation the last frame covered.
+    last_mutation: Option<u64>,
     /// The pty output pipe.
     output: Box<dyn Write>,
 }
@@ -40,48 +97,92 @@ impl VtPaint {
     pub fn new(output: impl Write + 'static) -> Self {
         Self {
             engine: VtEngine::new(Viewport::new(Size::new(0, 0))),
-            last_mutation: None,
+            invalid: InvalidMap::new(0),
+            rows: Vec::new(),
+            last_size: None,
             last_cursor: None,
+            last_mutation: None,
             output: Box::new(output),
         }
     }
 
-    /// Paints a whole screen into one frame.
+    /// Paints the dirty rows of `screen` into one frame.
     ///
-    /// Every row is emitted with the console's current write attribute; a
-    /// per-cell attribute run is the next slice. A row's trailing spaces take
-    /// the engine's erase-character optimisation.
+    /// Each row is emitted as its attribute runs; a row's trailing spaces take
+    /// the engine's erase-character optimisation only on the row's last run.
+    /// Rows whose text and attributes match the last frame are skipped, so a
+    /// cursor move or a single changed line no longer repaints the screen.
     fn render(&mut self, screen: &ScreenInformation) -> Vec<u8> {
         let buffer = screen.text_buffer();
         let width = buffer.screen_width();
         let height = buffer.screen_height();
 
         self.engine.update_viewport(Viewport::new(Size::new(width, height)));
-        self.engine.set_attributes(screen.attributes());
 
-        for row in 0..height {
-            let Some(line) = buffer.get_row_at_screen_line(row) else {
-                continue;
-            };
+        if self.last_size != Some((width, height)) {
+            self.invalid.resize(height.max(0) as usize);
+            self.invalid.invalidate_all();
+            self.rows.clear();
+            // A resize alone may not bump the mutation, so force the row diff.
+            self.last_mutation = None;
+            self.last_size = Some((width, height));
+        }
 
-            let mut text = String::with_capacity(width.max(0) as usize);
-            for column in 0..width {
-                // The trailing half of a wide glyph is not a character of its
-                // own; the lead already occupies both columns.
-                if line.is_trailing_half(column) {
-                    continue;
+        if self.last_mutation != Some(buffer.mutation_id()) {
+            let mut current = Vec::with_capacity(height.max(0) as usize);
+            for row in 0..height {
+                let snapshot = buffer
+                    .get_row_at_screen_line(row)
+                    .map_or_else(RowSnapshot::default, |line| row_snapshot(line, width));
+                if self.rows.get(row as usize) != Some(&snapshot) {
+                    self.invalid.invalidate(row as usize);
                 }
-                let character = line.get_cell(column).chars().chars().next().unwrap_or(' ');
-                text.push(if character == '\0' { ' ' } else { character });
+                current.push(snapshot);
             }
-
-            self.engine.paint_line(&text, width, Point::new(0, row), line.is_wrap());
+            self.rows = current;
         }
 
         let (row, column) = buffer.cursor().position();
-        self.engine.paint_cursor(Point::new(column, row));
+        if self.last_cursor != Some((column, row)) {
+            self.invalid.invalidate_cursor();
+        }
+
+        let painted_rows = self.invalid.rows_invalid();
+        if painted_rows {
+            for row in 0..height {
+                if !self.invalid.is_invalid(row as usize) {
+                    continue;
+                }
+                if let Some(snapshot) = self.rows.get(row as usize) {
+                    Self::paint_row(&mut self.engine, snapshot, row);
+                }
+            }
+        }
+
+        // Painting a row leaves the terminal's cursor at its end; restore the
+        // real one (or move to a cursor that changed on its own).
+        if painted_rows || self.invalid.cursor_invalid() {
+            self.engine.paint_cursor(Point::new(column, row));
+        }
+
+        self.last_cursor = Some((column, row));
+        self.last_mutation = Some(buffer.mutation_id());
+        self.invalid.reset();
 
         self.engine.end_frame()
+    }
+
+    /// Paints one row's runs, letting only the last erase its trailing spaces.
+    fn paint_row(engine: &mut VtEngine, snapshot: &RowSnapshot, row: i32) {
+        let last = snapshot.runs.len().saturating_sub(1);
+        let mut column = 0;
+
+        for (index, run) in snapshot.runs.iter().enumerate() {
+            engine.set_attributes(run.attributes);
+            let wrapped = index == last && snapshot.wrapped;
+            engine.paint_text_run(&run.text, run.columns, Point::new(column, row), wrapped, index == last);
+            column += run.columns;
+        }
     }
 }
 
@@ -91,16 +192,6 @@ impl PaintSink for VtPaint {
             return;
         };
         let screen = output.screen().borrow();
-
-        let (mutation, cursor) = {
-            let buffer = screen.text_buffer();
-            (buffer.mutation_id(), buffer.cursor().position())
-        };
-        if self.last_mutation == Some(mutation) && self.last_cursor == Some(cursor) {
-            return;
-        }
-        self.last_mutation = Some(mutation);
-        self.last_cursor = Some(cursor);
 
         let frame = self.render(&screen);
         if !frame.is_empty() {
@@ -138,5 +229,72 @@ mod tests {
         let text = String::from_utf8(frame).expect("the frame is UTF-8");
 
         assert!(text.starts_with("\x1b[K"), "frame was {text:?}");
+    }
+
+    #[test]
+    fn a_second_unchanged_frame_is_empty() {
+        let mut screen = ScreenInformation::new(10, 2, 0, TextAttribute::new(), TextAttribute::new());
+        screen.text_buffer_mut().write_string("hi");
+
+        let mut paint = VtPaint::new(std::io::sink());
+        let _ = paint.render(&screen);
+        let frame = paint.render(&screen);
+
+        assert!(frame.is_empty(), "nothing changed, so nothing is painted");
+    }
+
+    #[test]
+    fn only_the_changed_row_is_repainted() {
+        let mut screen = ScreenInformation::new(10, 3, 0, TextAttribute::new(), TextAttribute::new());
+        {
+            let buffer = screen.text_buffer_mut();
+            buffer.cursor_mut().set_position(0, 0);
+            buffer.write_string("one");
+            buffer.cursor_mut().set_position(1, 0);
+            buffer.write_string("two");
+            buffer.cursor_mut().set_position(2, 0);
+            buffer.write_string("six");
+        }
+
+        let mut paint = VtPaint::new(std::io::sink());
+        let _ = paint.render(&screen);
+
+        // Replace the middle row only.
+        screen.text_buffer_mut().cursor_mut().set_position(1, 0);
+        screen.text_buffer_mut().write_string("TWO");
+
+        let frame = paint.render(&screen);
+        let text = String::from_utf8(frame).expect("the frame is UTF-8");
+
+        assert!(text.contains("TWO"), "frame was {text:?}");
+        assert!(!text.contains("one"), "the first row did not change: {text:?}");
+        assert!(!text.contains("six"), "the last row did not change: {text:?}");
+    }
+
+    #[test]
+    fn a_cursor_move_emits_only_the_move() {
+        let mut screen = ScreenInformation::new(10, 2, 0, TextAttribute::new(), TextAttribute::new());
+        screen.text_buffer_mut().write_string("hi");
+
+        let mut paint = VtPaint::new(std::io::sink());
+        let _ = paint.render(&screen);
+
+        screen.text_buffer_mut().cursor_mut().set_position(1, 0);
+        let frame = paint.render(&screen);
+        let text = String::from_utf8(frame).expect("the frame is UTF-8");
+
+        assert!(!text.is_empty(), "the cursor still moved");
+        assert!(!text.contains('h'), "no row was repainted: {text:?}");
+    }
+
+    #[test]
+    fn a_run_of_one_attribute_paints_the_whole_row() {
+        let screen = ScreenInformation::new(4, 1, 0, TextAttribute::new(), TextAttribute::new());
+        let line = screen.text_buffer().get_row_at_screen_line(0).unwrap();
+
+        let snapshot = row_snapshot(line, 4);
+
+        assert_eq!(snapshot.runs.len(), 1);
+        assert_eq!(snapshot.runs[0].columns, 4);
     }
 }
