@@ -485,12 +485,12 @@ static LAYER_TABLE: [&[ApiDescriptor]; 3] = [&LAYER1, &LAYER2, &LAYER3];
 
 /// The routines the sorter dispatches to, upstream's `ApiDispatchers`.
 ///
-/// The routines themselves are a later module; this boundary keeps the sorter's
-/// routing and validation complete and testable on its own.
+/// [`crate::api_table::ApiTable`] is the concrete table that maps each entry to
+/// its ported `server_*` function.
 pub trait ApiRoutines {
     /// Calls one routine, returning its `HRESULT` and whether the reply will
     /// pend, upstream's `ReplyPending`.
-    fn call(&self, routine: ConsoleApiRoutine, message: &mut ApiMessage) -> (HResult, bool);
+    fn call(&mut self, routine: ConsoleApiRoutine, message: &mut ApiMessage) -> (HResult, bool);
 }
 
 /// The reply body's address, upstream's `&Message->u`.
@@ -507,7 +507,7 @@ impl ApiSorter {
     /// returns the message when it may be completed inline. `None` means the
     /// routine will complete it later.
     pub fn console_dispatch_request<'message>(
-        routines: &dyn ApiRoutines,
+        routines: &mut dyn ApiRoutines,
         message: &'message mut ApiMessage,
     ) -> Option<&'message mut ApiMessage> {
         let header = message.header();
@@ -565,19 +565,18 @@ mod tests {
     use crate::console_abi::conmsgl2::ConsoleApiNumberL2;
     use crate::console_abi::conmsgl3::ConsoleApiNumberL3;
     use crate::test_device::TestDevice;
-    use std::cell::RefCell;
     use std::rc::Rc;
 
     #[derive(Default)]
     struct RecordingRoutines {
-        calls: RefCell<Vec<ConsoleApiRoutine>>,
+        calls: Vec<ConsoleApiRoutine>,
         result: HResult,
         pending: bool,
     }
 
     impl ApiRoutines for RecordingRoutines {
-        fn call(&self, routine: ConsoleApiRoutine, _: &mut ApiMessage) -> (HResult, bool) {
-            self.calls.borrow_mut().push(routine);
+        fn call(&mut self, routine: ConsoleApiRoutine, _: &mut ApiMessage) -> (HResult, bool) {
+            self.calls.push(routine);
             (self.result, self.pending)
         }
     }
@@ -618,7 +617,7 @@ mod tests {
     #[test]
     fn a_valid_request_dispatches_and_positions_the_reply() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines::default();
+        let mut routines = RecordingRoutines::default();
         let mut message = request(
             &device,
             ConsoleApiNumberL1::GET_CP.0,
@@ -626,10 +625,10 @@ mod tests {
             size_of::<ConsoleMsgHeader>() as u32 + size_of::<ConsoleGetcpMsg>() as u32,
         );
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
-        assert_eq!(*routines.calls.borrow(), vec![ConsoleApiRoutine::ServerGetConsoleCp]);
+        assert_eq!(routines.calls, vec![ConsoleApiRoutine::ServerGetConsoleCp]);
         assert_eq!(message.state.write_offset, size_of::<ConsoleGetcpMsg>() as u32);
         assert_eq!(
             message.state.read_offset,
@@ -643,7 +642,7 @@ mod tests {
     #[test]
     fn a_pending_routine_defers_the_completion() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines {
+        let mut routines = RecordingRoutines {
             pending: true,
             ..RecordingRoutines::default()
         };
@@ -654,68 +653,68 @@ mod tests {
             size_of::<ConsoleMsgHeader>() as u32 + size_of::<ConsoleGetConsoleInputMsg>() as u32,
         );
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_none());
-        assert_eq!(*routines.calls.borrow(), vec![ConsoleApiRoutine::ServerGetConsoleInput]);
+        assert_eq!(routines.calls, vec![ConsoleApiRoutine::ServerGetConsoleInput]);
     }
 
     #[test]
     fn a_zero_layer_is_an_illegal_function() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines::default();
+        let mut routines = RecordingRoutines::default();
         let mut message = request(&device, 0, 0, 0);
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status(), NtStatus::ILLEGAL_FUNCTION);
-        assert!(routines.calls.borrow().is_empty());
+        assert!(routines.calls.is_empty());
     }
 
     #[test]
     fn a_layer_past_the_table_is_an_illegal_function() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines::default();
+        let mut routines = RecordingRoutines::default();
         let mut message = request(&device, 0x0400_0000, 0, 8);
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status(), NtStatus::ILLEGAL_FUNCTION);
-        assert!(routines.calls.borrow().is_empty());
+        assert!(routines.calls.is_empty());
     }
 
     #[test]
     fn an_index_past_the_layer_is_an_illegal_function() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines::default();
+        let mut routines = RecordingRoutines::default();
         let mut message = request(&device, 0x0100_000a, 0, 8);
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status(), NtStatus::ILLEGAL_FUNCTION);
-        assert!(routines.calls.borrow().is_empty());
+        assert!(routines.calls.is_empty());
     }
 
     #[test]
     fn a_request_shorter_than_the_header_is_an_illegal_function() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines::default();
+        let mut routines = RecordingRoutines::default();
         let mut message = request(&device, ConsoleApiNumberL1::GET_CP.0, 0, 7);
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status(), NtStatus::ILLEGAL_FUNCTION);
-        assert!(routines.calls.borrow().is_empty());
+        assert!(routines.calls.is_empty());
     }
 
     #[test]
     fn a_descriptor_larger_than_the_body_is_an_illegal_function() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines::default();
+        let mut routines = RecordingRoutines::default();
         let body_size = size_of::<ApiMessageBody>() as u32;
         let mut message = request(
             &device,
@@ -724,46 +723,46 @@ mod tests {
             size_of::<ConsoleMsgHeader>() as u32 + body_size + 1,
         );
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status(), NtStatus::ILLEGAL_FUNCTION);
-        assert!(routines.calls.borrow().is_empty());
+        assert!(routines.calls.is_empty());
     }
 
     #[test]
     fn a_descriptor_past_the_input_is_an_illegal_function() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines::default();
+        let mut routines = RecordingRoutines::default();
         let header_size = size_of::<ConsoleMsgHeader>() as u32;
         let mut message = request(&device, ConsoleApiNumberL1::GET_CP.0, 12, header_size + 8);
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status(), NtStatus::ILLEGAL_FUNCTION);
-        assert!(routines.calls.borrow().is_empty());
+        assert!(routines.calls.is_empty());
     }
 
     #[test]
     fn a_descriptor_smaller_than_the_required_size_is_an_illegal_function() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines::default();
+        let mut routines = RecordingRoutines::default();
         let header_size = size_of::<ConsoleMsgHeader>() as u32;
         // SetConsoleTitle needs one byte; the client sent none.
         let mut message = request(&device, ConsoleApiNumberL2::SET_TITLE.0, 0, header_size);
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status(), NtStatus::ILLEGAL_FUNCTION);
-        assert!(routines.calls.borrow().is_empty());
+        assert!(routines.calls.is_empty());
     }
 
     #[test]
     fn a_deprecated_request_reaches_the_deprecated_routine() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines::default();
+        let mut routines = RecordingRoutines::default();
         let header_size = size_of::<ConsoleMsgHeader>() as u32;
         let mut message = request(
             &device,
@@ -772,16 +771,16 @@ mod tests {
             header_size + size_of::<ConsoleGetNumberOfFontsMsg>() as u32,
         );
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
-        assert_eq!(*routines.calls.borrow(), vec![ConsoleApiRoutine::ServerDeprecatedApi]);
+        assert_eq!(routines.calls, vec![ConsoleApiRoutine::ServerDeprecatedApi]);
     }
 
     #[test]
     fn buffer_too_small_reaches_the_client_unchanged() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines {
+        let mut routines = RecordingRoutines {
             result: HResult(NtStatus::BUFFER_TOO_SMALL.0),
             ..RecordingRoutines::default()
         };
@@ -792,7 +791,7 @@ mod tests {
             size_of::<ConsoleMsgHeader>() as u32 + size_of::<ConsoleGetcpMsg>() as u32,
         );
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status(), NtStatus::BUFFER_TOO_SMALL);
@@ -801,7 +800,7 @@ mod tests {
     #[test]
     fn a_failed_routine_converts_its_hresult() {
         let device = Rc::new(TestDevice::default());
-        let routines = RecordingRoutines {
+        let mut routines = RecordingRoutines {
             result: HResult::E_FAIL,
             ..RecordingRoutines::default()
         };
@@ -812,7 +811,7 @@ mod tests {
             size_of::<ConsoleMsgHeader>() as u32 + size_of::<ConsoleGetcpMsg>() as u32,
         );
 
-        let reply = ApiSorter::console_dispatch_request(&routines, &mut message);
+        let reply = ApiSorter::console_dispatch_request(&mut routines, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status().0, 0xC007_4005u32 as i32);

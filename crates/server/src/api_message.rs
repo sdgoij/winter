@@ -44,7 +44,10 @@ use crate::console_abi::conmsgl2::{
     ConsoleSetTitleMsg, ConsoleSetWindowInfoMsg, ConsoleSetcpMsg, ConsoleWriteConsoleInputMsg,
     ConsoleWriteConsoleOutputMsg, ConsoleWriteConsoleOutputStringMsg,
 };
-use crate::console_abi::conmsgl3::{ConsoleCurrentFontMsg, ConsoleGetFontSizeMsg, ConsoleMsgBodyL3};
+use crate::console_abi::conmsgl3::{
+    ConsoleAddAliasMsg, ConsoleCurrentFontMsg, ConsoleGetAliasExesLengthMsg, ConsoleGetAliasExesMsg,
+    ConsoleGetAliasMsg, ConsoleGetAliasesLengthMsg, ConsoleGetAliasesMsg, ConsoleGetFontSizeMsg, ConsoleMsgBodyL3,
+};
 use crate::device_comm::IDeviceComm;
 use crate::object_handle::ConsoleHandleData;
 
@@ -643,6 +646,90 @@ impl ApiMessage {
     pub fn get_current_console_font_mut(&mut self) -> &mut ConsoleCurrentFontMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l3.get_current_console_font }
+    }
+
+    /// The `AddConsoleAlias` body.
+    #[allow(unsafe_code)]
+    pub fn add_console_alias(&self) -> ConsoleAddAliasMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.add_console_alias_w }
+    }
+
+    /// The `AddConsoleAlias` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn add_console_alias_mut(&mut self) -> &mut ConsoleAddAliasMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.add_console_alias_w }
+    }
+
+    /// The `GetConsoleAlias` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_alias(&self) -> ConsoleGetAliasMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_alias_w }
+    }
+
+    /// The `GetConsoleAlias` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_alias_mut(&mut self) -> &mut ConsoleGetAliasMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_alias_w }
+    }
+
+    /// The `GetConsoleAliasesLength` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_aliases_length(&self) -> ConsoleGetAliasesLengthMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_aliases_length_w }
+    }
+
+    /// The `GetConsoleAliasesLength` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_aliases_length_mut(&mut self) -> &mut ConsoleGetAliasesLengthMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_aliases_length_w }
+    }
+
+    /// The `GetConsoleAliasExesLength` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_alias_exes_length(&self) -> ConsoleGetAliasExesLengthMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_alias_exes_length_w }
+    }
+
+    /// The `GetConsoleAliasExesLength` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_alias_exes_length_mut(&mut self) -> &mut ConsoleGetAliasExesLengthMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_alias_exes_length_w }
+    }
+
+    /// The `GetConsoleAliases` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_aliases(&self) -> ConsoleGetAliasesMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_aliases_w }
+    }
+
+    /// The `GetConsoleAliases` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_aliases_mut(&mut self) -> &mut ConsoleGetAliasesMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_aliases_w }
+    }
+
+    /// The `GetConsoleAliasExes` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_alias_exes(&self) -> ConsoleGetAliasExesMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_alias_exes_w }
+    }
+
+    /// The `GetConsoleAliasExes` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_alias_exes_mut(&mut self) -> &mut ConsoleGetAliasExesMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_alias_exes_w }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

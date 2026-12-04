@@ -34,7 +34,7 @@ impl IoDispatchers {
     /// `ConsoleDispatchRequest`. A user-defined IO carries a console API
     /// request, so it goes to the sorter unchanged.
     pub fn console_dispatch_request<'message>(
-        api: &dyn ApiRoutines,
+        api: &mut dyn ApiRoutines,
         message: &'message mut ApiMessage,
     ) -> IoReply<'message> {
         ApiSorter::console_dispatch_request(api, message)
@@ -175,7 +175,7 @@ mod tests {
 
         struct NoRoutines;
         impl ApiRoutines for NoRoutines {
-            fn call(&self, _: ConsoleApiRoutine, _: &mut ApiMessage) -> (HResult, bool) {
+            fn call(&mut self, _: ConsoleApiRoutine, _: &mut ApiMessage) -> (HResult, bool) {
                 (HResult::S_OK, false)
             }
         }
@@ -185,7 +185,7 @@ mod tests {
         message.packet.descriptor = CdIoDescriptor::default();
         message.header_mut().api_number = 0;
 
-        let reply = IoDispatchers::console_dispatch_request(&NoRoutines, &mut message);
+        let reply = IoDispatchers::console_dispatch_request(&mut NoRoutines, &mut message);
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status(), NtStatus::ILLEGAL_FUNCTION);

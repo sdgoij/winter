@@ -1248,6 +1248,12 @@ data first, so the layouts are pinned by tests before any FFI is written.
   which owns the console's process list, its limiting group and the Ctrl flags
 - [x] layer 3's font reads — `GetConsoleFontSize` and `GetConsoleCurrentFont`,
   with `ConsoleFontInfoEx` as the host `CONSOLE_FONT_INFOEX`
+- [x] layer 3's alias routines — `AddConsoleAlias`, `GetConsoleAlias`,
+  `GetConsoleAliases`/`Length` and `GetConsoleAliasExes`/`Length`, with the
+  payload's split and alignment checks and the alias client's
+  `STATUS_BUFFER_TOO_SMALL` mapping
+- [x] `crates/server/src/api_table.rs` — `ApiTable`, the sorter's entries bound
+  to their `server_*` routines, so a validated request reaches its dispatcher
 - [ ] the rest of layer 3, `IoDispatchers`' connect/disconnect, and
   `Entrypoints` — what remains
 

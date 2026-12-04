@@ -15,6 +15,8 @@ use core::ffi::c_void;
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
 use host::screen_info::{OutputMode, ScreenInformation};
+#[cfg(all(windows, feature = "conhost"))]
+use types::NtStatus;
 use types::{HResult, InputRecord, Viewport};
 use utils::{Point, Size};
 
@@ -424,6 +426,54 @@ pub trait IApiRoutines {
         maximum_window: bool,
         info: &mut ConsoleFontInfoEx,
     ) -> HResult;
+
+    /// `AddConsoleAliasAImpl`.
+    fn add_console_alias_a(&mut self, source: &[u8], target: &[u8], exe_name: &[u8]) -> HResult;
+
+    /// `AddConsoleAliasWImpl`.
+    fn add_console_alias_w(&mut self, source: &[u16], target: &[u16], exe_name: &[u16]) -> HResult;
+
+    /// `GetConsoleAliasAImpl`. Writes the target and reports how many bytes.
+    fn get_console_alias_a(
+        &mut self,
+        source: &[u8],
+        target: &mut [u8],
+        written: &mut usize,
+        exe_name: &[u8],
+    ) -> HResult;
+
+    /// `GetConsoleAliasWImpl`.
+    fn get_console_alias_w(
+        &mut self,
+        source: &[u16],
+        target: &mut [u16],
+        written: &mut usize,
+        exe_name: &[u16],
+    ) -> HResult;
+
+    /// `GetConsoleAliasesLengthAImpl`. Reports the length in characters.
+    fn get_console_aliases_length_a(&mut self, exe_name: &[u8], length: &mut usize) -> HResult;
+
+    /// `GetConsoleAliasesLengthWImpl`.
+    fn get_console_aliases_length_w(&mut self, exe_name: &[u16], length: &mut usize) -> HResult;
+
+    /// `GetConsoleAliasExesLengthAImpl`.
+    fn get_console_alias_exes_length_a(&mut self, length: &mut usize) -> HResult;
+
+    /// `GetConsoleAliasExesLengthWImpl`.
+    fn get_console_alias_exes_length_w(&mut self, length: &mut usize) -> HResult;
+
+    /// `GetConsoleAliasesAImpl`.
+    fn get_console_aliases_a(&mut self, exe_name: &[u8], aliases: &mut [u8], written: &mut usize) -> HResult;
+
+    /// `GetConsoleAliasesWImpl`.
+    fn get_console_aliases_w(&mut self, exe_name: &[u16], aliases: &mut [u16], written: &mut usize) -> HResult;
+
+    /// `GetConsoleAliasExesAImpl`.
+    fn get_console_alias_exes_a(&mut self, aliases: &mut [u8], written: &mut usize) -> HResult;
+
+    /// `GetConsoleAliasExesWImpl`.
+    fn get_console_alias_exes_w(&mut self, aliases: &mut [u16], written: &mut usize) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -1781,6 +1831,257 @@ pub fn server_get_current_console_font(routines: &mut dyn IApiRoutines, message:
     (status, false)
 }
 
+/// `ERROR_INSUFFICIENT_BUFFER`, the code the alias client turns into
+/// `STATUS_BUFFER_TOO_SMALL`.
+#[cfg(all(windows, feature = "conhost"))]
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+/// `STATUS_BUFFER_TOO_SMALL` as a routine result. The alias client checks for
+/// this exact value, so it must not be converted from an `HRESULT`.
+#[cfg(all(windows, feature = "conhost"))]
+const BUFFER_TOO_SMALL: HResult = HResult(NtStatus::BUFFER_TOO_SMALL.0);
+
+/// The alias request's back-to-back strings, upstream's length and alignment
+/// checks included. A wide payload's lengths are bytes, so both must be even.
+#[cfg(all(windows, feature = "conhost"))]
+fn split_alias_strings<const N: usize>(payload: &[u8], lengths: [u16; N], unicode: bool) -> Option<[&[u8]; N]> {
+    let bytes: usize = lengths.iter().map(|&length| usize::from(length)).sum();
+    let mask = u16::from(unicode);
+    let misaligned = lengths.iter().fold(0u16, |acc, &length| acc | length) & mask != 0;
+
+    if bytes > payload.len() || misaligned {
+        return None;
+    }
+
+    let mut slices = [&payload[..0]; N];
+    let mut offset = 0;
+    for (slot, &length) in slices.iter_mut().zip(&lengths) {
+        let length = usize::from(length);
+        *slot = &payload[offset..offset + length];
+        offset += length;
+    }
+
+    Some(slices)
+}
+
+/// The alias API's `STATUS_BUFFER_TOO_SMALL` mapping: both the raw Win32 code
+/// and its `HRESULT` become the NTSTATUS the client expects.
+#[cfg(all(windows, feature = "conhost"))]
+fn map_insufficient_buffer(status: HResult) -> HResult {
+    if status == HResult::from_win32(ERROR_INSUFFICIENT_BUFFER) || status.0 == ERROR_INSUFFICIENT_BUFFER as i32 {
+        BUFFER_TOO_SMALL
+    } else {
+        status
+    }
+}
+
+/// `ServerAddConsoleAlias`. Splits the request's three strings and hands them to
+/// the host routine.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_add_console_alias(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.add_console_alias();
+    let lengths = [request.exe_length, request.source_length, request.target_length];
+    let unicode = request.unicode != 0;
+
+    let status = {
+        let payload = match message.get_input_buffer() {
+            Ok(payload) => payload,
+            Err(status) => return (status, false),
+        };
+        let Some([exe, source, target]) = split_alias_strings(payload, lengths, unicode) else {
+            return (HResult::E_INVALIDARG, false);
+        };
+
+        if unicode {
+            routines.add_console_alias_w(&decode_utf16(source), &decode_utf16(target), &decode_utf16(exe))
+        } else {
+            routines.add_console_alias_a(source, target, exe)
+        }
+    };
+
+    (status, false)
+}
+
+/// `ServerGetConsoleAlias`. Reports the target's byte length and maps the
+/// client's insufficient-buffer code to the NTSTATUS it expects.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_alias(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.get_console_alias();
+    let unicode = request.unicode != 0;
+    let capacity = match message.get_output_buffer() {
+        Ok(buffer) => buffer.len(),
+        Err(status) => return (status, false),
+    };
+
+    let mut written = 0usize;
+    let status = {
+        let payload = match message.get_input_buffer() {
+            Ok(payload) => payload,
+            Err(status) => return (status, false),
+        };
+        let Some([exe, source]) = split_alias_strings(payload, [request.exe_length, request.source_length], unicode)
+        else {
+            return (HResult::E_INVALIDARG, false);
+        };
+        let exe = exe.to_vec();
+        let source = source.to_vec();
+
+        if unicode {
+            let mut target = vec![0u16; capacity / 2];
+            let status =
+                routines.get_console_alias_w(&decode_utf16(&source), &mut target, &mut written, &decode_utf16(&exe));
+            write_units(message, &target, written);
+            status
+        } else {
+            let target = match message.get_output_buffer() {
+                Ok(target) => target,
+                Err(status) => return (status, false),
+            };
+            routines.get_console_alias_a(&source, target, &mut written, &exe)
+        }
+    };
+
+    let bytes = if unicode { written.saturating_mul(2) } else { written };
+    message.get_console_alias_mut().target_length = u16::try_from(bytes).unwrap_or(u16::MAX);
+    message.set_reply_information(bytes);
+
+    (map_insufficient_buffer(status), false)
+}
+
+/// `ServerGetConsoleAliasesLength`. The reply's length is in bytes.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_aliases_length(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.get_console_aliases_length();
+    let unicode = request.unicode != 0;
+    let mut length = 0usize;
+
+    let status = {
+        let payload = match message.get_input_buffer() {
+            Ok(payload) => payload,
+            Err(status) => return (status, false),
+        };
+
+        if unicode {
+            routines.get_console_aliases_length_w(&decode_utf16(payload), &mut length)
+        } else {
+            routines.get_console_aliases_length_a(payload, &mut length)
+        }
+    };
+
+    if !status.is_success() {
+        return (status, false);
+    }
+
+    let bytes = if unicode { length.saturating_mul(2) } else { length };
+    message.get_console_aliases_length_mut().aliases_length = u32::try_from(bytes).unwrap_or(u32::MAX);
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerGetConsoleAliasExesLength`.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_alias_exes_length(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let request = message.get_console_alias_exes_length();
+    let unicode = request.unicode != 0;
+    let mut length = 0usize;
+
+    let status = if unicode {
+        routines.get_console_alias_exes_length_w(&mut length)
+    } else {
+        routines.get_console_alias_exes_length_a(&mut length)
+    };
+
+    if !status.is_success() {
+        return (status, false);
+    }
+
+    let bytes = if unicode { length.saturating_mul(2) } else { length };
+    message.get_console_alias_exes_length_mut().alias_exes_length = u32::try_from(bytes).unwrap_or(u32::MAX);
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerGetConsoleAliases`. Writes every alias for the executable.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_aliases(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.get_console_aliases();
+    let unicode = request.unicode != 0;
+    let capacity = match message.get_output_buffer() {
+        Ok(buffer) => buffer.len(),
+        Err(status) => return (status, false),
+    };
+
+    let mut written = 0usize;
+    let status = {
+        let payload = match message.get_input_buffer() {
+            Ok(payload) => payload,
+            Err(status) => return (status, false),
+        };
+        let exe = payload.to_vec();
+
+        if unicode {
+            let mut target = vec![0u16; capacity / 2];
+            let status = routines.get_console_aliases_w(&decode_utf16(&exe), &mut target, &mut written);
+            write_units(message, &target, written);
+            status
+        } else {
+            let target = match message.get_output_buffer() {
+                Ok(target) => target,
+                Err(status) => return (status, false),
+            };
+            routines.get_console_aliases_a(&exe, target, &mut written)
+        }
+    };
+
+    if !status.is_success() {
+        return (status, false);
+    }
+
+    let bytes = if unicode { written.saturating_mul(2) } else { written };
+    message.get_console_aliases_mut().aliases_buffer_length = u32::try_from(bytes).unwrap_or(u32::MAX);
+    message.set_reply_information(bytes);
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerGetConsoleAliasExes`. Writes every executable that has aliases.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_alias_exes(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.get_console_alias_exes();
+    let unicode = request.unicode != 0;
+    let capacity = match message.get_output_buffer() {
+        Ok(buffer) => buffer.len(),
+        Err(status) => return (status, false),
+    };
+
+    let mut written = 0usize;
+    let status = if unicode {
+        let mut target = vec![0u16; capacity / 2];
+        let status = routines.get_console_alias_exes_w(&mut target, &mut written);
+        write_units(message, &target, written);
+        status
+    } else {
+        let target = match message.get_output_buffer() {
+            Ok(target) => target,
+            Err(status) => return (status, false),
+        };
+        routines.get_console_alias_exes_a(target, &mut written)
+    };
+
+    if !status.is_success() {
+        return (status, false);
+    }
+
+    let bytes = if unicode { written.saturating_mul(2) } else { written };
+    message.get_console_alias_exes_mut().alias_exes_buffer_length = u32::try_from(bytes).unwrap_or(u32::MAX);
+    message.set_reply_information(bytes);
+
+    (HResult::S_OK, false)
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -1907,6 +2208,16 @@ mod tests {
         font_info: ConsoleFontInfoEx,
         font_maximum: Option<bool>,
         font_read_status: HResult,
+        alias_calls: Vec<&'static str>,
+        alias_written: usize,
+        alias_units: Vec<u16>,
+        alias_bytes: Vec<u8>,
+        alias_length: usize,
+        alias_status: HResult,
+        added_alias_w: Option<(Vec<u16>, Vec<u16>, Vec<u16>)>,
+        added_alias_a: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+        alias_query_a: Option<(Vec<u8>, Vec<u8>)>,
+        alias_query_w: Option<(Vec<u16>, Vec<u16>)>,
     }
 
     impl RecordingRoutines {
@@ -1919,6 +2230,20 @@ mod tests {
             let count = self.string_read_written.min(buffer.len()).min(self.read_units.len());
             buffer[..count].copy_from_slice(&self.read_units[..count]);
             *written = count;
+        }
+
+        /// Fills `buffer` with the alias units and reports the count.
+        fn fill_alias_units(&self, buffer: &mut [u16]) -> usize {
+            let count = self.alias_written.min(buffer.len()).min(self.alias_units.len());
+            buffer[..count].copy_from_slice(&self.alias_units[..count]);
+            count
+        }
+
+        /// Fills `buffer` with the alias bytes and reports the count.
+        fn fill_alias_bytes(&self, buffer: &mut [u8]) -> usize {
+            let count = self.alias_written.min(buffer.len()).min(self.alias_bytes.len());
+            buffer[..count].copy_from_slice(&self.alias_bytes[..count]);
+            count
         }
     }
 
@@ -2387,6 +2712,92 @@ mod tests {
             self.font_maximum = Some(maximum_window);
             *info = self.font_info;
             self.font_read_status
+        }
+
+        fn add_console_alias_a(&mut self, source: &[u8], target: &[u8], exe_name: &[u8]) -> HResult {
+            self.alias_calls.push("add_a");
+            self.added_alias_a = Some((source.to_vec(), target.to_vec(), exe_name.to_vec()));
+            self.alias_status
+        }
+
+        fn add_console_alias_w(&mut self, source: &[u16], target: &[u16], exe_name: &[u16]) -> HResult {
+            self.alias_calls.push("add_w");
+            self.added_alias_w = Some((source.to_vec(), target.to_vec(), exe_name.to_vec()));
+            self.alias_status
+        }
+
+        fn get_console_alias_a(
+            &mut self,
+            source: &[u8],
+            target: &mut [u8],
+            written: &mut usize,
+            exe_name: &[u8],
+        ) -> HResult {
+            self.alias_calls.push("alias_a");
+            self.alias_query_a = Some((source.to_vec(), exe_name.to_vec()));
+            *written = self.fill_alias_bytes(target);
+            self.alias_status
+        }
+
+        fn get_console_alias_w(
+            &mut self,
+            source: &[u16],
+            target: &mut [u16],
+            written: &mut usize,
+            exe_name: &[u16],
+        ) -> HResult {
+            self.alias_calls.push("alias_w");
+            self.alias_query_w = Some((source.to_vec(), exe_name.to_vec()));
+            *written = self.fill_alias_units(target);
+            self.alias_status
+        }
+
+        fn get_console_aliases_length_a(&mut self, _: &[u8], length: &mut usize) -> HResult {
+            self.alias_calls.push("aliases_length_a");
+            *length = self.alias_length;
+            self.alias_status
+        }
+
+        fn get_console_aliases_length_w(&mut self, _: &[u16], length: &mut usize) -> HResult {
+            self.alias_calls.push("aliases_length_w");
+            *length = self.alias_length;
+            self.alias_status
+        }
+
+        fn get_console_alias_exes_length_a(&mut self, length: &mut usize) -> HResult {
+            self.alias_calls.push("alias_exes_length_a");
+            *length = self.alias_length;
+            self.alias_status
+        }
+
+        fn get_console_alias_exes_length_w(&mut self, length: &mut usize) -> HResult {
+            self.alias_calls.push("alias_exes_length_w");
+            *length = self.alias_length;
+            self.alias_status
+        }
+
+        fn get_console_aliases_a(&mut self, _: &[u8], aliases: &mut [u8], written: &mut usize) -> HResult {
+            self.alias_calls.push("aliases_a");
+            *written = self.fill_alias_bytes(aliases);
+            self.alias_status
+        }
+
+        fn get_console_aliases_w(&mut self, _: &[u16], aliases: &mut [u16], written: &mut usize) -> HResult {
+            self.alias_calls.push("aliases_w");
+            *written = self.fill_alias_units(aliases);
+            self.alias_status
+        }
+
+        fn get_console_alias_exes_a(&mut self, aliases: &mut [u8], written: &mut usize) -> HResult {
+            self.alias_calls.push("alias_exes_a");
+            *written = self.fill_alias_bytes(aliases);
+            self.alias_status
+        }
+
+        fn get_console_alias_exes_w(&mut self, aliases: &mut [u16], written: &mut usize) -> HResult {
+            self.alias_calls.push("alias_exes_w");
+            *written = self.fill_alias_units(aliases);
+            self.alias_status
         }
     }
 
@@ -4034,6 +4445,238 @@ mod tests {
         assert_eq!(body.font_index, 0);
         assert_eq!(body.face_name, [0u16; LF_FACESIZE]);
     }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    fn utf16_bytes(units: &[u16]) -> Vec<u8> {
+        units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn adding_a_wide_alias_splits_the_three_strings() {
+        let exe: Vec<u16> = "cmd.exe".encode_utf16().collect();
+        let source: Vec<u16> = "ls".encode_utf16().collect();
+        let target: Vec<u16> = "dir".encode_utf16().collect();
+        let payload = [utf16_bytes(&exe), utf16_bytes(&source), utf16_bytes(&target)].concat();
+        let (_device, mut message) = message_with_payload(&payload, 0);
+        {
+            let body = message.add_console_alias_mut();
+            body.unicode = 1;
+            body.exe_length = utf16_bytes(&exe).len() as u16;
+            body.source_length = utf16_bytes(&source).len() as u16;
+            body.target_length = utf16_bytes(&target).len() as u16;
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_add_console_alias(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.alias_calls, vec!["add_w"]);
+        assert_eq!(routines.added_alias_w, Some((source, target, exe)));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_misaligned_wide_alias_is_invalid() {
+        let (_device, mut message) = message_with_payload(&[b'a', 0], 0);
+        {
+            let body = message.add_console_alias_mut();
+            body.unicode = 1;
+            body.exe_length = 1;
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_add_console_alias(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_INVALIDARG);
+        assert!(routines.alias_calls.is_empty());
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn an_overlong_alias_payload_is_invalid() {
+        let (_device, mut message) = message_with_payload(b"abc", 0);
+        message.add_console_alias_mut().exe_length = 5;
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_add_console_alias(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_INVALIDARG);
+        assert!(routines.alias_calls.is_empty());
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_wide_alias_is_written_to_the_reply() {
+        let exe: Vec<u16> = "cmd.exe".encode_utf16().collect();
+        let source: Vec<u16> = "ls".encode_utf16().collect();
+        let payload = [utf16_bytes(&exe), utf16_bytes(&source)].concat();
+        let (_device, mut message) = message_with_payload(&payload, 20);
+        {
+            let body = message.get_console_alias_mut();
+            body.unicode = 1;
+            body.exe_length = utf16_bytes(&exe).len() as u16;
+            body.source_length = utf16_bytes(&source).len() as u16;
+        }
+        let mut routines = RecordingRoutines {
+            alias_units: "dir".encode_utf16().collect(),
+            alias_written: 3,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_alias(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.alias_query_w, Some((source, exe)));
+        assert_eq!(message.get_console_alias().target_length, 6);
+        assert_eq!(message.complete.io_status.information, 6);
+        assert_eq!(
+            &message.output_buffer().unwrap()[..6],
+            &utf16_bytes(&"dir".encode_utf16().collect::<Vec<_>>())
+        );
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn an_alias_that_does_not_fit_is_buffer_too_small() {
+        let (_device, mut message) = message_with_payload(b"", 20);
+        let mut routines = RecordingRoutines {
+            alias_status: HResult::from_win32(ERROR_INSUFFICIENT_BUFFER),
+            alias_written: 2,
+            alias_bytes: b"hi".to_vec(),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_alias(&mut routines, &mut message);
+
+        assert_eq!(status, HResult(NtStatus::BUFFER_TOO_SMALL.0));
+        assert_eq!(message.get_console_alias().target_length, 2);
+        assert_eq!(message.complete.io_status.information, 2);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_aliases_length_is_in_bytes() {
+        let (_device, mut message) = message_with_payload(b"", 0);
+        message.get_console_aliases_length_mut().unicode = 1;
+        let mut routines = RecordingRoutines {
+            alias_length: 3,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_aliases_length(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.alias_calls, vec!["aliases_length_w"]);
+        assert_eq!(message.get_console_aliases_length().aliases_length, 6);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_alias_exes_length_is_in_bytes() {
+        let (_device, mut message) = message_with_payload(&[], 0);
+        let mut routines = RecordingRoutines {
+            alias_length: 4,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_alias_exes_length(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.alias_calls, vec!["alias_exes_length_a"]);
+        assert_eq!(message.get_console_alias_exes_length().alias_exes_length, 4);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn getting_the_aliases_writes_them() {
+        let (_device, mut message) = message_with_payload(b"cmd.exe", 20);
+        let mut routines = RecordingRoutines {
+            alias_bytes: b"ls=dir".to_vec(),
+            alias_written: 6,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_aliases(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.alias_calls, vec!["aliases_a"]);
+        assert_eq!(message.get_console_aliases().aliases_buffer_length, 6);
+        assert_eq!(message.complete.io_status.information, 6);
+        assert_eq!(&message.output_buffer().unwrap()[..6], b"ls=dir");
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn getting_the_alias_exes_writes_them() {
+        let (_device, mut message) = message_with_payload(&[], 20);
+        message.get_console_alias_exes_mut().unicode = 1;
+        let mut routines = RecordingRoutines {
+            alias_units: "cmd".encode_utf16().collect(),
+            alias_written: 3,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_alias_exes(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.alias_calls, vec!["alias_exes_w"]);
+        assert_eq!(message.get_console_alias_exes().alias_exes_buffer_length, 6);
+        assert_eq!(
+            &message.output_buffer().unwrap()[..6],
+            &utf16_bytes(&"cmd".encode_utf16().collect::<Vec<_>>())
+        );
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_table_calls_the_named_routine() {
+        use crate::api_sorter::ApiSorter;
+        use crate::api_table::ApiTable;
+        use crate::console_abi::conmsgl1::{ConsoleApiNumberL1, ConsoleGetcpMsg, ConsoleMsgHeader};
+
+        let device = Rc::new(TestDevice::default());
+        let mut message = ApiMessage::new(device);
+        message.packet.descriptor.input_size =
+            core::mem::size_of::<ConsoleMsgHeader>() as u32 + core::mem::size_of::<ConsoleGetcpMsg>() as u32;
+        message.header_mut().api_number = ConsoleApiNumberL1::GET_CP.0;
+        message.header_mut().api_descriptor_size = core::mem::size_of::<ConsoleGetcpMsg>() as u32;
+
+        let mut routines = RecordingRoutines {
+            input_code_page: 65001,
+            ..RecordingRoutines::default()
+        };
+        let mut table = ApiTable::new(&mut routines);
+
+        let reply = ApiSorter::console_dispatch_request(&mut table, &mut message);
+
+        assert!(reply.is_some());
+        assert_eq!(message.console_get_cp().code_page, 65001);
+        assert_eq!(message.reply_status(), NtStatus::SUCCESS);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn an_unported_routine_is_not_implemented() {
+        use crate::api_sorter::ApiSorter;
+        use crate::api_table::ApiTable;
+        use crate::console_abi::conmsgl1::ConsoleMsgHeader;
+        use crate::console_abi::conmsgl3::{ConsoleApiNumberL3, ConsoleGetMouseInfoMsg};
+
+        let device = Rc::new(TestDevice::default());
+        let mut message = ApiMessage::new(device);
+        message.packet.descriptor.input_size =
+            core::mem::size_of::<ConsoleMsgHeader>() as u32 + core::mem::size_of::<ConsoleGetMouseInfoMsg>() as u32;
+        message.header_mut().api_number = ConsoleApiNumberL3::GET_MOUSE_INFO.0;
+        message.header_mut().api_descriptor_size = core::mem::size_of::<ConsoleGetMouseInfoMsg>() as u32;
+
+        let mut routines = RecordingRoutines::default();
+        let mut table = ApiTable::new(&mut routines);
+
+        let _ = ApiSorter::console_dispatch_request(&mut table, &mut message);
+
+        assert_eq!(message.reply_status(), NtStatus::from_hresult(HResult::E_NOTIMPL));
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -4399,6 +5042,54 @@ mod read_tests {
         }
 
         fn get_current_console_font(&mut self, _: &ScreenInformation, _: bool, _: &mut ConsoleFontInfoEx) -> HResult {
+            HResult::S_OK
+        }
+
+        fn add_console_alias_a(&mut self, _: &[u8], _: &[u8], _: &[u8]) -> HResult {
+            HResult::S_OK
+        }
+
+        fn add_console_alias_w(&mut self, _: &[u16], _: &[u16], _: &[u16]) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_alias_a(&mut self, _: &[u8], _: &mut [u8], _: &mut usize, _: &[u8]) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_alias_w(&mut self, _: &[u16], _: &mut [u16], _: &mut usize, _: &[u16]) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_aliases_length_a(&mut self, _: &[u8], _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_aliases_length_w(&mut self, _: &[u16], _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_alias_exes_length_a(&mut self, _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_alias_exes_length_w(&mut self, _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_aliases_a(&mut self, _: &[u8], _: &mut [u8], _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_aliases_w(&mut self, _: &[u16], _: &mut [u16], _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_alias_exes_a(&mut self, _: &mut [u8], _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_alias_exes_w(&mut self, _: &mut [u16], _: &mut usize) -> HResult {
             HResult::S_OK
         }
     }
