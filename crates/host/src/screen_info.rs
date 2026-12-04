@@ -87,18 +87,24 @@ impl ScreenInformation {
     /// `SCREEN_INFORMATION::CreateInstance`'s main-buffer half: a screen sized
     /// from the state `allocate_console` settled.
     ///
-    /// The portable screen has one viewport and no alternate buffer (ADR 012),
-    /// and the cursor is the renderer's, so only the buffer size, the cell
-    /// attribute and the popup attribute are taken.
+    /// The buffer keeps the allocated `screen_buffer_size`, but the visible
+    /// screen is the `window_size`; the rows between them are scrollback. A
+    /// painter reads `screen_height`, so leaving it at the buffer height would
+    /// make it paint (and emit) the entire scrollback as if it were the window.
     pub fn from_initial_state(state: &ConsoleInitialState) -> Self {
-        let size = state.screen_buffer_size;
-        Self::new(
-            size.width(),
-            size.height(),
-            0,
+        let buffer = state.screen_buffer_size;
+        let window = state.window_size;
+        let height = window.height().clamp(1, buffer.height());
+        let scrollback = (buffer.height() - height).max(0);
+        let mut screen = Self::new(
+            buffer.width(),
+            height,
+            scrollback,
             TextAttribute::new(),
             TextAttribute::from_legacy_word(state.popup_fill_attribute),
-        )
+        );
+        screen.set_viewport(Viewport::new(window), true);
+        screen
     }
 
     /// Returns the screen's text buffer.

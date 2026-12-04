@@ -1,9 +1,10 @@
-//! The Winter console host.
+//! Console-host helper modules for the shell.
 //!
-//! This crate is the host application around `server`'s ported console host: the
-//! pieces a running `conhost` needs that the library deliberately leaves out —
-//! reading the delegation pair from the registry and raising accessibility
-//! events. The binary in `main.rs` wires them to `server::console_loop`.
+//! The console host itself is Winter: the pty serves `server::console_loop`
+//! inside the application process (ADR 097). This crate keeps the two pieces a
+//! running host needs that the library deliberately leaves out — reading the
+//! delegation pair from the registry and raising accessibility events — for the
+//! shell to use.
 //!
 //! Windows only. On other targets the crate is empty.
 

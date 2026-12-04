@@ -16,23 +16,29 @@ use std::mem::{self, size_of};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::FromRawHandle;
 use std::os::windows::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::ptr::null_mut;
 
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+#[cfg(feature = "conhost")]
 use windows_sys::Win32::Foundation::{
-    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT,
-    SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, GENERIC_READ, GENERIC_WRITE, HANDLE_FLAG_INHERIT, SetHandleInformation,
 };
+#[cfg(feature = "conhost")]
 use windows_sys::Win32::Storage::FileSystem::{SYNCHRONIZE, WriteFile};
-use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole};
+use windows_sys::Win32::System::Console::HPCON;
+#[cfg(not(feature = "conhost"))]
+use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole};
+#[cfg(feature = "conhost")]
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Pipes::CreatePipe;
+#[cfg(feature = "conhost")]
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
-    INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
 
 use crate::device_comm::DeviceComm;
@@ -97,13 +103,10 @@ pub struct Pty {
 
 /// The console host behind a pty.
 enum Console {
-    /// The inbox `CreatePseudoConsole`, which keeps a screen buffer and
-    /// re-renders it as VT.
+    /// The inbox `CreatePseudoConsole`, used only by a build without the
+    /// `conhost` feature.
+    #[cfg(not(feature = "conhost"))]
     Inbox(HPCON),
-    /// A headless `OpenConsole.exe` started by this process. Its newer VT
-    /// engine forwards sequences it cannot render, which is what carries an
-    /// image protocol to the terminal (ADR 055).
-    Packed(Packed),
     /// The console host served by this process itself. The server handle is the
     /// terminal's own; a thread runs the ported `console_loop` over it.
     #[cfg(feature = "conhost")]
@@ -134,6 +137,7 @@ struct InProcess {
 /// The OS reads the reference handle out of this structure when it processes
 /// `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`, which is how the client gets its
 /// console. `winconpty` uses the same layout.
+#[cfg(feature = "conhost")]
 #[repr(C)]
 struct Packed {
     /// The out-of-band signal pipe, our side.
@@ -151,8 +155,8 @@ impl Console {
     /// is the duration of one `CreateProcessW` call.
     fn attribute(&self) -> HPCON {
         match self {
+            #[cfg(not(feature = "conhost"))]
             Console::Inbox(pseudo_console) => *pseudo_console,
-            Console::Packed(packed) => std::ptr::from_ref(packed) as HPCON,
             #[cfg(feature = "conhost")]
             Console::InProcess(in_process) => std::ptr::from_ref(&in_process.packed) as HPCON,
         }
@@ -160,12 +164,12 @@ impl Console {
 
     fn resize(&mut self, size: PtySize) -> io::Result<()> {
         match self {
+            #[cfg(not(feature = "conhost"))]
             Console::Inbox(pseudo_console) => {
                 // SAFETY: the pseudoconsole is live until `close`.
                 let result = unsafe { ResizePseudoConsole(*pseudo_console, coord(size)) };
                 if result < 0 { Err(hresult_error(result)) } else { Ok(()) }
             }
-            Console::Packed(packed) => write_resize(packed.signal, size),
             #[cfg(feature = "conhost")]
             Console::InProcess(in_process) => write_resize(in_process.packed.signal, size),
         }
@@ -174,20 +178,13 @@ impl Console {
     /// Closes the console exactly once; clearing the handles makes it idempotent.
     fn close(&mut self) {
         match self {
+            #[cfg(not(feature = "conhost"))]
             Console::Inbox(pseudo_console) => {
                 if *pseudo_console != 0 {
                     // SAFETY: the handle is live and cleared below.
                     unsafe { ClosePseudoConsole(*pseudo_console) };
                     *pseudo_console = 0;
                 }
-            }
-            Console::Packed(packed) => {
-                close(packed.signal);
-                packed.signal = null_mut();
-                close(packed.reference);
-                packed.reference = null_mut();
-                close(packed.host);
-                packed.host = null_mut();
             }
             #[cfg(feature = "conhost")]
             Console::InProcess(in_process) => {
@@ -208,6 +205,7 @@ impl Console {
 }
 
 /// Writes the host's three-`u16` resize packet.
+#[cfg(feature = "conhost")]
 fn write_resize(signal: HANDLE, size: PtySize) -> io::Result<()> {
     // The host reads three machine integers, not a COORD.
     let packet = [PTY_SIGNAL_RESIZE_WINDOW, size.cols, size.rows];
@@ -569,6 +567,7 @@ fn quote(argument: &OsStr) -> String {
 }
 
 /// Converts a size to the `COORD` ConPTY expects.
+#[cfg(not(feature = "conhost"))]
 fn coord(size: PtySize) -> COORD {
     COORD {
         X: size.cols as i16,
@@ -589,21 +588,29 @@ fn create_pipe() -> io::Result<(HANDLE, HANDLE)> {
 
 /// `PTY_SIGNAL_RESIZE_WINDOW`, one of the out-of-band messages the headless
 /// console host reads from its signal pipe.
+#[cfg(feature = "conhost")]
 const PTY_SIGNAL_RESIZE_WINDOW: u16 = 8;
 
 /// `GENERIC_ALL`, which the console server handle is opened with.
+#[cfg(feature = "conhost")]
 const GENERIC_ALL: u32 = 0x1000_0000;
 /// The object attributes the console device is opened with.
+#[cfg(feature = "conhost")]
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+#[cfg(feature = "conhost")]
 const OBJ_INHERIT: u32 = 0x2;
 /// The share and open options for the console device.
+#[cfg(feature = "conhost")]
 const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x7;
+#[cfg(feature = "conhost")]
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
 
 /// `ntdll!NtOpenFile`, the only way to open a console device handle.
+#[cfg(feature = "conhost")]
 type NtOpenFile =
     unsafe extern "system" fn(*mut HANDLE, u32, *const ObjectAttributes, *mut IoStatusBlock, u32, u32) -> i32;
 
+#[cfg(feature = "conhost")]
 #[repr(C)]
 struct UnicodeString {
     length: u16,
@@ -611,6 +618,7 @@ struct UnicodeString {
     buffer: *mut u16,
 }
 
+#[cfg(feature = "conhost")]
 #[repr(C)]
 struct ObjectAttributes {
     length: u32,
@@ -621,13 +629,15 @@ struct ObjectAttributes {
     security_quality_of_service: *mut c_void,
 }
 
+#[cfg(feature = "conhost")]
 #[repr(C)]
 struct IoStatusBlock {
     status: isize,
     information: usize,
 }
 
-/// The inbox pseudoconsole, which renders the client's screen itself.
+/// The inbox pseudoconsole, used by a build without the `conhost` feature.
+#[cfg(not(feature = "conhost"))]
 fn inbox_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Console> {
     let mut pseudo_console: HPCON = 0;
     // SAFETY: the handles are live pipes we own, and the out-pointer is a
@@ -639,21 +649,21 @@ fn inbox_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Con
     Ok(Console::Inbox(pseudo_console))
 }
 
-/// Creates the console behind a pty: the in-process host when asked for, then a
-/// packed `OpenConsole.exe`, then the inbox pseudoconsole.
+/// Creates the console behind a pty.
+///
+/// With the `conhost` feature the host is this process: Winter opens the ConDrv
+/// server, serves it on a thread, and passes itself as the host (ADR 097), so no
+/// external host process and no copied `OpenConsole.exe` is involved. A build
+/// without the feature falls back to the inbox pseudoconsole.
 fn create_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Console> {
     #[cfg(feature = "conhost")]
-    if std::env::var_os("WINTER_IN_PROCESS_HOST").is_some()
-        && let Ok(Some(console)) = in_process_console(input, output)
     {
-        return Ok(console);
+        let _ = size;
+        in_process_console(input, output)?.ok_or_else(|| io::Error::other("the in-process console host did not start"))
     }
-
-    match packed_console(size, input, output) {
-        Ok(Some(console)) => Ok(console),
-        // No console host, or it would not start: the inbox pseudoconsole still
-        // runs the session, it just cannot forward an image sequence (ADR 055).
-        Ok(None) | Err(_) => inbox_console(size, input, output),
+    #[cfg(not(feature = "conhost"))]
+    {
+        inbox_console(size, input, output)
     }
 }
 
@@ -759,9 +769,10 @@ fn run_in_process_host(
     // here once.
     let server = unsafe { OwnedHandle::from_raw_handle(server.0) };
     // The terminal reads the VT written to this half of the pty; the other half
-    // carries its keystrokes in.
-    let vt_output = unsafe { File::from_raw_handle(input.0) };
-    let vt_input = unsafe { File::from_raw_handle(output.0) };
+    // carries its keystrokes in. `output` is the pipe's write end (the host
+    // paints into it), `input` is the read end (the host reads keystrokes).
+    let vt_output = unsafe { File::from_raw_handle(output.0) };
+    let vt_input = unsafe { File::from_raw_handle(input.0) };
     let signal = unsafe { File::from_raw_handle(signal.0) };
 
     let Ok(comm) = ConDrvDeviceComm::new(server) else {
@@ -851,218 +862,8 @@ fn duplicate_self_process() -> io::Result<HANDLE> {
     }
 }
 
-/// Starts a headless `OpenConsole.exe` and returns the console it hosts.
-///
-/// `Ok(None)` means no console host is installed; the caller falls back to the
-/// inbox pseudoconsole.
-fn packed_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Option<Console>> {
-    let Some(host) = console_host() else {
-        return Ok(None);
-    };
-
-    let server = open_console_device("\\Device\\ConDrv\\Server", GENERIC_ALL, null_mut(), true, 0)?;
-    let reference = match open_console_device(
-        "\\Reference",
-        GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
-        server,
-        false,
-        FILE_SYNCHRONOUS_IO_NONALERT,
-    ) {
-        Ok(reference) => reference,
-        Err(error) => {
-            close(server);
-            return Err(error);
-        }
-    };
-
-    let (signal_host, signal_ours) = match create_signal_pipe() {
-        Ok((signal_host, signal_ours)) => (signal_host, signal_ours),
-        Err(error) => {
-            close(server);
-            close(reference);
-            return Err(error);
-        }
-    };
-
-    let input_copy = match duplicate_inheritable(input) {
-        Ok(input_copy) => input_copy,
-        Err(error) => {
-            close(server);
-            close(reference);
-            close(signal_host);
-            close(signal_ours);
-            return Err(error);
-        }
-    };
-    let output_copy = match duplicate_inheritable(output) {
-        Ok(output_copy) => output_copy,
-        Err(error) => {
-            close(server);
-            close(reference);
-            close(signal_host);
-            close(signal_ours);
-            close(input_copy);
-            return Err(error);
-        }
-    };
-
-    let host_process = start_host(host.as_os_str(), size, signal_host, server, input_copy, output_copy);
-
-    // The host inherited its copies; ours are done either way.
-    close(server);
-    close(signal_host);
-    close(input_copy);
-    close(output_copy);
-
-    let host_process = match host_process {
-        Ok(process) => process,
-        Err(error) => {
-            close(reference);
-            close(signal_ours);
-            return Err(error);
-        }
-    };
-
-    Ok(Some(Console::Packed(Packed {
-        signal: signal_ours,
-        reference,
-        host: host_process,
-    })))
-}
-
-/// Finds a console host that can forward an image sequence.
-///
-/// The inbox `conhost.exe` cannot; the newer `OpenConsole.exe` can. It is
-/// looked for where the environment points, beside this executable, in its
-/// `x64` subdirectory, and finally in the app's cache directory.
-///
-/// A packaged release has the host beside `winter.exe`, so it needs neither
-/// Windows Terminal nor the cache (ADR 055).
-fn console_host() -> Option<PathBuf> {
-    let executable = std::env::current_exe().ok()?;
-    let directory = executable.parent()?;
-    let configured = std::env::var_os("WINTER_CONSOLE_HOST").map(PathBuf::from);
-    let cache = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    console_host_in(directory, configured.as_deref(), cache.as_deref())
-}
-
-/// Picks the first host that exists from the documented order.
-///
-/// The sources are arguments rather than lookups, so the order can be tested
-/// without touching the environment or this executable.
-fn console_host_in(directory: &Path, configured: Option<&Path>, local_app_data: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = configured.filter(|path| path.is_file()) {
-        return Some(path.to_path_buf());
-    }
-
-    for candidate in [
-        directory.join("OpenConsole.exe"),
-        directory.join("x64").join("OpenConsole.exe"),
-    ] {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-
-    let cached = local_app_data?.join("winter").join("OpenConsole.exe");
-    cached.is_file().then_some(cached)
-}
-
-/// Launches the console host attached to our handles.
-fn start_host(
-    host: &OsStr,
-    size: PtySize,
-    signal: HANDLE,
-    server: HANDLE,
-    input: HANDLE,
-    output: HANDLE,
-) -> io::Result<HANDLE> {
-    let mut command = format!(
-        "{} --headless --width {} --height {} --signal 0x{:x} --server 0x{:x}",
-        quote(host),
-        size.cols,
-        size.rows,
-        signal as usize,
-        server as usize,
-    )
-    .encode_utf16()
-    .chain(std::iter::once(0))
-    .collect::<Vec<u16>>();
-
-    // SAFETY: a zeroed STARTUPINFOEXW with its cb filled in is the documented
-    // initial state.
-    let mut startup: STARTUPINFOEXW = unsafe { mem::zeroed() };
-    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = input;
-    startup.StartupInfo.hStdOutput = output;
-    startup.StartupInfo.hStdError = output;
-
-    // Only the handles the host needs may cross the process boundary.
-    let inherited = [server, input, output, signal];
-
-    let mut attribute_size = 0usize;
-    // SAFETY: a null list with a size pointer is the documented size query.
-    unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut attribute_size) };
-    if attribute_size == 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    let mut buffer = vec![0u128; attribute_size.div_ceil(size_of::<u128>())];
-    let attribute_list = buffer.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-    // SAFETY: the buffer is at least `attribute_size` bytes.
-    if unsafe { InitializeProcThreadAttributeList(attribute_list, 1, 0, &mut attribute_size) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    startup.lpAttributeList = attribute_list;
-
-    // SAFETY: the list has room for one attribute and the slice outlives it.
-    let updated = unsafe {
-        UpdateProcThreadAttribute(
-            attribute_list,
-            0,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-            inherited.as_ptr().cast(),
-            size_of::<[HANDLE; 4]>(),
-            null_mut(),
-            null_mut(),
-        )
-    };
-    if updated == 0 {
-        // SAFETY: the list was initialized above.
-        unsafe { DeleteProcThreadAttributeList(attribute_list) };
-        return Err(io::Error::last_os_error());
-    }
-
-    // SAFETY: every pointer refers to live storage for the call; the command
-    // line is mutable as required, and the handles are inheritable.
-    let mut process_info: PROCESS_INFORMATION = unsafe { mem::zeroed() };
-    let created = unsafe {
-        CreateProcessW(
-            std::ptr::null(),
-            command.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1,
-            EXTENDED_STARTUPINFO_PRESENT,
-            std::ptr::null(),
-            std::ptr::null(),
-            &startup.StartupInfo,
-            &mut process_info,
-        )
-    };
-
-    // SAFETY: the list was initialized above and is no longer needed.
-    unsafe { DeleteProcThreadAttributeList(attribute_list) };
-
-    if created == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    close(process_info.hThread);
-    Ok(process_info.hProcess)
-}
-
 /// Opens a console device object and returns its handle.
+#[cfg(feature = "conhost")]
 fn open_console_device(name: &str, access: u32, parent: HANDLE, inheritable: bool, options: u32) -> io::Result<HANDLE> {
     let open = nt_open_file().ok_or_else(|| io::Error::other("ntdll!NtOpenFile is missing"))?;
 
@@ -1105,6 +906,7 @@ fn open_console_device(name: &str, access: u32, parent: HANDLE, inheritable: boo
 }
 
 /// Loads `ntdll!NtOpenFile` once.
+#[cfg(feature = "conhost")]
 fn nt_open_file() -> Option<NtOpenFile> {
     static LOADED: std::sync::OnceLock<Option<NtOpenFile>> = std::sync::OnceLock::new();
 
@@ -1124,6 +926,7 @@ fn nt_open_file() -> Option<NtOpenFile> {
 }
 
 /// Creates the out-of-band signal pipe, with the host's end inheritable.
+#[cfg(feature = "conhost")]
 fn create_signal_pipe() -> io::Result<(HANDLE, HANDLE)> {
     let (host, ours) = create_pipe()?;
     // SAFETY: the handle is live and owned here.
@@ -1137,6 +940,7 @@ fn create_signal_pipe() -> io::Result<(HANDLE, HANDLE)> {
 }
 
 /// Duplicates a handle so the console host can inherit it.
+#[cfg(feature = "conhost")]
 fn duplicate_inheritable(handle: HANDLE) -> io::Result<HANDLE> {
     let mut copy: HANDLE = null_mut();
     // SAFETY: both process handles are the current process, and the out-pointer
@@ -1172,6 +976,7 @@ fn wide(text: &OsStr) -> Vec<u16> {
 }
 
 /// Converts a failed HRESULT to an `io::Error`.
+#[cfg(not(feature = "conhost"))]
 fn hresult_error(result: i32) -> io::Error {
     io::Error::other(format!("HRESULT {result:#010x}"))
 }
@@ -1182,148 +987,6 @@ mod tests {
 
     fn shell() -> OsString {
         std::env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe"))
-    }
-
-    /// A scratch directory that removes itself.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("winter-host-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect("scratch directory");
-            Self(path)
-        }
-
-        fn touch(&self, relative: &str) -> PathBuf {
-            let path = self.0.join(relative);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).expect("parent directory");
-            }
-            std::fs::write(&path, b"host").expect("host file");
-            path
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn a_console_host_beside_the_executable_is_preferred() {
-        let exe = Scratch::new("beside");
-        let cache = Scratch::new("beside-cache");
-        let beside = exe.touch("OpenConsole.exe");
-        cache.touch("winter/OpenConsole.exe");
-
-        assert_eq!(console_host_in(exe.path(), None, Some(cache.path())), Some(beside));
-    }
-
-    #[test]
-    fn a_configured_host_wins_over_the_sibling() {
-        let exe = Scratch::new("configured");
-        let other = Scratch::new("configured-other");
-        exe.touch("OpenConsole.exe");
-        let configured = other.touch("OpenConsole.exe");
-
-        assert_eq!(console_host_in(exe.path(), Some(&configured), None), Some(configured));
-    }
-
-    #[test]
-    fn a_configured_path_that_is_not_a_file_is_ignored() {
-        let exe = Scratch::new("configured-missing");
-        let beside = exe.touch("OpenConsole.exe");
-
-        assert_eq!(
-            console_host_in(exe.path(), Some(Path::new("does-not-exist.exe")), None),
-            Some(beside)
-        );
-    }
-
-    #[test]
-    fn the_x64_directory_is_a_fallback() {
-        let exe = Scratch::new("x64");
-        let nested = exe.touch("x64/OpenConsole.exe");
-
-        assert_eq!(console_host_in(exe.path(), None, None), Some(nested));
-    }
-
-    #[test]
-    fn the_app_cache_is_the_last_resort() {
-        let exe = Scratch::new("cache");
-        let cache = Scratch::new("cache-store");
-        assert_eq!(console_host_in(exe.path(), None, Some(cache.path())), None);
-
-        let cached = cache.touch("winter/OpenConsole.exe");
-        assert_eq!(console_host_in(exe.path(), None, Some(cache.path())), Some(cached));
-    }
-
-    // Requires a console host that forwards image sequences. Point
-    // `WINTER_CONSOLE_HOST` at one (the packaged OpenConsole.exe) and run with
-    // `--ignored`.
-    #[test]
-    #[ignore = "needs WINTER_CONSOLE_HOST pointing at OpenConsole.exe"]
-    fn a_packed_console_forwards_an_image_sequence() {
-        if std::env::var_os("WINTER_CONSOLE_HOST").is_none() {
-            return;
-        }
-
-        let script = r#"
-Add-Type -Namespace N -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr h, out uint m); [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);'
-$h = [N.K]::GetStdHandle(-11)
-[uint32]$mode = 0
-[N.K]::GetConsoleMode($h, [ref]$mode) | Out-Null
-[N.K]::SetConsoleMode($h, $mode -bor 4) | Out-Null
-$b = [byte[]](27,80,113,27,92,27,95,71,97,27,92)
-$s = [Console]::OpenStandardOutput()
-$s.Write($b, 0, $b.Length)
-$s.Flush()
-"#;
-        let path = std::env::temp_dir().join(format!("winter-image-{}.ps1", std::process::id()));
-        std::fs::write(&path, script).expect("script");
-
-        let mut pty = Pty::spawn(
-            &PtyCommand::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-                .arg(&path),
-            PtySize::default(),
-        )
-        .expect("spawn");
-
-        let mut reader = pty.try_clone_reader().expect("reader");
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-        let sink = std::sync::Arc::clone(&seen);
-        let _reading = std::thread::spawn(move || {
-            let mut chunk = [0u8; 4096];
-            loop {
-                match reader.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(read) => {
-                        sink.lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .extend_from_slice(&chunk[..read]);
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
-        std::thread::sleep(std::time::Duration::from_secs(5));
-        let output = seen.lock().unwrap_or_else(|error| error.into_inner()).clone();
-        let _ = pty.kill();
-        let _ = std::fs::remove_file(&path);
-
-        assert!(
-            output.windows(3).any(|window| window == b"\x1bPq") || output.windows(3).any(|window| window == b"\x1b_G"),
-            "the image sequences did not survive the console host: {:?}",
-            String::from_utf8_lossy(&output)
-        );
     }
 
     #[test]

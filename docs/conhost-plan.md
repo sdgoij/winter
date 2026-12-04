@@ -101,8 +101,9 @@ Winter process
   `Packed { signal, reference, host }` with a real duplicate of this process as
   `host`. The console itself is one `Rc<RefCell<ConsoleInformation>>` shared by
   `ConsoleIo` and `HostRoutines`, so a read's history is the console's history.
-  Selected with `WINTER_IN_PROCESS_HOST=1` until the VT output/input path
-  lands, so the working OpenConsole/inbox path is not regressed.
+  It is the default whenever `server`'s `conhost` feature is on (which the
+  `winter` app enables); the old inbox/`OpenConsole.exe` path remains only for a
+  build without that feature.
 - The host thread runs `ConDrvDeviceComm(server)` → `ConsoleIo` → `console_loop`,
   plus `VtIo` writing to the output pipe, `VtInputThread` reading the input pipe,
   and `PtySignalInputThread` reading the signal pipe.
@@ -242,18 +243,18 @@ order:
 - [x] `Console::InProcess` in `server::conpty`: keep the server handle, start the
   host thread, register the input event, return the `Packed` struct with a real
   duplicate of this process; close detaches the thread after closing the
-  reference. Selected by `WINTER_IN_PROCESS_HOST` until Phases 1–2 land.
-- [ ] Collapse the host lookup: no `OpenConsole.exe`, no `winter-conhost.exe`.
+  reference. Now the default under the `conhost` feature.
+- [x] Collapse the host lookup: no `OpenConsole.exe`, no `winter-conhost.exe`.
 - **Exit:** Winter (with `conhost` enabled) runs `cmd.exe` through the in-process
   host; typing, output and resize work.
 
 ### Phase 4 — Remove the externals
 
-- [ ] Delete `scripts/console-host.ps1`, the `OpenConsole.exe` copying, and
+- [x] Delete `scripts/console-host.ps1`, the `OpenConsole.exe` copying, and
   `WINTER_CONSOLE_HOST`.
-- [ ] Delete `crates/conhost`'s binary (the host is Winter now); keep the
+- [x] Delete `crates/conhost`'s binary (the host is Winter now); keep the
   accessibility adapter as the window layer's helper, or move it into the shell.
-- [ ] `dist`/`package.sh`: nothing to copy beside `winter.exe` for the host.
+- [x] `dist`/`package.sh`: nothing to copy beside `winter.exe` for the host.
 - **Exit:** a machine without Windows Terminal runs Winter's shell with images.
 
 ### Phase 5 — Parity

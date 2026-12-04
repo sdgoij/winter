@@ -14,11 +14,13 @@
 //!   `#[repr(C)]` struct. A C-layout struct cannot hold a `Vec`, and the driver
 //!   only overlays the tail, so the tail is the part whose layout is pinned.
 //!
-//! Copy construction needs no pointer fixups: nothing here points into the
-//! message. `GetProcessHandle` and `GetObjectHandle` land with the handle
-//! tables; the message already carries the descriptor they look up.
+//! Copy construction needs no fixups; the reply body pointer is rebuilt when a
+//! message is completed, once it sits at its final address. `GetProcessHandle`
+//! and `GetObjectHandle` land with the handle tables; the message already
+//! carries the descriptor they look up.
 
 use core::ffi::c_void;
+use core::mem::size_of;
 use core::ptr;
 use core::ptr::NonNull;
 use std::rc::Rc;
@@ -1027,6 +1029,20 @@ impl ApiMessage {
     /// `ReleaseMessageBuffers`. Drops the payloads, writing the reply first if
     /// the completion reports success.
     pub fn release_message_buffers(&mut self) {
+        // `complete.write.data` is a raw pointer into `packet`. A message that
+        // waited in a block was copied there, carrying the source's pointer;
+        // rebuild it here, while the message sits at its final address, so the
+        // completion sends this message's own body.
+        if !self.complete.write.data.is_null() {
+            // SAFETY: `packet` is a live C-layout packet; the body follows the
+            // header. `self` does not move during this borrow.
+            let payload = ptr::addr_of!(self.packet.payload) as *const u8;
+            self.complete.write.data = payload
+                .wrapping_add(size_of::<ConsoleMsgHeader>())
+                .cast_mut()
+                .cast::<c_void>();
+        }
+
         if self.input_buffer.is_some() {
             self.input_buffer = None;
             self.state.input_buffer_size = 0;

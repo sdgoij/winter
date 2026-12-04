@@ -92,21 +92,14 @@ linux *args:
 build:
     cargo build --workspace
 
-# Copy the console host Windows Terminal ships beside the built binary, so the
-# Windows pty can forward image sequences (ADR 055).
-console-host:
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/console-host.ps1
-
-# Assemble a runnable Windows release folder: binary, console host, licences (ADR 055).
+# Assemble a runnable Windows release folder: binary, licence, readme.
 dist:
     cargo build --release -p app
     rm -rf dist
     mkdir -p dist
     cp target/release/winter.exe dist/winter.exe
     cp LICENSE.md dist/LICENSE.md
-    cp licenses/OpenConsole-MIT.txt dist/LICENSE-OpenConsole.txt
     cp README.md dist/README.md
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/console-host.ps1 -Destination dist
 
 # Build and package this platform's release archive into `dist/`. On Linux the
 # archive is an app tree with a desktop entry and an installer (ADR 077).

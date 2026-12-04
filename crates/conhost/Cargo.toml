@@ -5,20 +5,14 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 publish.workspace = true
-description = "The Winter console host: the ported console server driven by an IO loop"
+description = "Console-host helper modules the shell uses: the delegation pair and accessibility events"
 
 [lib]
 name = "winter_conhost"
 path = "src/lib.rs"
 
-[[bin]]
-name = "winter-conhost"
-path = "src/main.rs"
-
 [dependencies]
 host.workspace = true
-server = { workspace = true, features = ["conhost"] }
-types.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

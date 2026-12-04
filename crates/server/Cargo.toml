@@ -8,8 +8,9 @@ publish.workspace = true
 description = "Console server — the API surface a client process talks to"
 
 [features]
-# The console driver endpoint (ADR 097). Windows only; the module is absent
-# elsewhere. Selecting it does not change the pty path.
+# The console host (ADR 097). Windows only; the modules are absent elsewhere.
+# Selecting it makes the pty serve the console host in-process, so no external
+# `OpenConsole.exe` or child host is involved.
 conhost = []
 
 [dependencies]

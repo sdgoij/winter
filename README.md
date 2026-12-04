@@ -39,7 +39,7 @@ Linux shell to fall back to (ADR 079).
 | [`crates/term`](crates/term) | Parser-to-dispatch loop, `Terminal` façade, key and mouse encoders | Complete for Phase 5 input; Phase 8 adds focus, clamp and AltGr rules |
 | [`crates/renderer`](crates/renderer) | Fonts, atlas, software backend, painted frames; its font collection supplies the shell's faces | The WinUI shell paints on the GPU (ADR 063); the software backend is the tested path |
 | [`crates/host`](crates/host) | Command history, input buffer, cooked read with aliases, input engine, console, screen, settings, the registry schema, key info, scrolling, selection input, console utils | Portable modules complete (Phase 6, ADR 037) |
-| [`crates/server`](crates/server) | Console API surface: shim policy, and the ConPTY/`openpty` pty layer, including a headless OpenConsole host | Complete for Phase 7 (ADRs 015, 016, 055) |
+| [`crates/server`](crates/server) | Console API surface: shim policy, and the ConPTY/`openpty` pty layer that serves the console host in-process | Complete for Phase 7 (ADRs 015, 016, 055) |
 | [`crates/settings`](crates/settings) | The TOML settings file: named profiles, keybindings, colour schemes, window themes, normalization, the default file and the migration from the earlier JSON one | Phase 10 (ADRs 022–026, 034, 035) |
 | [`crates/audio`](crates/audio) | The bell and the DECPS tones: the upstream frequency, wave-rate and gain arithmetic, with no device | Phase 11 (ADR 033) |
 | [`crates/icon`](crates/icon) | The icon's pixels, drawn rather than shipped, as RGBA and as a Windows ICO | No dependencies (ADRs 058, 080) |
@@ -204,11 +204,10 @@ just test-long   # release mode, ignored cases included (font discovery)
 just hooks       # enable the pre-commit hook, once per clone
 ```
 
-On Windows, image protocols (sixel, kitty) need a console host that forwards
-them. `just console-host` copies the one Windows Terminal ships beside the
-development binaries; `just dist` assembles a runnable release folder with that
-host beside `winter.exe`, so an installed copy needs neither Windows Terminal
-nor a cached host (ADR 055).
+On Windows the console host is Winter itself: the pty serves the ported console
+loop in this process, so there is no `OpenConsole.exe` to copy and no child host.
+`just dist` assembles a runnable release folder with just `winter.exe` and the
+documents (ADR 055, ADR 097).
 
 `just package` builds the release binary and wraps that folder in one package
 named after the version and the target:
@@ -299,7 +298,7 @@ crates/adapter    applies parsed sequences to buffers: dispatch, pages, sixel, k
 crates/term       wires the parser to the adapter; the `Terminal` handle and input encoding
 crates/renderer   fonts, cell metrics, atlas, and the software paint path
 crates/host       the console side: history, input buffer, cooked read, input parser, selection
-crates/server     the console API surface; the pty layer (ConPTY, `openpty`, a packed OpenConsole host)
+crates/server     the console API surface; the pty layer (ConPTY, `openpty`, the in-process console host)
 ```
 
 The dependency ring starts at `utils → types → {buffer, vt} → adapter → term`.

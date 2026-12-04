@@ -211,9 +211,7 @@ for target in $targets; do
     MINGW* | MSYS* | CYGWIN*)
         cp "$binary" "$stage/winter.exe"
         cp LICENSE.md "$stage/LICENSE.md"
-        cp licenses/OpenConsole-MIT.txt "$stage/LICENSE-OpenConsole.txt"
         cp README.md "$stage/README.md"
-        powershell -NoProfile -ExecutionPolicy Bypass -File scripts/console-host.ps1 -Destination "$stage"
         powershell -NoProfile -ExecutionPolicy Bypass -Command \
             "Compress-Archive -LiteralPath '$(cygpath -m "$stage")' -DestinationPath '$(cygpath -m "$root/dist/$name.zip")' -Force"
         echo "dist/$name.zip"

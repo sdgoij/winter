@@ -1652,6 +1652,11 @@ impl TextBuffer {
         if screen_row >= 0 && screen_row < self.screen_height {
             let index = screen_row as usize + self.scrollback_height as usize;
             if index < self.rows.len() {
+                // Handing out a mutable row is the moment the buffer can change.
+                // The painter's row diff keys off this counter, so a caller that
+                // writes through the row (a print, a fill, an erase) must bump it
+                // here: the row itself has no back-pointer to the buffer.
+                self.mutation_id = self.mutation_id.wrapping_add(1);
                 return self.rows.get_mut(index);
             }
         }
