@@ -1224,7 +1224,7 @@ data first, so the layouts are pinned by tests before any FFI is written.
   process and object handles
 - [x] `crates/server/src/api_dispatchers.rs` — the `IApiRoutines` host boundary
   and `ServerWriteConsole`
-- [x] `crates/server/src/host_routines.rs` — `HostRoutines`, the first
+- [x] `crates/host/src/host_routines.rs` — `HostRoutines`, the first
   `IApiRoutines` implementation: modes, code pages, cursor and screen-buffer
   queries, text attribute, `WriteConsole`, the linear fills, rectangle
   scrolling, the output character/attribute writes and reads,
@@ -1233,6 +1233,11 @@ data first, so the layouts are pinned by tests before any FFI is written.
   still to come
 - [x] `HostRoutines` shares one `Rc<RefCell<ConsoleInformation>>` with
   `ConsoleIo`, so a cooked read records into the console's own history
+- [x] `crates/host/src/vt_sequences.rs` — the VT output engine's primitive
+  sequences, ported from `src/renderer/vt/VtSequences.cpp`
+- [x] `crates/host/src/vt_engine.rs` — the frame engine's tracked cursor and
+  attributes and the `XtermEngine` cursor-move minimisation, with golden byte
+  tests; the invalid map, row diffs and image pass-through are still to come
 - [x] `ServerReadConsole` — payload exe-name/initial-character decoding, the
   `PROCESSED_INPUT` check and the Ctrl+Z rule, behind `conhost`
 - [x] `ServerGetConsoleInput` — the read flags, the reply capacity and the

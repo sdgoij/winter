@@ -123,7 +123,9 @@ the in-process backend exists.
   `SetServerInformation`, and launch `cmd /d /c chcp`. Result: the client runs and
   exits 0 with 25 API calls through the in-process server. The test lives at
   `crates/server/src/conpty.rs::in_process_spike`.
-- [ ] Add the OpenConsole `src/renderer/vt` subtree to `.design/refs/`.
+- [x] Add the OpenConsole `src/renderer/vt` subtree to `.design/refs/`.
+  It came from the terminal repository's `1.17` branch, because `main` no longer
+  carries `src/renderer/vt`.
 - [ ] ADR 102: "Winter is the console host" — in-process serving, no child, no
   delegation; record the spike result and the `hPtyReference` evidence.
 - [ ] `server/src/session_harness.rs`: scripted ConDrv messages over a fake
@@ -176,8 +178,15 @@ order:
 
 - [ ] Port `VtIo`/`VtIo::Writer` (`src/host/VtIo.cpp`): CUP, SGR, attributes,
   `DECTCEM`, `DECAWM`, title, `WriteInfos`, `WriteScreenInfo`, DSR.
-- [ ] Port `VtEngine` (`src/renderer/vt/`): cursor, diffs, erase, scroll, resize,
-  alt buffer, cursor visibility, **image pass-through** (DCS/APC verbatim).
+- [x] `crates/host/src/vt_sequences.rs` — `VtSequences`, every primitive from
+  `src/renderer/vt/VtSequences.cpp`: cursor, erase, insert/delete line, resize,
+  title, the SGR colours and renditions, alt buffer and hyperlinks.
+- [x] `crates/host/src/vt_engine.rs` — the frame engine's state: tracked cursor
+  and attributes, the `XtermEngine` cursor-move minimisation (home, CR, LF, BS,
+  forward, CUP), deferred cursor, cursor visibility, alt buffer and viewport
+  resize; golden byte tests per primitive.
+  - [ ] the invalid map and the row diffs (`paint.cpp`'s line painting).
+  - [ ] image pass-through (DCS/APC verbatim).
 - [ ] Paint loop: on a change, emit the minimal VT frame to the output pipe.
 - **Exit:** golden byte tests per primitive; a sixel/kitty sequence reaches the
   pipe intact (the ADR 055 requirement).
