@@ -1,16 +1,19 @@
 //! The console's connect information.
 //!
-//! Ported from `host/srvinit.cpp`'s `ConsoleInitializeConnectInfo` and
-//! `host/conserv.h`'s `CONSOLE_API_CONNECTINFO`. A client's first IO carries a
-//! `CONSOLE_SERVER_MSG` — the startup sizes, the hot key, the title and the
-//! application name — which this module validates and turns into the settings a
-//! new console starts with.
+//! Ported from `host/srvinit.cpp`'s `ConsoleInitializeConnectInfo`,
+//! `host/conserv.h`'s `CONSOLE_API_CONNECTINFO`, and the creation half of
+//! `IoDispatchers::ConsoleHandleConnectionRequest`. A client's first IO carries
+//! a `CONSOLE_SERVER_MSG` — the startup sizes, the hot key, the title and the
+//! application name — which this module validates, turns into the settings a new
+//! console starts with, and uses to build the console a client attaches to.
 //!
 //! The lengths in that message are byte counts, which is why the checks divide
 //! by the width of a `WCHAR` when they index the buffers.
 //!
-//! `ConsoleAllocateConsole` and the handoff follow the parsed information; those
-//! need the renderer and the input thread, so they land with them.
+//! What upstream's connect also does and this module does not: the handoff, the
+//! accessibility notifier, the console control's focus grant, `ConsoleControl`'s
+//! window creation and the ETW trace. The attach path, where the console is
+//! already initialized, is not modelled — the portable console is created once.
 
 use core::mem::size_of;
 
@@ -20,6 +23,31 @@ use utils::{Point, Size};
 
 use crate::api_message::ApiMessage;
 use crate::console_abi::conmsgl1::{ConsoleServerMsg, MAX_PATH};
+
+#[cfg(all(windows, feature = "conhost"))]
+use core::cell::RefCell;
+#[cfg(all(windows, feature = "conhost"))]
+use std::rc::Rc;
+
+#[cfg(all(windows, feature = "conhost"))]
+use host::console_information::ConsoleInformation;
+#[cfg(all(windows, feature = "conhost"))]
+use host::input_buffer::InputBuffer;
+#[cfg(all(windows, feature = "conhost"))]
+use host::screen_info::ScreenInformation;
+#[cfg(all(windows, feature = "conhost"))]
+use types::HResult;
+
+#[cfg(all(windows, feature = "conhost"))]
+use crate::console_abi::condrv::CdConnectionInformation;
+#[cfg(all(windows, feature = "conhost"))]
+use crate::console_object::{ClientObject, ConsoleInputObject, ConsoleOutputObject};
+#[cfg(all(windows, feature = "conhost"))]
+use crate::device_comm::IDeviceComm;
+#[cfg(all(windows, feature = "conhost"))]
+use crate::object_handle::{FILE_SHARE_READ, FILE_SHARE_WRITE, GENERIC_READ, GENERIC_WRITE};
+#[cfg(all(windows, feature = "conhost"))]
+use crate::process_list::{AllocProcessData, ConsoleProcessList};
 
 /// The application name buffer's length in `WCHAR`s.
 const APP_NAME_LENGTH: usize = 128;
@@ -106,6 +134,75 @@ pub fn console_initialize_connect_info(message: &mut ApiMessage) -> Result<Conso
         cur_dir_length: cur_dir_bytes,
         cur_dir: data.current_directory,
     })
+}
+
+/// What [`create_console_connection`] produced: the objects the client's handles
+/// name and the information the connect reply carries.
+#[cfg(all(windows, feature = "conhost"))]
+pub struct ConsoleConnection {
+    /// The console's input object.
+    pub input: Rc<ConsoleInputObject>,
+    /// The console's output object, the main screen.
+    pub output: Rc<ConsoleOutputObject>,
+    /// The process, input and output handles, exchanged through the driver.
+    pub information: CdConnectionInformation,
+}
+
+/// `ConsoleHandleConnectionRequest`'s creation half, for a console that is not
+/// yet initialized: attaches the process, builds the input and output objects
+/// from the settings `set_up_console_settings` settled, allocates the client's
+/// two handles and its command history, and returns what the reply carries.
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(clippy::too_many_arguments)]
+pub fn create_console_connection(
+    processes: &mut ConsoleProcessList<ClientObject>,
+    device_comm: &dyn IDeviceComm,
+    info: &ConsoleApiConnectInfo,
+    process_id: u32,
+    thread_id: u32,
+    title: &str,
+    settings: &Settings,
+    console: &mut ConsoleInformation,
+) -> Result<ConsoleConnection, NtStatus> {
+    let process = match processes.alloc_process_data(process_id, thread_id, info.process_group_id) {
+        AllocProcessData::New(process) => process,
+        // Upstream reports S_FALSE here and then carries on with a null process;
+        // the port refuses the duplicate instead.
+        AllocProcessData::AlreadyAttached => return Err(NtStatus::from_hresult(HResult::E_UNEXPECTED)),
+    };
+    // This is the connection that creates the console, so it owns it.
+    process.root_process = true;
+
+    let state = console.allocate_console(title, settings);
+
+    let input = ConsoleInputObject::create(Rc::new(RefCell::new(InputBuffer::new())));
+    let output = ConsoleOutputObject::create(Rc::new(RefCell::new(ScreenInformation::from_initial_state(&state))));
+
+    let access = GENERIC_READ | GENERIC_WRITE;
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    let input_handle = input
+        .allocate_io_handle(access, share)
+        .map_err(NtStatus::from_hresult)?;
+    let output_handle = output
+        .allocate_io_handle(access, share)
+        .map_err(NtStatus::from_hresult)?;
+    process.input_handle = Some(input_handle);
+    process.output_handle = Some(output_handle);
+
+    console.allocate_command_history(&application_name(info), settings);
+
+    Ok(ConsoleConnection {
+        input,
+        output,
+        information: process.get_connection_information(device_comm),
+    })
+}
+
+/// The application name the connect message carries, as a string.
+#[cfg(all(windows, feature = "conhost"))]
+fn application_name(info: &ConsoleApiConnectInfo) -> String {
+    let units = (usize::try_from(info.app_name_length).unwrap_or(usize::MAX) / 2).min(info.app_name.len());
+    String::from_utf16_lossy(&info.app_name[..units])
 }
 
 #[cfg(test)]
@@ -231,5 +328,105 @@ mod tests {
         let info = console_initialize_connect_info(&mut message).expect("an empty name is valid");
 
         assert_eq!(info.app_name_length, 0);
+    }
+}
+
+#[cfg(all(test, windows, feature = "conhost"))]
+mod connect_tests {
+    use super::*;
+
+    use crate::test_device::TestDevice;
+
+    fn info() -> ConsoleApiConnectInfo {
+        let mut app_name = [0u16; 128];
+        for (slot, unit) in app_name.iter_mut().zip("cmd".encode_utf16()) {
+            *slot = unit;
+        }
+
+        ConsoleApiConnectInfo {
+            console_info: Settings::new(),
+            console_app: true,
+            window_visible: true,
+            process_group_id: 7,
+            title_length: 0,
+            title: [0u16; MAX_PATH + 1],
+            app_name_length: 6,
+            app_name,
+            cur_dir_length: 0,
+            cur_dir: [0u16; MAX_PATH + 1],
+        }
+    }
+
+    #[test]
+    fn a_connection_creates_the_console_and_attaches_the_process() {
+        let device = Rc::new(TestDevice::default());
+        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let mut console = ConsoleInformation::new();
+        let mut settings = Settings::new();
+        settings.set_screen_buffer_size(Size::new(100, 30));
+
+        let connection = create_console_connection(
+            &mut processes,
+            device.as_ref(),
+            &info(),
+            44,
+            1,
+            "Title",
+            &settings,
+            &mut console,
+        )
+        .expect("the client connects");
+
+        assert_ne!(connection.information.process, 0);
+        assert_ne!(connection.information.input, 0);
+        assert_ne!(connection.information.output, 0);
+        assert_eq!(
+            connection.output.screen().borrow().buffer_size().size(),
+            Size::new(100, 30)
+        );
+
+        let process = processes.find_process_in_list(44).expect("the process is attached");
+        assert!(process.root_process);
+        assert!(process.input_handle.is_some());
+        assert!(process.output_handle.is_some());
+
+        assert_eq!(console.title(), "Title");
+        assert_eq!(console.history().len(), 1, "a history is allocated for the application");
+    }
+
+    #[test]
+    fn a_second_connection_for_the_same_process_is_refused() {
+        let device = Rc::new(TestDevice::default());
+        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let mut console = ConsoleInformation::new();
+        let settings = Settings::new();
+
+        create_console_connection(
+            &mut processes,
+            device.as_ref(),
+            &info(),
+            44,
+            1,
+            "Title",
+            &settings,
+            &mut console,
+        )
+        .expect("the first connection succeeds");
+
+        let second = create_console_connection(
+            &mut processes,
+            device.as_ref(),
+            &info(),
+            44,
+            1,
+            "Title",
+            &settings,
+            &mut console,
+        );
+
+        let Err(status) = second else {
+            panic!("the duplicate is refused");
+        };
+        assert_eq!(status, NtStatus::from_hresult(HResult::E_UNEXPECTED));
     }
 }

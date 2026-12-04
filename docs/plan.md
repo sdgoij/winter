@@ -1298,9 +1298,15 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `ScreenInformation::from_initial_state` and
   `ConsoleInformation::allocate_command_history` — the screen and the history a
   connecting client is given
-- [ ] connect's remaining wiring — the screen-object factory over
-  `from_initial_state`, the handoff and the accessibility notifier — and
-  `Entrypoints` (`ConsoleCreateIoThreadLegacy`) — what remains
+- [x] `create_console_connection` — connect's creation half: the process
+  attached as root, `allocate_console` run, the input and output objects built
+  from `ConsoleInitialState`, the two handles allocated on the process, the
+  application's history allocated, and the `CdConnectionInformation` the reply
+  carries
+- [ ] the `IoDispatchers` connect wireup (message →
+  `console_initialize_connect_info` → `create_console_connection` → the reply),
+  the handoff and the accessibility notifier — and `Entrypoints`
+  (`ConsoleCreateIoThreadLegacy`) — what remains
 
 ### Cross-Platform PTY Abstraction
 
