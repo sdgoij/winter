@@ -147,8 +147,9 @@ order:
   - [x] the VT path: with `ENABLE_VIRTUAL_TERMINAL_PROCESSING` set, output is
     fed through `host::console_vt` (`term::OutputStateMachineEngine` driving a
     `ConsoleVtDispatch` against the screen). Print, C0, cursor, erase,
-    insert/delete, scrolling, SGR and DECAWM/IRM/LNM are ported; the remaining
-    families record through `unhandled`.
+    insert/delete, scrolling, SGR, the DECAWM/IRM/LNM/DECOM modes, DECSTBM scroll
+    margins and the `?1049` alternate buffer are ported; the remaining families
+    record through `unhandled`.
   - [x] `OutputMode`'s bits corrected: `ENABLE_WRAP_AT_EOL_OUTPUT` is `0x2` and
     `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is `0x4`.
   - [ ] `WriteCharsLegacy`'s remaining rules (per-cell attributes and the

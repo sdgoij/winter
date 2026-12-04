@@ -79,8 +79,10 @@ pub struct VtPaint {
     invalid: InvalidMap,
     /// What the terminal currently shows, for the row diff.
     rows: Vec<RowSnapshot>,
-    /// The screen size the last frame covered.
-    last_size: Option<(i32, i32)>,
+    /// The screen size and which buffer the last frame covered. The alternate
+    /// buffer is a different buffer object, so a swap must force a repaint even
+    /// when its mutation count happens to match the main buffer's.
+    last_key: Option<(i32, i32, bool)>,
     /// The cursor the last frame left.
     last_cursor: Option<(i32, i32)>,
     /// The buffer mutation the last frame covered.
@@ -99,7 +101,7 @@ impl VtPaint {
             engine: VtEngine::new(Viewport::new(Size::new(0, 0))),
             invalid: InvalidMap::new(0),
             rows: Vec::new(),
-            last_size: None,
+            last_key: None,
             last_cursor: None,
             last_mutation: None,
             output: Box::new(output),
@@ -119,13 +121,20 @@ impl VtPaint {
 
         self.engine.update_viewport(Viewport::new(Size::new(width, height)));
 
-        if self.last_size != Some((width, height)) {
-            self.invalid.resize(height.max(0) as usize);
+        let key = (width, height, buffer.is_alternate());
+        if self.last_key != Some(key) {
+            if self.last_key.map(|(old_width, old_height, _)| (old_width, old_height)) != Some((width, height)) {
+                self.invalid.resize(height.max(0) as usize);
+            }
+            // Tell the real terminal to switch buffers too, so the alternate
+            // screen does not land in its scrollback.
+            self.engine.switch_screen_buffer(key.2);
             self.invalid.invalidate_all();
             self.rows.clear();
-            // A resize alone may not bump the mutation, so force the row diff.
+            // A resize or buffer swap may not bump the mutation, so force the
+            // row diff.
             self.last_mutation = None;
-            self.last_size = Some((width, height));
+            self.last_key = Some(key);
         }
 
         if self.last_mutation != Some(buffer.mutation_id()) {
@@ -312,6 +321,33 @@ mod tests {
 
         assert_eq!(snapshot.runs.len(), 1);
         assert_eq!(snapshot.runs[0].columns, 4);
+    }
+
+    #[test]
+    fn switching_to_the_alternate_buffer_reaches_the_terminal() {
+        use host::console_vt::ConsoleVt;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let screen = Rc::new(RefCell::new(ScreenInformation::new(
+            10,
+            2,
+            0,
+            TextAttribute::new(),
+            TextAttribute::new(),
+        )));
+        let mut vt = ConsoleVt::new();
+        let mut paint = VtPaint::new(std::io::sink());
+
+        vt.process(Rc::clone(&screen), "main");
+        let _ = paint.render(&screen.borrow());
+
+        vt.process(Rc::clone(&screen), "\x1b[?1049halt");
+        let frame = paint.render(&screen.borrow());
+        let text = String::from_utf8_lossy(&frame);
+
+        assert!(text.contains("\x1b[?1049h"), "frame was {text:?}");
+        assert!(text.contains("alt"), "frame was {text:?}");
     }
 
     #[test]

@@ -1234,8 +1234,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/host/src/console_vt.rs` — `ConsoleVt`, the host's own VT output
   emulator: `term::OutputStateMachineEngine` driving a `ConsoleVtDispatch` that
   applies print, C0, cursor movement, erasure, insertion/deletion, scrolling,
-  SGR (through the adapter's shared graphics parser) and the DECAWM/IRM/LNM
-  modes to `ScreenInformation`; unported families record through `unhandled`
+  SGR (through the adapter's shared graphics parser), the DECAWM/IRM/LNM/DECOM
+  modes, the DECSTBM scroll margins and the `?1049` alternate buffer (a buffer
+  swap whose switch `VtPaint` forwards to the terminal); unported families
+  record through `unhandled`
 - [x] `HostRoutines` shares one `Rc<RefCell<ConsoleInformation>>` with
   `ConsoleIo`, so a cooked read records into the console's own history
 - [x] `crates/host/src/vt_sequences.rs` — the VT output engine's primitive

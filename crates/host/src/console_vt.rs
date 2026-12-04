@@ -7,9 +7,10 @@
 //! the object `WriteConsole` already owns.
 //!
 //! The port starts with the sequences ordinary programs emit — printing,
-//! cursor movement, erasure, insertion, scrolling and SGR. A family that is not
-//! ported yet falls through to the trait default, which records it through
-//! `unhandled` so a test can tell "handled" from "silently ignored".
+//! cursor movement, erasure, insertion, scrolling, SGR, scroll margins and the
+//! alternate buffer. A family that is not ported yet falls through to the trait
+//! default, which records it through `unhandled` so a test can tell "handled"
+//! from "silently ignored".
 //!
 //! This is the host's own emulator, distinct from the terminal app's
 //! [`term::Terminal`]; the host re-emits the resulting screen through
@@ -21,7 +22,7 @@ use std::rc::Rc;
 
 use adapter::dispatch_types::{EraseType, LineFeedType, ModeParams, VTParameters};
 use adapter::{AdaptDispatch, ITermDispatch};
-use buffer::OutputCell;
+use buffer::{OutputCell, TextBuffer};
 use term::OutputStateMachineEngine;
 use types::TextAttribute;
 use vt::StateMachine;
@@ -37,6 +38,48 @@ struct SavedCursor {
     row: i32,
     column: i32,
     attributes: TextAttribute,
+}
+
+/// A vertical cursor move: either absolute (one-based VT coordinates) or a
+/// relative offset.
+#[derive(Debug, Clone, Copy)]
+struct Offset {
+    value: i32,
+    absolute: bool,
+}
+
+impl Offset {
+    fn absolute(value: i32) -> Self {
+        Self {
+            value: value - 1,
+            absolute: true,
+        }
+    }
+
+    fn forward(value: i32) -> Self {
+        Self { value, absolute: false }
+    }
+
+    fn backward(value: i32) -> Self {
+        Self {
+            value: -value,
+            absolute: false,
+        }
+    }
+
+    fn unchanged() -> Self {
+        Self::forward(0)
+    }
+}
+
+/// The main screen set aside while the alternate buffer is active.
+#[derive(Debug)]
+struct Alternate {
+    main: TextBuffer,
+    attributes: TextAttribute,
+    top_margin: i32,
+    bottom_margin: i32,
+    origin_mode: bool,
 }
 
 /// The VT output state machine bound to a console screen.
@@ -93,8 +136,16 @@ pub struct ConsoleVtDispatch {
     insert_mode: bool,
     /// LNM: a line feed also returns the cursor.
     line_feed_newline: bool,
+    /// DECOM: cursor coordinates are relative to the top margin.
+    origin_mode: bool,
+    /// The top scrolling margin, 0-based inclusive; empty means the full page.
+    top_margin: i32,
+    /// The bottom scrolling margin, 0-based inclusive; empty means the full page.
+    bottom_margin: i32,
     /// The cursor DECSC saved.
     saved_cursor: Option<SavedCursor>,
+    /// The main screen, set aside while `?1049` has the alternate buffer up.
+    alternate: Option<Alternate>,
     /// How many callbacks reached an unported family.
     unhandled: usize,
 }
@@ -107,7 +158,11 @@ impl ConsoleVtDispatch {
             auto_wrap: true,
             insert_mode: false,
             line_feed_newline: false,
+            origin_mode: false,
+            top_margin: 0,
+            bottom_margin: 0,
             saved_cursor: None,
+            alternate: None,
             unhandled: 0,
         }
     }
@@ -129,6 +184,74 @@ impl ConsoleVtDispatch {
         screen.attributes()
     }
 
+    /// The effective scrolling margins for a page `height` tall, 0-based
+    /// inclusive. An unset or out-of-range pair means the full page.
+    fn vertical_margins(&self, height: i32) -> (i32, i32) {
+        let bottommost = height - 1;
+        if self.top_margin < self.bottom_margin && self.bottom_margin < height && self.top_margin >= 0 {
+            (self.top_margin, self.bottom_margin)
+        } else {
+            (0, bottommost)
+        }
+    }
+
+    /// Ported from `_SetVerticalScrollingMargins`.
+    fn set_vertical_margins(&mut self, top: i32, bottom: i32, home_cursor: bool) {
+        let Some(screen) = self.screen() else {
+            return;
+        };
+        let height = screen.borrow().text_buffer().screen_height();
+
+        let actual_top = if top == 0 { 1 } else { top };
+        let actual_bottom = if bottom == 0 { height } else { bottom };
+        if actual_top >= actual_bottom || actual_bottom > height {
+            return;
+        }
+
+        if actual_top == 1 && actual_bottom == height {
+            self.top_margin = 0;
+            self.bottom_margin = 0;
+        } else {
+            self.top_margin = actual_top - 1;
+            self.bottom_margin = actual_bottom - 1;
+        }
+        if home_cursor {
+            self.move_cursor(Offset::absolute(1), Offset::absolute(1), false);
+        }
+    }
+
+    /// Ported from `_MoveCursor`: absolute or relative, with origin mode and
+    /// margins applied.
+    fn move_cursor(&self, row: Offset, column: Offset, clamp_in_margins: bool) {
+        let Some(screen) = self.screen() else {
+            return;
+        };
+        let mut screen = screen.borrow_mut();
+        let width = screen.text_buffer().screen_width();
+        let height = screen.text_buffer().screen_height();
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let (top, bottom) = self.vertical_margins(height);
+        let (current_row, current_column) = screen.text_buffer().cursor().position();
+
+        let mut new_row = if row.absolute {
+            if self.origin_mode { top } else { 0 }
+        } else {
+            current_row
+        };
+        let mut new_column = if column.absolute { 0 } else { current_column };
+
+        new_row = (new_row + row.value).clamp(0, height - 1);
+        new_column = (new_column + column.value).clamp(0, width - 1);
+
+        if clamp_in_margins || self.origin_mode {
+            new_row = new_row.clamp(top, bottom);
+        }
+
+        screen.text_buffer_mut().cursor_mut().set_position(new_row, new_column);
+    }
+
     /// Writes one decoded character, applying delayed wrap and insert mode.
     fn write_char(&self, screen: &mut ScreenInformation, ch: char) {
         let width = screen.text_buffer().screen_width();
@@ -139,12 +262,13 @@ impl ConsoleVtDispatch {
 
         let attributes = Self::attributes(screen);
         let (mut row, mut column) = screen.text_buffer().cursor().position();
+        let (_, bottom) = self.vertical_margins(height);
 
         // A full previous row wraps before this character is drawn.
         if let Some(delayed) = screen.text_buffer().cursor().delayed_eol_wrap() {
             screen.text_buffer_mut().cursor_mut().reset_delayed_eol_wrap();
             if self.auto_wrap && delayed == (row, column) {
-                line_feed(screen, true);
+                line_feed(screen, true, self.vertical_margins(height).0, bottom);
                 (row, column) = screen.text_buffer().cursor().position();
             }
         }
@@ -155,7 +279,7 @@ impl ConsoleVtDispatch {
 
         if column + glyph_width > width {
             if self.auto_wrap {
-                line_feed(screen, true);
+                line_feed(screen, true, self.vertical_margins(height).0, bottom);
                 (row, column) = screen.text_buffer().cursor().position();
             } else {
                 column = (width - glyph_width).max(0);
@@ -196,24 +320,25 @@ impl ConsoleVtDispatch {
         blank
     }
 
-    /// Applies `f` to the cursor with the result clamped inside the page.
-    fn move_cursor(&self, f: impl FnOnce(i32, i32, i32, i32) -> (i32, i32)) {
-        self.with_screen(|screen| {
-            let width = screen.text_buffer().screen_width();
-            let height = screen.text_buffer().screen_height();
-            let (row, column) = screen.text_buffer().cursor().position();
-            let (row, column) = f(row, column, width, height);
-            let row = row.clamp(0, (height - 1).max(0));
-            let column = column.clamp(0, (width - 1).max(0));
-            screen.text_buffer_mut().cursor_mut().set_position(row, column);
-        });
-    }
-
     fn apply_mode(&mut self, param: ModeParams, enabled: bool) {
         match param {
-            ModeParams::DecAwm => self.auto_wrap = enabled,
+            ModeParams::DecAwm => {
+                self.auto_wrap = enabled;
+                if !enabled {
+                    self.with_screen(|screen| screen.text_buffer_mut().cursor_mut().reset_delayed_eol_wrap());
+                }
+            }
             ModeParams::Irm => self.insert_mode = enabled,
             ModeParams::Lnm => self.line_feed_newline = enabled,
+            ModeParams::DecOm => {
+                self.origin_mode = enabled;
+                // Setting or clearing origin mode homes the cursor.
+                self.move_cursor(Offset::absolute(1), Offset::absolute(1), false);
+            }
+            ModeParams::DecTcem => {
+                self.with_screen(|screen| screen.text_buffer_mut().cursor_mut().set_visible(enabled));
+            }
+            ModeParams::AlternateScreenBuffer => self.set_alternate(enabled),
             _ => {}
         }
     }
@@ -222,6 +347,50 @@ impl ConsoleVtDispatch {
         self.auto_wrap = true;
         self.insert_mode = false;
         self.line_feed_newline = false;
+        self.origin_mode = false;
+        self.top_margin = 0;
+        self.bottom_margin = 0;
+    }
+
+    /// `?1049`: set the main screen aside and run on a fresh alternate buffer,
+    /// or put it back.
+    ///
+    /// The buffer swap carries its own cursor, so the cursor returns where it
+    /// was when the alternate buffer is left, as a real terminal's does.
+    fn set_alternate(&mut self, enable: bool) {
+        let Some(screen) = self.screen() else {
+            return;
+        };
+        let mut screen = screen.borrow_mut();
+
+        if enable {
+            if self.alternate.is_some() {
+                return;
+            }
+            let width = screen.text_buffer().screen_width();
+            let height = screen.text_buffer().screen_height();
+            let main = std::mem::replace(screen.text_buffer_mut(), TextBuffer::new_alternate(width, height));
+            self.alternate = Some(Alternate {
+                main,
+                attributes: screen.attributes(),
+                top_margin: self.top_margin,
+                bottom_margin: self.bottom_margin,
+                origin_mode: self.origin_mode,
+            });
+            screen.set_attributes(TextAttribute::new());
+            self.top_margin = 0;
+            self.bottom_margin = 0;
+            self.origin_mode = false;
+        } else {
+            let Some(alternate) = self.alternate.take() else {
+                return;
+            };
+            let _alt = std::mem::replace(screen.text_buffer_mut(), alternate.main);
+            screen.set_attributes(alternate.attributes);
+            self.top_margin = alternate.top_margin;
+            self.bottom_margin = alternate.bottom_margin;
+            self.origin_mode = alternate.origin_mode;
+        }
     }
 }
 
@@ -230,13 +399,16 @@ impl fmt::Debug for ConsoleVtDispatch {
         f.debug_struct("ConsoleVtDispatch")
             .field("auto_wrap", &self.auto_wrap)
             .field("insert_mode", &self.insert_mode)
+            .field("origin_mode", &self.origin_mode)
+            .field("alternate", &self.alternate.is_some())
             .field("unhandled", &self.unhandled)
             .finish_non_exhaustive()
     }
 }
 
-/// `IND`/`NEL`/`LF`: move down a row, scrolling at the bottom of the page.
-fn line_feed(screen: &mut ScreenInformation, with_return: bool) {
+/// `IND`/`NEL`/`LF`: move down a row, scrolling inside the margins at the
+/// bottom.
+fn line_feed(screen: &mut ScreenInformation, with_return: bool, top: i32, bottom: i32) {
     let height = screen.text_buffer().screen_height();
     let width = screen.text_buffer().screen_width();
     if height <= 0 || width <= 0 {
@@ -246,11 +418,14 @@ fn line_feed(screen: &mut ScreenInformation, with_return: bool) {
     let (row, column) = screen.text_buffer().cursor().position();
     let column = if with_return { 0 } else { column.clamp(0, width - 1) };
 
-    if row + 1 < height {
-        screen.text_buffer_mut().cursor_mut().set_position(row + 1, column);
+    if row == bottom {
+        screen.text_buffer_mut().scroll_region_up(top, bottom);
+        screen.text_buffer_mut().cursor_mut().set_position(bottom, column);
     } else {
-        screen.text_buffer_mut().scroll_rows_up(1);
-        screen.text_buffer_mut().cursor_mut().set_position(height - 1, column);
+        screen
+            .text_buffer_mut()
+            .cursor_mut()
+            .set_position((row + 1).min(height - 1), column);
     }
 }
 
@@ -277,7 +452,7 @@ impl ITermDispatch for ConsoleVtDispatch {
     }
 
     fn carriage_return(&mut self) {
-        self.move_cursor(|row, _, _, _| (row, 0));
+        self.move_cursor(Offset::unchanged(), Offset::absolute(1), true);
     }
 
     fn line_feed(&mut self, line_feed_type: LineFeedType) {
@@ -286,17 +461,22 @@ impl ITermDispatch for ConsoleVtDispatch {
             LineFeedType::WithReturn => true,
             LineFeedType::WithoutReturn => false,
         };
-        self.with_screen(|screen| line_feed(screen, with_return));
+        self.with_screen(|screen| {
+            let height = screen.text_buffer().screen_height();
+            let (top, bottom) = self.vertical_margins(height);
+            line_feed(screen, with_return, top, bottom);
+        });
     }
 
     fn reverse_line_feed(&mut self) {
         self.with_screen(|screen| {
             let height = screen.text_buffer().screen_height();
+            let (top, bottom) = self.vertical_margins(height);
             let (row, column) = screen.text_buffer().cursor().position();
-            if row > 0 {
+            if row == top {
+                screen.text_buffer_mut().scroll_region_down(top, bottom);
+            } else if row > 0 {
                 screen.text_buffer_mut().cursor_mut().set_position(row - 1, column);
-            } else {
-                screen.text_buffer_mut().scroll_region_down(0, height - 1);
             }
         });
     }
@@ -317,47 +497,51 @@ impl ITermDispatch for ConsoleVtDispatch {
     }
 
     fn cursor_up(&mut self, distance: i32) {
-        self.move_cursor(move |row, column, _, _| (row - distance, column));
+        self.move_cursor(Offset::backward(distance), Offset::unchanged(), true);
     }
 
     fn cursor_down(&mut self, distance: i32) {
-        self.move_cursor(move |row, column, _, _| (row + distance, column));
+        self.move_cursor(Offset::forward(distance), Offset::unchanged(), true);
     }
 
     fn cursor_forward(&mut self, distance: i32) {
-        self.move_cursor(move |row, column, _, _| (row, column + distance));
+        self.move_cursor(Offset::unchanged(), Offset::forward(distance), false);
     }
 
     fn cursor_backward(&mut self, distance: i32) {
-        self.move_cursor(move |row, column, _, _| (row, column - distance));
+        self.move_cursor(Offset::unchanged(), Offset::backward(distance), false);
     }
 
     fn cursor_next_line(&mut self, distance: i32) {
-        self.move_cursor(move |row, _, _, _| (row + distance, 0));
+        self.move_cursor(Offset::forward(distance), Offset::absolute(1), true);
     }
 
     fn cursor_prev_line(&mut self, distance: i32) {
-        self.move_cursor(move |row, _, _, _| (row - distance, 0));
+        self.move_cursor(Offset::backward(distance), Offset::absolute(1), true);
     }
 
     fn cursor_horizontal_position_absolute(&mut self, column: i32) {
-        self.move_cursor(move |row, _, _, _| (row, column - 1));
+        self.move_cursor(Offset::unchanged(), Offset::absolute(column), false);
     }
 
     fn vertical_line_position_absolute(&mut self, line: i32) {
-        self.move_cursor(move |_, _, _, _| (line - 1, 0));
+        self.move_cursor(Offset::absolute(line), Offset::unchanged(), false);
     }
 
     fn horizontal_position_relative(&mut self, distance: i32) {
-        self.move_cursor(move |row, column, _, _| (row, column + distance));
+        self.move_cursor(Offset::unchanged(), Offset::forward(distance), false);
     }
 
     fn vertical_position_relative(&mut self, distance: i32) {
-        self.move_cursor(move |row, column, _, _| (row + distance, column));
+        self.move_cursor(Offset::forward(distance), Offset::unchanged(), false);
     }
 
     fn cursor_position(&mut self, line: i32, column: i32) {
-        self.move_cursor(move |_, _, _, _| (line - 1, column - 1));
+        self.move_cursor(Offset::absolute(line), Offset::absolute(column), false);
+    }
+
+    fn set_top_bottom_scrolling_margins(&mut self, top_margin: i32, bottom_margin: i32) {
+        self.set_vertical_margins(top_margin, bottom_margin, true);
     }
 
     fn cursor_save_state(&mut self) {
@@ -419,8 +603,9 @@ impl ITermDispatch for ConsoleVtDispatch {
     fn scroll_up(&mut self, distance: i32) {
         self.with_screen(|screen| {
             let height = screen.text_buffer().screen_height();
+            let (top, bottom) = self.vertical_margins(height);
             for _ in 0..distance.max(0) {
-                screen.text_buffer_mut().scroll_region_up(0, height - 1);
+                screen.text_buffer_mut().scroll_region_up(top, bottom);
             }
         });
     }
@@ -428,8 +613,9 @@ impl ITermDispatch for ConsoleVtDispatch {
     fn scroll_down(&mut self, distance: i32) {
         self.with_screen(|screen| {
             let height = screen.text_buffer().screen_height();
+            let (top, bottom) = self.vertical_margins(height);
             for _ in 0..distance.max(0) {
-                screen.text_buffer_mut().scroll_region_down(0, height - 1);
+                screen.text_buffer_mut().scroll_region_down(top, bottom);
             }
         });
     }
@@ -438,11 +624,17 @@ impl ITermDispatch for ConsoleVtDispatch {
         self.with_screen(|screen| {
             let width = screen.text_buffer().screen_width();
             let height = screen.text_buffer().screen_height();
+            let (top, bottom) = self.vertical_margins(height);
             let (row, _) = screen.text_buffer().cursor().position();
+            let region_bottom = if row >= top && row <= bottom {
+                bottom
+            } else {
+                height - 1
+            };
             let blank = Self::blank(screen);
             for _ in 0..distance.max(0) {
-                if row + 1 < height {
-                    screen.text_buffer_mut().scroll_region_down(row, height - 1);
+                if row < region_bottom {
+                    screen.text_buffer_mut().scroll_region_down(row, region_bottom);
                 } else {
                     screen.text_buffer_mut().fill_rect(row, 0, row, width - 1, &blank);
                 }
@@ -454,11 +646,17 @@ impl ITermDispatch for ConsoleVtDispatch {
         self.with_screen(|screen| {
             let width = screen.text_buffer().screen_width();
             let height = screen.text_buffer().screen_height();
+            let (top, bottom) = self.vertical_margins(height);
             let (row, _) = screen.text_buffer().cursor().position();
+            let region_bottom = if row >= top && row <= bottom {
+                bottom
+            } else {
+                height - 1
+            };
             let blank = Self::blank(screen);
             for _ in 0..distance.max(0) {
-                if row + 1 < height {
-                    screen.text_buffer_mut().scroll_region_up(row, height - 1);
+                if row < region_bottom {
+                    screen.text_buffer_mut().scroll_region_up(row, region_bottom);
                 } else {
                     screen.text_buffer_mut().fill_rect(row, 0, row, width - 1, &blank);
                 }
@@ -690,5 +888,38 @@ mod tests {
         run(&screen, "\x1b[2;3H\x1b7\x1b[4;1H\x1b8X");
 
         assert_eq!(screen.borrow().text_buffer().get_text_data_at(1, 2), Some("X"));
+    }
+
+    #[test]
+    fn a_scroll_region_keeps_the_rows_outside_it() {
+        let screen = screen(6, 5);
+        // Lines inside the region scroll; the header stays put.
+        run(&screen, "\x1b[1;1Hhead\r\n\x1b[2;5r\x1b[5;1H\r\nline");
+
+        assert_eq!(row_text(&screen, 0).trim_end(), "head");
+        // The region scrolled: "line" lands on the last region row.
+        assert_eq!(row_text(&screen, 4).trim_end(), "line");
+    }
+
+    #[test]
+    fn origin_mode_puts_the_cursor_at_the_top_margin() {
+        let screen = screen(6, 5);
+        run(&screen, "\x1b[2;4r\x1b[?6h\x1b[1;1Hx");
+
+        assert_eq!(row_text(&screen, 1).trim_end(), "x");
+    }
+
+    #[test]
+    fn the_alternate_buffer_is_separate_and_restores_the_main_screen() {
+        let screen = screen(6, 3);
+        let mut vt = ConsoleVt::new();
+
+        vt.process(Rc::clone(&screen), "main");
+        vt.process(Rc::clone(&screen), "\x1b[?1049h");
+        vt.process(Rc::clone(&screen), "alt");
+        assert_eq!(row_text(&screen, 0).trim_end(), "alt");
+
+        vt.process(Rc::clone(&screen), "\x1b[?1049l");
+        assert_eq!(row_text(&screen, 0).trim_end(), "main");
     }
 }
