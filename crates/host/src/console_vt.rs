@@ -30,7 +30,7 @@ use term::OutputStateMachineEngine;
 use types::{CharacterAttributes, TextAttribute, TextColor, UnderlineStyle};
 use vt::StateMachine;
 
-use crate::screen_info::{MouseEncoding, MouseTracking, ScreenInformation, TerminalModes};
+use crate::screen_info::{MouseEncoding, MouseTracking, OutputMode, ScreenInformation, TerminalModes};
 
 /// The screen a write targets.
 type Screen = Rc<RefCell<ScreenInformation>>;
@@ -157,8 +157,6 @@ pub struct ConsoleVtDispatch {
     auto_wrap: bool,
     /// IRM: shift text right on insert.
     insert_mode: bool,
-    /// LNM: a line feed also returns the cursor.
-    line_feed_newline: bool,
     /// DECOM: cursor coordinates are relative to the top margin.
     origin_mode: bool,
     /// DECLRMM: `CSI s` sets the horizontal margins rather than saving.
@@ -194,7 +192,6 @@ impl ConsoleVtDispatch {
             replies,
             auto_wrap: true,
             insert_mode: false,
-            line_feed_newline: false,
             origin_mode: false,
             decslrm_allowed: false,
             send_c1: false,
@@ -448,7 +445,16 @@ impl ConsoleVtDispatch {
                 }
             }
             ModeParams::Irm => self.insert_mode = enabled,
-            ModeParams::Lnm => self.line_feed_newline = enabled,
+            ModeParams::Lnm => {
+                // Upstream keeps LNM and the output mode's auto-return in one
+                // place: the system line-feed mode *is* the absence of
+                // `DISABLE_NEWLINE_AUTO_RETURN`.
+                self.with_screen(|screen| {
+                    let mut mode = screen.output_mode();
+                    mode.set(OutputMode::DISABLE_NEWLINE_AUTO_RETURN, !enabled);
+                    screen.set_output_mode(mode);
+                });
+            }
             ModeParams::DecOm => {
                 self.origin_mode = enabled;
                 // Setting or clearing origin mode homes the cursor.
@@ -515,7 +521,6 @@ impl ConsoleVtDispatch {
     fn reset_modes(&mut self) {
         self.auto_wrap = true;
         self.insert_mode = false;
-        self.line_feed_newline = false;
         self.origin_mode = false;
         self.decslrm_allowed = false;
         self.send_c1 = false;
@@ -828,12 +833,17 @@ impl ITermDispatch for ConsoleVtDispatch {
     }
 
     fn line_feed(&mut self, line_feed_type: LineFeedType) {
-        let with_return = match line_feed_type {
-            LineFeedType::DependsOnMode => self.line_feed_newline,
-            LineFeedType::WithReturn => true,
-            LineFeedType::WithoutReturn => false,
+        let explicit = match line_feed_type {
+            LineFeedType::DependsOnMode => None,
+            LineFeedType::WithReturn => Some(true),
+            LineFeedType::WithoutReturn => Some(false),
         };
         self.with_screen(|screen| {
+            // As in conhost, `DependsOnMode` follows the output mode's
+            // `DISABLE_NEWLINE_AUTO_RETURN`, which is clear by default, so a
+            // line feed returns to column zero unless the client opted out.
+            let with_return =
+                explicit.unwrap_or_else(|| !screen.output_mode().contains(OutputMode::DISABLE_NEWLINE_AUTO_RETURN));
             let height = screen.text_buffer().screen_height();
             let width = screen.text_buffer().screen_width();
             let (top, bottom) = self.vertical_margins(height);
@@ -1425,6 +1435,48 @@ mod tests {
 
         assert_eq!(row_text(&screen, 0).trim_end(), "two");
         assert_eq!(row_text(&screen, 1).trim_end(), "three");
+    }
+
+    #[test]
+    fn a_line_feed_returns_to_column_zero_unless_disabled() {
+        // The default output mode auto-returns, as conhost does, so a client
+        // that enables VT processing but never touches LNM still gets CR+LF
+        // behaviour from a bare LF.
+        let wrapping = screen(10, 3);
+        run(&wrapping, "ab\ncd");
+        assert_eq!(row_text(&wrapping, 0).trim_end(), "ab");
+        assert_eq!(row_text(&wrapping, 1).trim_end(), "cd");
+
+        // `DISABLE_NEWLINE_AUTO_RETURN` keeps the column.
+        let keeping = screen(10, 3);
+        let mut mode = keeping.borrow().output_mode();
+        mode.insert(OutputMode::DISABLE_NEWLINE_AUTO_RETURN);
+        keeping.borrow_mut().set_output_mode(mode);
+        run(&keeping, "ab\ncd");
+        assert_eq!(row_text(&keeping, 1).trim_end(), "  cd");
+    }
+
+    #[test]
+    fn lnm_updates_the_output_modes_auto_return() {
+        let screen = screen(10, 3);
+
+        // LNM reset disables the auto-return, which sets the disable bit.
+        run(&screen, "\x1b[20l");
+        assert!(
+            screen
+                .borrow()
+                .output_mode()
+                .contains(OutputMode::DISABLE_NEWLINE_AUTO_RETURN)
+        );
+
+        // LNM set (newline mode) turns the auto-return back on.
+        run(&screen, "\x1b[20h");
+        assert!(
+            !screen
+                .borrow()
+                .output_mode()
+                .contains(OutputMode::DISABLE_NEWLINE_AUTO_RETURN)
+        );
     }
 
     #[test]
