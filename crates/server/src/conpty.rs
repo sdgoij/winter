@@ -804,6 +804,8 @@ fn run_in_process_host(
     let mut io_host = NoIoHost;
     let mut args = ConsoleArguments::new("", 0, 0);
     let _ = args.parse_commandline();
+    // `--ambiguousIsWide` is conhost's process-wide width setting.
+    types::codepoint_width::set_ambiguous_is_wide(args.ambiguous_is_wide());
 
     // The sorter's entries are bound to the host routines here, the way
     // upstream's `s_ConsoleDispatchTable` names a `Server*` dispatcher per row.

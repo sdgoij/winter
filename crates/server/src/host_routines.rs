@@ -307,7 +307,21 @@ fn classic_glyph(
 
     let mut cell = OutputCell::from_char(ch);
     cell.set_attributes(attributes);
-    let glyph_width = i32::from(cell.column_width()).max(1);
+    let glyph_width = i32::from(cell.column_width());
+
+    // A combining mark attaches to the glyph before the cursor and does not
+    // advance it. At the start of a line it is drawn as a one-cell glyph.
+    if glyph_width == 0 && position.x > 0 {
+        if let Some(line) = screen.text_buffer_mut().get_row_at_screen_line_mut(position.y) {
+            let lead = line.adjust_to_glyph_start(position.x - 1);
+            let mut target = *line.get_cell(lead);
+            if target.push_char(ch) {
+                line.write_printed_cell(lead, target, false, true);
+            }
+        }
+        return;
+    }
+    let glyph_width = glyph_width.max(1);
 
     if position.x + glyph_width > width {
         if wrap {
@@ -1458,6 +1472,19 @@ mod tests {
 
         assert_eq!(write(&mut host, &mut screen, "hi"), 2);
         assert_eq!(screen.cursor_position(), Point::new(2, 0));
+    }
+
+    #[test]
+    fn a_combining_mark_joins_the_previous_glyph() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+
+        write(&mut host, &mut screen, "e\u{0301}x");
+
+        assert_eq!(screen.cursor_position(), Point::new(2, 0));
+        let row = screen.text_buffer().get_row_at_screen_line(0).expect("row 0");
+        assert_eq!(row.get_cell(0).chars(), "e\u{0301}");
+        assert_eq!(row.get_cell(1).chars(), "x");
     }
 
     #[test]

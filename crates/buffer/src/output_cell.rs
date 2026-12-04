@@ -37,8 +37,8 @@ impl CellBehavior {
 /// text attributes that determine how the cell is rendered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputCell {
-    /// Character data stored as a fixed-size UTF-8 buffer (up to 4 chars).
-    chars: [u8; 4],
+    /// Character data stored as a fixed-size UTF-8 buffer.
+    chars: [u8; Self::MAX_CHARS],
     /// Length of valid character data in bytes.
     chars_len: u8,
     /// The text attributes for this cell.
@@ -48,11 +48,15 @@ pub struct OutputCell {
 }
 
 impl OutputCell {
-    /// Maximum number of characters per cell.
-    pub const MAX_CHARS: usize = 4;
+    /// Maximum UTF-8 byte length of a cell's text.
+    ///
+    /// A cell holds a grapheme cluster: a base character plus any combining
+    /// marks that follow it. The base is at most four bytes and a combining mark
+    /// up to four more, so sixteen bytes holds a base with several marks.
+    pub const MAX_CHARS: usize = 16;
 
-    /// Maximum UTF-8 byte length for a cell (4 bytes for a single UTF-8 char).
-    pub const MAX_CHARS_LEN: usize = 4;
+    /// Maximum UTF-8 byte length for a cell, kept for callers that name it.
+    pub const MAX_CHARS_LEN: usize = 16;
 
     /// Creates a default (empty) output cell.
     pub fn new() -> Self {
@@ -129,6 +133,22 @@ impl OutputCell {
     /// Returns the character data as a byte slice.
     pub fn chars_bytes(&self) -> &[u8] {
         &self.chars[..self.chars_len as usize]
+    }
+
+    /// Appends `c` to the cell's text, returning whether it fit.
+    ///
+    /// Combining marks attach to the glyph they follow this way: the mark's
+    /// bytes are appended to the base cell and the cursor does not advance.
+    pub fn push_char(&mut self, c: char) -> bool {
+        let mut buffer = [0u8; 4];
+        let encoded = c.encode_utf8(&mut buffer).as_bytes();
+        let length = self.chars_len as usize;
+        if length + encoded.len() > Self::MAX_CHARS {
+            return false;
+        }
+        self.chars[length..length + encoded.len()].copy_from_slice(encoded);
+        self.chars_len = (length + encoded.len()) as u8;
+        true
     }
 
     /// Returns the number of display columns this cell occupies.
@@ -245,8 +265,32 @@ mod tests {
     fn test_from_str() {
         let cell = OutputCell::from_str("Hello");
         assert!(!cell.is_empty());
-        assert_eq!(cell.chars(), "Hell"); // truncated to MAX_CHARS
-        assert_eq!(cell.chars().len(), 4);
+        assert_eq!(cell.chars(), "Hello");
+    }
+
+    #[test]
+    fn a_combining_mark_attaches_to_its_base() {
+        // `e` followed by U+0301 COMBINING ACUTE ACCENT is one grapheme, one
+        // cell wide, whose text is the whole cluster.
+        let mut cell = OutputCell::from_char('e');
+        assert!(cell.push_char('\u{0301}'));
+        assert_eq!(cell.chars(), "e\u{0301}");
+        assert_eq!(cell.column_width(), 1);
+
+        // A wide base plus a mark still reports the base's width.
+        let mut wide = OutputCell::from_char('中');
+        assert!(wide.push_char('\u{0301}'));
+        assert_eq!(wide.column_width(), 2);
+    }
+
+    #[test]
+    fn push_char_stops_at_the_capacity() {
+        let mut cell = OutputCell::new();
+        for _ in 0..OutputCell::MAX_CHARS {
+            assert!(cell.push_char('a'));
+        }
+        assert!(!cell.push_char('b'), "the cell is full");
+        assert_eq!(cell.chars().len(), OutputCell::MAX_CHARS);
     }
 
     #[test]

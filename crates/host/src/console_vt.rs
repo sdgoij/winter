@@ -362,7 +362,22 @@ impl ConsoleVtDispatch {
 
         let mut cell = OutputCell::from_char(ch);
         cell.set_attributes(Self::attributes(screen));
-        let glyph_width = i32::from(cell.column_width()).max(1);
+        let glyph_width = i32::from(cell.column_width());
+
+        // A combining mark has no width of its own: it is appended to the glyph
+        // before the cursor, which keeps its own width. At the start of a line
+        // there is no glyph to attach to, so it is drawn as a one-cell glyph.
+        if glyph_width == 0 && column > 0 {
+            if let Some(line) = screen.text_buffer_mut().get_row_at_screen_line_mut(row) {
+                let lead = line.adjust_to_glyph_start(column - 1);
+                let mut target = *line.get_cell(lead);
+                if target.push_char(ch) {
+                    line.write_printed_cell(lead, target, false, true);
+                }
+            }
+            return;
+        }
+        let glyph_width = glyph_width.max(1);
         let mut limit = line_limit(row, column, top, bottom, right, width);
 
         if column + glyph_width > limit {
@@ -1263,6 +1278,21 @@ mod tests {
 
         assert_eq!(row_text(&screen, 0).trim_end(), "hello");
         assert_eq!(screen.borrow().text_buffer().cursor().position(), (0, 5));
+    }
+
+    #[test]
+    fn a_combining_mark_joins_the_previous_glyph() {
+        let screen = screen(10, 3);
+
+        run(&screen, "e\u{0301}x");
+
+        let borrow = screen.borrow();
+        let row = borrow.text_buffer().get_row_at_screen_line(0).expect("row 0");
+        // The mark shares `e`'s cell, so `x` starts at column 1 and the cursor
+        // rests after it at column 2.
+        assert_eq!(row.get_cell(0).chars(), "e\u{0301}");
+        assert_eq!(row.get_cell(1).chars(), "x");
+        assert_eq!(borrow.text_buffer().cursor().position(), (0, 2));
     }
 
     #[test]
