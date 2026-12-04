@@ -15,13 +15,13 @@ use core::ffi::c_void;
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
 use host::screen_info::ScreenInformation;
-use types::HResult;
+use types::{HResult, InputRecord};
 
 use crate::api_message::ApiMessage;
+use crate::console_abi::ntcon::{CONSOLE_READ_NOREMOVE, CONSOLE_READ_NOWAIT, CONSOLE_READ_VALID};
 use crate::console_object::ClientObject;
-#[cfg(all(windows, feature = "conhost"))]
-use crate::object_handle::GENERIC_READ;
-use crate::object_handle::GENERIC_WRITE;
+use crate::input_record_wire;
+use crate::object_handle::{GENERIC_READ, GENERIC_WRITE};
 
 /// What a host API routine reported.
 ///
@@ -80,6 +80,21 @@ pub trait IApiRoutines {
         ctrl_wakeup_mask: u32,
         control_key_state: &mut u32,
         bytes_written: &mut usize,
+    ) -> ConsoleApiResult;
+
+    /// `GetConsoleInputImpl`. Reads up to `max_records` events into `events`.
+    // The argument list mirrors upstream `GetConsoleInputImpl`.
+    #[allow(clippy::too_many_arguments)]
+    fn get_console_input(
+        &mut self,
+        input: &mut InputBuffer,
+        events: &mut Vec<InputRecord>,
+        max_records: usize,
+        read_handle: &mut InputReadHandleData,
+        unicode: bool,
+        peek: bool,
+        wait_allowed: bool,
+        message: &mut ApiMessage,
     ) -> ConsoleApiResult;
 }
 
@@ -257,6 +272,78 @@ fn apply_control_z(message: &mut ApiMessage) {
     }
 }
 
+/// `ServerGetConsoleInput`. Resolves the input object and hands the request to
+/// the host routine, writing the records it produced.
+pub fn server_get_console_input(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.get_console_input();
+    message.get_console_input_mut().num_records = 0;
+
+    // Any flag outside the mask makes the request invalid.
+    if request.flags & !CONSOLE_READ_VALID != 0 {
+        return (HResult::E_INVALIDARG, false);
+    }
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &mut *handle.as_ptr() };
+
+    if !handle.allows(GENERIC_READ) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.input_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let capacity = match message.get_output_buffer() {
+        Ok(buffer) => buffer.len() / input_record_wire::INPUT_RECORD_SIZE,
+        Err(status) => return (status, false),
+    };
+
+    let peek = request.flags & CONSOLE_READ_NOREMOVE != 0;
+    let wait_allowed = request.flags & CONSOLE_READ_NOWAIT == 0;
+
+    let Some(read_handle) = handle.client_input_mut() else {
+        return (HResult::E_NOT_VALID_STATE, false);
+    };
+    let mut input = object.buffer().borrow_mut();
+    let mut events = Vec::new();
+    let result = routines.get_console_input(
+        &mut input,
+        &mut events,
+        capacity,
+        read_handle,
+        request.unicode != 0,
+        peek,
+        wait_allowed,
+        message,
+    );
+    drop(input);
+
+    message.get_console_input_mut().num_records = u32::try_from(events.len()).unwrap_or(u32::MAX);
+    let bytes_written = events.len().saturating_mul(input_record_wire::INPUT_RECORD_SIZE);
+
+    match result {
+        ConsoleApiResult::Done => {
+            if let Ok(buffer) = message.get_output_buffer() {
+                input_record_wire::write_records(&events, buffer);
+            }
+            message.set_reply_information(bytes_written);
+            (HResult::S_OK, false)
+        }
+        // The wait block completes a pending request; the reply length is still
+        // reported, as upstream does.
+        ConsoleApiResult::Wait => {
+            message.set_reply_information(bytes_written);
+            (HResult::S_OK, true)
+        }
+        ConsoleApiResult::Failed(status) => (status, false),
+    }
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -298,6 +385,13 @@ mod tests {
         input_mode: InputMode,
         mode_calls: usize,
         read_result: Option<ConsoleApiResult>,
+        queued: Vec<types::InputRecord>,
+        max_records: usize,
+        peek: bool,
+        wait_allowed: bool,
+        input_unicode: bool,
+        input_result: Option<ConsoleApiResult>,
+        input_calls: usize,
     }
 
     impl RecordingRoutines {
@@ -359,6 +453,29 @@ mod tests {
             }
 
             self.read_result.unwrap_or(ConsoleApiResult::Done)
+        }
+
+        fn get_console_input(
+            &mut self,
+            _: &mut InputBuffer,
+            events: &mut Vec<InputRecord>,
+            max_records: usize,
+            _: &mut InputReadHandleData,
+            unicode: bool,
+            peek: bool,
+            wait_allowed: bool,
+            _: &mut ApiMessage,
+        ) -> ConsoleApiResult {
+            self.input_calls += 1;
+            self.max_records = max_records;
+            self.peek = peek;
+            self.wait_allowed = wait_allowed;
+            self.input_unicode = unicode;
+
+            let count = max_records.min(self.queued.len());
+            events.extend(self.queued[..count].iter().copied());
+
+            self.input_result.unwrap_or(ConsoleApiResult::Done)
         }
     }
 
@@ -521,6 +638,145 @@ mod tests {
         assert_eq!(status, HResult::E_HANDLE);
         assert!(!pending);
     }
+
+    fn input_message(output_size: u32) -> (Rc<TestDevice>, ApiMessage) {
+        let device = Rc::new(TestDevice::default());
+        let input = ConsoleInputObject::create(Rc::new(RefCell::new(InputBuffer::new())));
+        let Ok(handle) = input.allocate_io_handle(
+            crate::object_handle::GENERIC_READ,
+            crate::object_handle::FILE_SHARE_READ,
+        ) else {
+            panic!("the object has no other handles");
+        };
+        let raw = handle.into_raw();
+        let id = device.put_handle(raw.cast());
+
+        let mut message = ApiMessage::new(device.clone());
+        message.packet.descriptor.object = id;
+        message.packet.descriptor.output_size = output_size;
+        (device, message)
+    }
+
+    fn queued_events() -> Vec<types::InputRecord> {
+        vec![
+            types::InputRecord::Key(types::KeyEventRecord::pressed('a')),
+            types::InputRecord::Focus(types::FocusEventRecord { focused: true }),
+        ]
+    }
+
+    #[test]
+    fn console_input_writes_its_records() {
+        let (_device, mut message) = input_message(40);
+        let mut routines = RecordingRoutines {
+            queued: queued_events(),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, pending) = server_get_console_input(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert!(!pending);
+        assert_eq!(message.get_console_input().num_records, 2);
+        assert_eq!(message.complete.io_status.information, 40);
+        assert_eq!(routines.max_records, 2);
+        assert!(!routines.peek);
+        assert!(routines.wait_allowed);
+        let buffer = message.output_buffer().unwrap_or_default();
+        assert_eq!(&buffer[0..2], &input_record_wire::KEY_EVENT.to_le_bytes());
+        assert_eq!(&buffer[20..22], &input_record_wire::FOCUS_EVENT.to_le_bytes());
+    }
+
+    #[test]
+    fn the_read_flags_reach_the_host_routine() {
+        let (_device, mut message) = input_message(40);
+        message.get_console_input_mut().flags =
+            crate::console_abi::ntcon::CONSOLE_READ_NOREMOVE | crate::console_abi::ntcon::CONSOLE_READ_NOWAIT;
+        message.get_console_input_mut().unicode = 1;
+        let mut routines = RecordingRoutines::default();
+
+        let _ = server_get_console_input(&mut routines, &mut message);
+
+        assert!(routines.peek);
+        assert!(!routines.wait_allowed);
+        assert!(routines.input_unicode);
+    }
+
+    #[test]
+    fn an_unknown_read_flag_is_invalid() {
+        let (_device, mut message) = input_message(40);
+        message.get_console_input_mut().flags = 0x0004;
+        let mut routines = RecordingRoutines::default();
+
+        let (status, pending) = server_get_console_input(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_INVALIDARG);
+        assert!(!pending);
+        assert_eq!(routines.input_calls, 0);
+    }
+
+    #[test]
+    fn the_record_count_is_limited_by_the_reply_buffer() {
+        let (_device, mut message) = input_message(input_record_wire::INPUT_RECORD_SIZE as u32 - 1);
+        let mut routines = RecordingRoutines {
+            queued: queued_events(),
+            ..RecordingRoutines::default()
+        };
+
+        let _ = server_get_console_input(&mut routines, &mut message);
+
+        assert_eq!(routines.max_records, 0);
+        assert_eq!(message.get_console_input().num_records, 0);
+    }
+
+    #[test]
+    fn a_waiting_console_input_is_pending() {
+        let (_device, mut message) = input_message(40);
+        let mut routines = RecordingRoutines {
+            input_result: Some(ConsoleApiResult::Wait),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, pending) = server_get_console_input(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert!(pending);
+        assert_eq!(message.get_console_input().num_records, 0);
+        assert_eq!(message.complete.io_status.information, 0);
+    }
+
+    #[test]
+    fn a_failed_console_input_reports_its_error() {
+        let (_device, mut message) = input_message(40);
+        let mut routines = RecordingRoutines {
+            input_result: Some(ConsoleApiResult::Failed(HResult::E_FAIL)),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, pending) = server_get_console_input(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+        assert!(!pending);
+    }
+
+    #[test]
+    fn console_input_without_read_access_is_denied() {
+        let device = Rc::new(TestDevice::default());
+        let input = ConsoleInputObject::create(Rc::new(RefCell::new(InputBuffer::new())));
+        let Ok(handle) = input.allocate_io_handle(GENERIC_WRITE, 0) else {
+            panic!("the object has no other handles");
+        };
+        let raw = handle.into_raw();
+        let id = device.put_handle(raw.cast());
+        let mut message = ApiMessage::new(device);
+        message.packet.descriptor.object = id;
+        message.packet.descriptor.output_size = 40;
+
+        let mut routines = RecordingRoutines::default();
+        let (status, pending) = server_get_console_input(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+        assert!(!pending);
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -597,6 +853,20 @@ mod read_tests {
             }
 
             self.result.unwrap_or(ConsoleApiResult::Done)
+        }
+
+        fn get_console_input(
+            &mut self,
+            _: &mut InputBuffer,
+            _: &mut Vec<InputRecord>,
+            _: usize,
+            _: &mut InputReadHandleData,
+            _: bool,
+            _: bool,
+            _: bool,
+            _: &mut ApiMessage,
+        ) -> ConsoleApiResult {
+            ConsoleApiResult::Done
         }
     }
 

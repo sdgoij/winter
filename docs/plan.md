@@ -1221,8 +1221,11 @@ data first, so the layouts are pinned by tests before any FFI is written.
   and `ServerWriteConsole`
 - [x] `ServerReadConsole` — payload exe-name/initial-character decoding, the
   `PROCESSED_INPUT` check and the Ctrl+Z rule, behind `conhost`
-- [ ] `GetConsoleInput` and the rest of the API dispatchers, `IoDispatchers`'
-  connect/disconnect, and `Entrypoints` — what remains
+- [x] `ServerGetConsoleInput` — the read flags, the reply capacity and the
+  `INPUT_RECORD` reply through the wire codec; `ntcon.h`'s read flags are ported
+  as `console_abi::ntcon`
+- [ ] the rest of the API dispatchers, `IoDispatchers`' connect/disconnect, and
+  `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction
 

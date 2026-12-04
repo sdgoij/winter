@@ -11,4 +11,5 @@ pub mod condrv;
 pub mod conmsgl1;
 pub mod conmsgl2;
 pub mod conmsgl3;
+pub mod ntcon;
 pub mod wincon;
