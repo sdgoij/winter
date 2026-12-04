@@ -58,7 +58,7 @@ handles into a real handle.
 |---|---|---|
 | `\Device\ConDrv\Server` + `\Reference` opening | `crates/server/src/conpty.rs`, `device_handle.rs` | done |
 | ConDrv endpoint + message ABI + all dispatchers | `crates/server/src/{condrv_device_comm,console_abi,api_dispatchers}.rs` | done |
-| `IApiRoutines` implementation | `crates/server/src/host_routines.rs`, `api_table.rs` | Phase 1a, 1b (basic writer), 1c, 1d and 1f done; the rest answer `E_NOTIMPL` |
+| `IApiRoutines` implementation | `crates/server/src/host_routines.rs`, `api_table.rs` | Phase 1a, 1b (basic writer), 1c, 1d, 1f and the output character/attribute writes done; the rest answer `E_NOTIMPL` |
 | IO routing, `ConsoleIo`, IO loop | `crates/server/src/{io_sorter,console_io,console_loop}.rs` | done |
 | Console + screen + input state | `crates/host/src/{console_information,screen_info,input_buffer}.rs` | done |
 | Wait machinery | `crates/server/src/{wait_queue,wait_block,wait_routine}.rs` | done; no completion thread |
@@ -155,8 +155,9 @@ order:
 - **1f. Input write:** `write_console_input_w/a`.
   - [x] both.
 - **1g. Output rect/strings.**
-  - [ ] not yet: the read/write output rect and character routines are
-    `E_NOTIMPL`.
+  - [x] `write_console_output_character_w/a` and `write_console_output_attribute`.
+  - [ ] the read routines and the whole-rectangle `CharInfo` reads and writes
+    are still `E_NOTIMPL`.
 - **1h. Metadata:** titles, process list, font, window, selection, mouse, ctrl
   event, history, aliases.
   - [ ] not yet.

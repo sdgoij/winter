@@ -6,21 +6,24 @@
 //! settings no buffer holds.
 //!
 //! This slice implements the startup and write path — modes, code pages,
-//! cursor and buffer queries, and `WriteConsole` — so a shell can print its
-//! first output. The remaining routines answer `E_NOTIMPL` until they and the
-//! state they need land. `WriteCharsLegacy`'s full rules (attributes per cell,
-//! scrolling, the VT path) are not ported yet; the write here handles
-//! printable characters, `\r`, `\n`, `\b`, `\t` and wrapping.
+//! cursor and buffer queries, `WriteConsole`, the linear fills, rectangle
+//! scrolling and the output character/attribute writes — so a shell can print
+//! its first output and clear or scroll its screen. The remaining routines
+//! answer `E_NOTIMPL` until they and the state they need land.
+//! `WriteCharsLegacy`'s full rules (attributes per cell, scrolling, the VT
+//! path) are not ported yet; the write here handles printable characters,
+//! `\r`, `\n`, `\b`, `\t` and wrapping.
 //!
 //! Windows only, behind the `conhost` feature (ADR 097).
 
 use core::ffi::c_void;
 
+use buffer::OutputCell;
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
 use host::screen_info::{OutputMode, ScreenInformation};
 use types::{HResult, InputRecord, TextAttribute, Viewport};
-use utils::Point;
+use utils::{Point, Size};
 
 use crate::api_dispatchers::{
     ConsoleApiResult, ConsoleFontInfoEx, ConsoleHistoryInfo, ConsoleScreenBufferInfoEx, IApiRoutines,
@@ -87,6 +90,207 @@ impl HostRoutines {
             }
 
             let _ = screen.set_cursor_position(Point::new(position.x.min(width - 1), position.y));
+        }
+    }
+}
+
+/// The four linear fills `FillConsoleOutput` and `WriteConsoleOutput` share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FillMode {
+    /// Each input element is the next cell's attribute.
+    WriteAttribute,
+    /// One attribute repeated over the run.
+    FillAttribute,
+    /// Each input element is the next cell's character.
+    WriteCharacter,
+    /// One character repeated over the run.
+    FillCharacter,
+}
+
+/// Upstream's `FillConsoleImpl`: a run of cells from `start`, in reading order,
+/// stopping at the last cell of the buffer.
+///
+/// Returns the input elements consumed and the cells touched. The two differ for
+/// a wide glyph, which takes one element and two cells; the caller reports the
+/// count its API defines (`lengthRead` for characters, `cellsModified` for
+/// attributes).
+fn fill_console(
+    screen: &mut ScreenInformation,
+    mode: FillMode,
+    data: &[u16],
+    length: usize,
+    start: (i16, i16),
+) -> (usize, usize) {
+    let width = screen.text_buffer().screen_width();
+    let height = screen.text_buffer().screen_height();
+    let mut x = i32::from(start.0);
+    let mut y = i32::from(start.1);
+    if data.is_empty() || length == 0 || x < 0 || x >= width || y < 0 || y >= height {
+        return (0, 0);
+    }
+
+    let repeats = matches!(mode, FillMode::FillAttribute | FillMode::FillCharacter);
+    let mut read = 0usize;
+    let mut modified = 0usize;
+
+    while y < height && read < length {
+        let available = (width - x) as usize;
+        let existing: Vec<OutputCell> = match screen.text_buffer().get_row_at_screen_line(y) {
+            Some(row) => (0..available).map(|column| *row.get_cell(x + column as i32)).collect(),
+            None => break,
+        };
+
+        let mut segment: Vec<OutputCell> = Vec::with_capacity(available.min(length - read));
+        let mut index = 0usize;
+        while segment.len() < available && read < length {
+            let value = if repeats { data[0] } else { data[index] };
+            match mode {
+                FillMode::WriteAttribute | FillMode::FillAttribute => {
+                    let mut cell = existing[segment.len()];
+                    cell.set_attributes(TextAttribute::from_legacy_word(value));
+                    segment.push(cell);
+                    modified += 1;
+                    read += 1;
+                    if !repeats {
+                        index += 1;
+                    }
+                }
+                FillMode::WriteCharacter | FillMode::FillCharacter => {
+                    let character = char::from_u32(u32::from(value)).unwrap_or(char::REPLACEMENT_CHARACTER);
+                    let advance = usize::from(types::codepoint_width(u32::from(character))).max(1);
+                    let column = segment.len();
+                    if advance == 2 && column + 1 >= available {
+                        // A wide glyph cannot be split; upstream pads the last
+                        // column with a space and stops this row.
+                        let mut cell = OutputCell::from_char(' ');
+                        cell.set_attributes(*existing[column].get_attributes());
+                        segment.push(cell);
+                        modified += 1;
+                        read += 1;
+                        break;
+                    }
+                    let mut cell = OutputCell::from_char(character);
+                    cell.set_attributes(*existing[column].get_attributes());
+                    segment.push(cell);
+                    if advance == 2 {
+                        let mut trail = OutputCell::new();
+                        trail.set_attributes(*existing[column + 1].get_attributes());
+                        segment.push(trail);
+                    }
+                    modified += advance;
+                    read += 1;
+                    if !repeats {
+                        index += 1;
+                    }
+                }
+            }
+        }
+
+        if let Some(row) = screen.text_buffer_mut().get_row_at_screen_line_mut(y) {
+            row.write_cells(x, &segment, false);
+        }
+        x = 0;
+        y += 1;
+    }
+
+    (read, modified)
+}
+
+/// The fill cell a scroll leaves behind: an all-zero request means "a space in
+/// the buffer's current colours", and a control character is written as a
+/// space.
+fn scroll_fill_cell(screen: &ScreenInformation, fill_character: u16, fill_attribute: u16) -> OutputCell {
+    let (character, attributes) = if fill_character == 0 && fill_attribute == 0 {
+        (' ', screen.attributes())
+    } else {
+        let character = char::from_u32(u32::from(fill_character)).unwrap_or(' ');
+        let character = if u32::from(character) < 0x20 { ' ' } else { character };
+        (character, TextAttribute::from_legacy_word(fill_attribute))
+    };
+
+    let mut cell = OutputCell::from_char(character);
+    cell.set_attributes(attributes);
+    cell
+}
+
+/// Upstream's `ScrollRegion`: move a rectangle to `target`, fill the part of the
+/// source the copy does not cover, and keep every change inside `clip`.
+fn scroll_region(
+    screen: &mut ScreenInformation,
+    source: Viewport,
+    target: (i16, i16),
+    clip: Option<Viewport>,
+    fill_character: u16,
+    fill_attribute: u16,
+) {
+    let target_origin = Point::new(i32::from(target.0), i32::from(target.1));
+    if source.width() <= 0 || source.height() <= 0 || source.origin() == target_origin {
+        return;
+    }
+
+    let buffer = Viewport::new(Size::new(
+        screen.text_buffer().screen_width(),
+        screen.text_buffer().screen_height(),
+    ));
+    let source_origin = source.origin();
+    let Some(source) = source.intersection(&buffer) else {
+        return;
+    };
+    let clip = clip.unwrap_or(buffer);
+    let Some(clip) = clip.intersection(&buffer) else {
+        return;
+    };
+    let Some(fill) = source.intersection(&clip) else {
+        return;
+    };
+
+    // A source clipped at the buffer edge moves the target by the same amount.
+    let target_origin = Point::new(
+        target_origin.x() + source.origin().x() - source_origin.x(),
+        target_origin.y() + source.origin().y() - source_origin.y(),
+    );
+    let target_rect = Viewport::from_origin_size(target_origin, source.size());
+
+    // Take the source before the fill overwrites it.
+    let write = target_rect.intersection(&clip);
+    let snapshot: Vec<Vec<OutputCell>> = match &write {
+        Some(write) => {
+            let origin = Point::new(
+                source.origin().x() + write.origin().x() - target_origin.x(),
+                source.origin().y() + write.origin().y() - target_origin.y(),
+            );
+            let source_for_write = Viewport::from_origin_size(origin, write.size());
+            (source_for_write.top()..=source_for_write.bottom_inclusive())
+                .map(|row_line| match screen.text_buffer().get_row_at_screen_line(row_line) {
+                    Some(row) => (source_for_write.left()..=source_for_write.right_inclusive())
+                        .map(|column| *row.get_cell(column))
+                        .collect(),
+                    None => Vec::new(),
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+
+    let fill_cell = scroll_fill_cell(screen, fill_character, fill_attribute);
+    for row_line in fill.top()..=fill.bottom_inclusive() {
+        let cells = vec![fill_cell; fill.width() as usize];
+        if let Some(row) = screen.text_buffer_mut().get_row_at_screen_line_mut(row_line) {
+            row.write_cells(fill.left(), &cells, false);
+        }
+    }
+
+    if let Some(write) = write {
+        for (offset, cells) in snapshot.iter().enumerate() {
+            if cells.is_empty() {
+                continue;
+            }
+            if let Some(row) = screen
+                .text_buffer_mut()
+                .get_row_at_screen_line_mut(write.top() + offset as i32)
+            {
+                row.write_cells(write.left(), cells, false);
+            }
         }
     }
 }
@@ -276,7 +480,9 @@ impl IApiRoutines for HostRoutines {
         written: &mut usize,
         powershell: bool,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let (_, cells) = fill_console(screen, FillMode::FillAttribute, &[attribute], length, position);
+        *written = cells;
+        HResult::S_OK
     }
 
     fn fill_console_output_character_w(
@@ -288,7 +494,9 @@ impl IApiRoutines for HostRoutines {
         written: &mut usize,
         powershell: bool,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let (read, _) = fill_console(screen, FillMode::FillCharacter, &[character], length, position);
+        *written = read;
+        HResult::S_OK
     }
 
     fn fill_console_output_character_a(
@@ -299,7 +507,15 @@ impl IApiRoutines for HostRoutines {
         position: (i16, i16),
         written: &mut usize,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let (read, _) = fill_console(
+            screen,
+            FillMode::FillCharacter,
+            &[u16::from(character)],
+            length,
+            position,
+        );
+        *written = read;
+        HResult::S_OK
     }
 
     fn set_console_window_info(&mut self, screen: &mut ScreenInformation, absolute: bool, window: Viewport) -> HResult {
@@ -316,7 +532,8 @@ impl IApiRoutines for HostRoutines {
         fill_attribute: u16,
         cmd_shim: bool,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        scroll_region(screen, source, target, clip, fill_character, fill_attribute);
+        HResult::S_OK
     }
 
     fn scroll_console_screen_buffer_a(
@@ -328,7 +545,8 @@ impl IApiRoutines for HostRoutines {
         fill_character: u8,
         fill_attribute: u16,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        scroll_region(screen, source, target, clip, u16::from(fill_character), fill_attribute);
+        HResult::S_OK
     }
 
     fn write_console_input_w(
@@ -393,7 +611,10 @@ impl IApiRoutines for HostRoutines {
         position: (i16, i16),
         used: &mut usize,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let wide: Vec<u16> = text.iter().map(|byte| u16::from(*byte)).collect();
+        let (read, _) = fill_console(screen, FillMode::WriteCharacter, &wide, wide.len(), position);
+        *used = read;
+        HResult::S_OK
     }
 
     fn write_console_output_character_w(
@@ -403,7 +624,9 @@ impl IApiRoutines for HostRoutines {
         position: (i16, i16),
         used: &mut usize,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let (read, _) = fill_console(screen, FillMode::WriteCharacter, text, text.len(), position);
+        *used = read;
+        HResult::S_OK
     }
 
     fn write_console_output_attribute(
@@ -413,7 +636,9 @@ impl IApiRoutines for HostRoutines {
         position: (i16, i16),
         used: &mut usize,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let (_, cells) = fill_console(screen, FillMode::WriteAttribute, attributes, attributes.len(), position);
+        *used = cells;
+        HResult::S_OK
     }
 
     fn write_console_output_a(
@@ -712,6 +937,103 @@ mod tests {
 
         assert_eq!(host.set_console_cursor_info(&mut screen, 50, false), HResult::S_OK);
         assert_eq!(host.get_console_cursor_info(&screen), (50, false));
+    }
+
+    #[test]
+    fn an_attribute_fill_walks_rows_and_stops_after_the_run() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        let mut written = 0;
+
+        assert_eq!(
+            host.fill_console_output_attribute(&mut screen, 0x001e, 10, (3, 1), &mut written, false),
+            HResult::S_OK
+        );
+        assert_eq!(written, 10);
+
+        let attribute = TextAttribute::from_legacy_word(0x001e);
+        // Seven cells finish row 1, three continue on row 2.
+        assert_eq!(
+            screen.text_buffer().get_cell_data_at(1, 3).unwrap().get_attributes(),
+            &attribute
+        );
+        assert_eq!(
+            screen.text_buffer().get_cell_data_at(1, 9).unwrap().get_attributes(),
+            &attribute
+        );
+        assert_eq!(
+            screen.text_buffer().get_cell_data_at(2, 2).unwrap().get_attributes(),
+            &attribute
+        );
+        assert_eq!(
+            screen.text_buffer().get_cell_data_at(2, 3).unwrap().get_attributes(),
+            &TextAttribute::new()
+        );
+    }
+
+    #[test]
+    fn a_character_fill_keeps_the_attributes_it_overwrites() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        let mut written = 0;
+
+        host.fill_console_output_attribute(&mut screen, 0x002e, 10, (0, 0), &mut written, false);
+        assert_eq!(
+            host.fill_console_output_character_w(&mut screen, u16::from(b'x'), 3, (0, 0), &mut written, false),
+            HResult::S_OK
+        );
+        assert_eq!(written, 3);
+
+        let row = screen.text_buffer().get_row_at_screen_line(0).unwrap();
+        assert_eq!(row.get_text_range(0, 3), "xxx");
+        assert_eq!(
+            screen.text_buffer().get_cell_data_at(0, 0).unwrap().get_attributes(),
+            &TextAttribute::from_legacy_word(0x002e)
+        );
+    }
+
+    #[test]
+    fn a_wide_character_at_the_last_column_is_padded() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        let mut written = 0;
+
+        assert_eq!(
+            host.fill_console_output_character_w(&mut screen, 0x4E2D, 1, (9, 0), &mut written, false),
+            HResult::S_OK
+        );
+        assert_eq!(written, 1);
+        assert_eq!(screen.text_buffer().get_cell_data_at(0, 9).unwrap().chars(), " ");
+    }
+
+    #[test]
+    fn a_scroll_moves_the_region_and_fills_the_source() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        write(&mut host, &mut screen, "abc");
+
+        let source = Viewport::from_origin_size(Point::new(0, 0), Size::new(10, 1));
+        assert_eq!(
+            host.scroll_console_screen_buffer_w(&mut screen, source, (0, 1), None, u16::from(b' '), 0x0007, false),
+            HResult::S_OK
+        );
+
+        assert_eq!(
+            screen
+                .text_buffer()
+                .get_row_at_screen_line(1)
+                .unwrap()
+                .get_text_range(0, 3),
+            "abc"
+        );
+        assert_eq!(
+            screen
+                .text_buffer()
+                .get_row_at_screen_line(0)
+                .unwrap()
+                .get_text_range(0, 3),
+            "   "
+        );
     }
 
     #[test]

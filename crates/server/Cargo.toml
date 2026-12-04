@@ -16,6 +16,7 @@ conhost = []
 host.workspace = true
 types.workspace = true
 utils.workspace = true
+buffer.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
