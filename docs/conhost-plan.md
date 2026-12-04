@@ -155,9 +155,10 @@ order:
 - **1f. Input write:** `write_console_input_w/a`.
   - [x] both.
 - **1g. Output rect/strings.**
-  - [x] `write_console_output_character_w/a` and `write_console_output_attribute`.
-  - [ ] the read routines and the whole-rectangle `CharInfo` reads and writes
-    are still `E_NOTIMPL`.
+  - [x] `write_console_output_character_w/a`, `write_console_output_attribute`,
+    `read_console_output_character_w/a`.
+  - [ ] the attribute reads (need `TextAttribute`'s legacy-word encoder) and the
+    whole-rectangle `CharInfo` reads and writes.
 - **1h. Metadata:** titles, process list, font, window, selection, mouse, ctrl
   event, history, aliases.
   - [ ] not yet.

@@ -196,6 +196,56 @@ fn fill_console(
     (read, modified)
 }
 
+/// Upstream's `ReadOutputStringW`: the characters of `amount` cells from
+/// `origin`, in reading order, with a space where a leading or trailing half of
+/// a wide glyph was cut off.
+fn read_output_characters(screen: &ScreenInformation, origin: (i16, i16), amount: usize) -> Vec<char> {
+    let width = screen.text_buffer().screen_width();
+    let height = screen.text_buffer().screen_height();
+    let mut x = i32::from(origin.0);
+    let mut y = i32::from(origin.1);
+    if amount == 0 || x < 0 || x >= width || y < 0 || y >= height {
+        return Vec::new();
+    }
+
+    let mut characters = Vec::with_capacity(amount);
+    let mut cells = 0usize;
+    let mut last_was_lead = false;
+
+    while y < height && cells < amount {
+        let Some(row) = screen.text_buffer().get_row_at_screen_line(y) else {
+            break;
+        };
+        while x < width && cells < amount {
+            if row.is_trailing_half(x) {
+                // The run started on the second half of a glyph, whose lead is
+                // outside it; a space keeps the column count.
+                if cells == 0 {
+                    characters.push(' ');
+                    last_was_lead = false;
+                }
+            } else {
+                let cell = row.get_cell(x);
+                let character = cell.chars().chars().next().unwrap_or(' ');
+                characters.push(character);
+                last_was_lead = cell.column_width() == 2;
+            }
+            cells += 1;
+            x += 1;
+        }
+        x = 0;
+        y += 1;
+    }
+
+    // A wide glyph whose trailing half falls outside the run cannot be
+    // represented, so upstream pads it with a space.
+    if last_was_lead {
+        characters.push(' ');
+    }
+
+    characters
+}
+
 /// The fill cell a scroll leaves behind: an all-zero request means "a space in
 /// the buffer's current colours", and a control character is written as a
 /// space.
@@ -591,7 +641,17 @@ impl IApiRoutines for HostRoutines {
         buffer: &mut [u16],
         written: &mut usize,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let characters = read_output_characters(screen, position, buffer.len());
+        // Upstream writes nothing when the whole result does not fit.
+        if characters.len() <= buffer.len() {
+            for (slot, character) in buffer.iter_mut().zip(&characters) {
+                *slot = u16::try_from(u32::from(*character)).unwrap_or(0);
+            }
+            *written = characters.len();
+        } else {
+            *written = 0;
+        }
+        HResult::S_OK
     }
 
     fn read_console_output_character_a(
@@ -601,7 +661,16 @@ impl IApiRoutines for HostRoutines {
         buffer: &mut [u8],
         written: &mut usize,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let characters = read_output_characters(screen, position, buffer.len());
+        if characters.len() <= buffer.len() {
+            for (slot, character) in buffer.iter_mut().zip(&characters) {
+                *slot = u8::try_from(u32::from(*character)).unwrap_or(b'?');
+            }
+            *written = characters.len();
+        } else {
+            *written = 0;
+        }
+        HResult::S_OK
     }
 
     fn write_console_output_character_a(
@@ -1004,6 +1073,39 @@ mod tests {
         );
         assert_eq!(written, 1);
         assert_eq!(screen.text_buffer().get_cell_data_at(0, 9).unwrap().chars(), " ");
+    }
+
+    #[test]
+    fn a_character_read_returns_the_cells_it_covers() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        write(&mut host, &mut screen, "abc");
+
+        let mut buffer = [0u16; 2];
+        let mut written = 0;
+        assert_eq!(
+            host.read_console_output_character_w(&screen, (0, 0), &mut buffer, &mut written),
+            HResult::S_OK
+        );
+        assert_eq!(written, 2);
+        assert_eq!(buffer, [u16::from(b'a'), u16::from(b'b')]);
+    }
+
+    #[test]
+    fn a_read_that_would_cut_a_wide_glyph_writes_nothing() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        write(&mut host, &mut screen, "a\u{4E2D}");
+
+        // The two cells end on the wide glyph's lead, so the result is padded to
+        // three characters and no longer fits the two-slot buffer.
+        let mut buffer = [0u16; 2];
+        let mut written = 0;
+        assert_eq!(
+            host.read_console_output_character_w(&screen, (0, 0), &mut buffer, &mut written),
+            HResult::S_OK
+        );
+        assert_eq!(written, 0);
     }
 
     #[test]
