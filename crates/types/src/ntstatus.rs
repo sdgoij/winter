@@ -30,6 +30,8 @@ impl NtStatus {
     pub const ILLEGAL_FUNCTION: Self = Self(0xC000_008Cu32 as i32);
     /// `STATUS_UNSUCCESSFUL`, a request no routine handled.
     pub const UNSUCCESSFUL: Self = Self(0xC000_0001u32 as i32);
+    /// `STATUS_INVALID_PARAMETER`, an argument the request cannot carry.
+    pub const INVALID_PARAMETER: Self = Self(0xC000_000Du32 as i32);
 
     /// Whether the status reports success.
     pub const fn is_success(self) -> bool {
@@ -66,6 +68,7 @@ mod tests {
         assert_eq!(NtStatus::BUFFER_TOO_SMALL.0, 0xC000_0023u32 as i32);
         assert_eq!(NtStatus::ILLEGAL_FUNCTION.0, 0xC000_008Cu32 as i32);
         assert_eq!(NtStatus::UNSUCCESSFUL.0, 0xC000_0001u32 as i32);
+        assert_eq!(NtStatus::INVALID_PARAMETER.0, 0xC000_000Du32 as i32);
     }
 
     #[test]

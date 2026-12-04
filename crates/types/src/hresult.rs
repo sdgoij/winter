@@ -32,6 +32,8 @@ impl HResult {
     pub const E_NOT_VALID_STATE: Self = Self(0x8007_0009u32 as i32);
     /// `E_INVALIDARG`, an argument the routine cannot accept.
     pub const E_INVALIDARG: Self = Self(0x8007_0057u32 as i32);
+    /// `E_ACCESSDENIED`, an access a handle was not granted.
+    pub const E_ACCESSDENIED: Self = Self(0x8007_0005u32 as i32);
 
     /// Whether the result reports success, upstream's `SUCCEEDED`.
     pub const fn is_success(self) -> bool {

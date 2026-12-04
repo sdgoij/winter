@@ -36,6 +36,8 @@
 //! - [`console_abi`] — the driver's message ABI, from the vendored DDK headers:
 //!   `condrv` (IO structures and control codes), `conmsgl1`, `conmsgl2` and
 //!   `conmsgl3` (the request layers) and `wincon` (the Win32 structures)
+//! - [`console_object`] — the input and output objects a handle names: the host
+//!   buffer, its handle header and its wait queue
 //! - [`pty`] — the pty façade: `PtySize`, `PtyCommand` and the platform `Pty`
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client, and
 //!   `IDeviceComm`, the console driver endpoint
@@ -79,6 +81,7 @@ pub mod api_message_state;
 #[allow(unsafe_code)]
 pub mod api_sorter;
 pub mod console_abi;
+pub mod console_object;
 pub mod console_shim_policy;
 pub mod device_comm;
 pub mod input_record_wire;

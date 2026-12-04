@@ -18,7 +18,9 @@
 use core::cell::Cell;
 use core::ptr;
 
+use std::cell::RefCell;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
 use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, QueryFullProcessImageNameW};
@@ -28,6 +30,7 @@ use crate::console_shim_policy::ConsoleShimPolicy;
 use crate::device_comm::IDeviceComm;
 use crate::object_handle::ConsoleHandleData;
 use crate::process_policy::ConsoleProcessPolicy;
+use crate::wait_queue::ConsoleWaitQueue;
 
 /// `MAXIMUM_ALLOWED`, the access the console asks for.
 const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
@@ -38,6 +41,8 @@ const MAX_PATH: usize = 260;
 
 /// `ConsoleProcessHandle`.
 pub struct ConsoleProcessHandle<Client> {
+    /// `pWaitBlockQueue`, the queue of requests waiting on this client.
+    pub wait_block_queue: Rc<RefCell<ConsoleWaitQueue>>,
     /// `pInputHandle`, once a client object is created on it.
     pub input_handle: Option<ConsoleHandleData<Client>>,
     /// `pOutputHandle`, once a client object is created on it.
@@ -67,6 +72,7 @@ impl<Client> ConsoleProcessHandle<Client> {
             .unwrap_or_default();
 
         Self {
+            wait_block_queue: ConsoleWaitQueue::create(),
             input_handle: None,
             output_handle: None,
             root_process: false,

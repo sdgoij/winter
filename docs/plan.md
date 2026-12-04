@@ -1208,11 +1208,15 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/server/src/wait_queue.rs` — `ConsoleWaitQueue`, the blocks
   waiting on a process or an object, and the notification sweep
 - [x] `crates/server/src/io_dispatchers.rs` — the ported IO routines: user-IO
-  delegation to `ApiSorter` and object close
+  delegation, object close and object create
 - [x] `ApiMessage::get_process_handle`/`get_object_handle` and the handle
   ownership helpers (`ConsoleHandleData::into_raw`/`from_raw`)
-- [ ] `Entrypoints`, `IoDispatchers`' connect/create/disconnect and the API
-  dispatcher routines — what remains of the `cfg(windows)` backend
+- [x] `crates/server/src/console_object.rs` — `ConsoleInputObject`,
+  `ConsoleOutputObject`, `ClientObject` and the `ScreenBufferFactory` seam: each
+  host buffer paired with its handle header and wait queue
+- [x] `ConsoleProcessHandle::wait_block_queue` — the per-process queue
+- [ ] `Entrypoints`, `IoDispatchers`' connect/disconnect and the API dispatcher
+  routines — what remains of the `cfg(windows)` backend
 
 ### Cross-Platform PTY Abstraction
 

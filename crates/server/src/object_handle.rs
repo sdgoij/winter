@@ -39,7 +39,7 @@ pub enum HandleType {
 }
 
 /// `ConsoleHandleData`, the state one client handle keeps.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ConsoleHandleData<Client> {
     access: u32,
     share_access: u32,
@@ -99,6 +99,11 @@ impl<Client> ConsoleHandleData<Client> {
     /// Whether the handle was granted `GENERIC_READ`.
     pub const fn is_read_allowed(&self) -> bool {
         self.access & GENERIC_READ != 0
+    }
+
+    /// Whether every access bit in `requested` was granted.
+    pub const fn allows(&self, requested: u32) -> bool {
+        self.access & requested == requested
     }
 
     /// Whether the client allowed the object to be read by other handles.

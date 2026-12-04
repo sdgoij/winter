@@ -253,6 +253,11 @@ impl ApiMessage {
         self.device_comm.complete_io(&self.complete)
     }
 
+    /// `PutHandle`. Turns a server object into the number the driver carries.
+    pub fn put_handle(&self, handle: *const c_void) -> usize {
+        self.device_comm.put_handle(handle)
+    }
+
     /// `GetObjectHandle`. The console object the request names, as a pointer the
     /// driver carried between messages.
     ///
