@@ -89,6 +89,8 @@ pub struct VtPaint {
     last_mutation: Option<u64>,
     /// The terminal modes the last frame sent.
     last_modes: Option<TerminalModes>,
+    /// The title the last frame sent.
+    last_title: Option<String>,
     /// The pty output pipe.
     output: Box<dyn Write>,
 }
@@ -107,6 +109,7 @@ impl VtPaint {
             last_cursor: None,
             last_mutation: None,
             last_modes: None,
+            last_title: None,
             output: Box::new(output),
         }
     }
@@ -231,6 +234,14 @@ impl PaintSink for VtPaint {
         if !modes.is_empty() {
             // A closed pipe ends the session; the driver read will report it.
             let _ = self.output.write_all(&modes);
+        }
+
+        let title = io.console.borrow().title().to_string();
+        if self.last_title.as_deref() != Some(title.as_str()) {
+            let mut sequences = host::vt_sequences::VtSequences::new();
+            sequences.change_title(&title);
+            let _ = self.output.write_all(sequences.as_bytes());
+            self.last_title = Some(title);
         }
 
         let frame = self.render(&screen);

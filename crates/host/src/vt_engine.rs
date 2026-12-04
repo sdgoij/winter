@@ -199,6 +199,26 @@ impl VtEngine {
             }
         }
 
+        let overlined = attrs.contains(types::CharacterAttributes::TopGridline);
+        if overlined != last.contains(types::CharacterAttributes::TopGridline) {
+            self.sequences.set_overlined(overlined);
+        }
+
+        let underline_color = attributes.get_underline_color();
+        if underline_color != self.last_attributes.get_underline_color() {
+            if underline_color.is_default() {
+                self.sequences.set_underline_color_default();
+            } else if underline_color.is_index256() || underline_color.is_index16() {
+                self.sequences.set_underline_color_indexed(underline_color.get_index());
+            } else if underline_color.is_rgb() {
+                self.sequences.set_underline_color_rgb(
+                    underline_color.get_r(),
+                    underline_color.get_g(),
+                    underline_color.get_b(),
+                );
+            }
+        }
+
         self.last_attributes = attributes;
     }
 
@@ -563,6 +583,24 @@ mod tests {
 
         engine.set_attributes(TextAttribute::new());
         assert_eq!(engine.frame(), b"\x1b[31m\x1b[m");
+    }
+
+    #[test]
+    fn overline_and_underline_colour_are_painted() {
+        let mut engine = VtEngine::new(viewport(80, 25));
+        let mut attributes = TextAttribute::new();
+        attributes.set_overlined(true);
+        attributes.set_underline_color(types::TextColor::index256(196));
+
+        engine.set_attributes(attributes);
+        let frame = String::from_utf8_lossy(engine.frame()).to_string();
+        assert!(frame.contains("\x1b[53m"), "overline: {frame:?}");
+        assert!(frame.contains("\x1b[58;5;196m"), "underline colour: {frame:?}");
+
+        engine.set_attributes(TextAttribute::new());
+        let frame = String::from_utf8_lossy(engine.frame()).to_string();
+        assert!(frame.contains("\x1b[55m"), "no overline: {frame:?}");
+        assert!(frame.contains("\x1b[59m"), "default underline colour: {frame:?}");
     }
 
     #[test]

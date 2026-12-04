@@ -259,10 +259,14 @@ order:
 
 ### Phase 5 — Parity
 
-- [x] Wide/ambiguous cells and combining marks (colours and attributes still open).
-- [ ] Scrollback/resize reflow, alt buffer, cursor sync (ADR 096).
+- [x] Colours and attributes, wide/ambiguous cells and combining marks.
+- [x] Scrollback/resize reflow, alt buffer, cursor sync (ADR 096).
 - [x] Modes: bracketed paste, mouse, focus, win32-input-mode, kitty protocol.
-- [ ] Image forwarding for sixel/kitty; `IApiRoutines` tail.
+- [x] Image forwarding for sixel/kitty.
+- [x] `IApiRoutines` tail: titles, aliases, command history and history settings.
+  Font metrics, the window handle, display mode and whole-cell output reads
+  stay `E_NOTIMPL`: a pty has no window or font, and no in-process client reads
+  whole cells.
 
 ## Test strategy
 

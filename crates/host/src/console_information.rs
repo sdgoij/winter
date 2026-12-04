@@ -85,6 +85,10 @@ pub struct ClipboardData {
 pub struct ConsoleInformation {
     input_buffer: InputBuffer,
     history: CommandHistoryList,
+    /// The command-history ring size and buffer count, as `CONSOLE_HISTORY_INFO`
+    /// reports them. Seeded from the settings when the console is allocated.
+    history_buffer_size: u32,
+    number_of_history_buffers: u32,
     flags: ConsoleFlags,
     title: String,
     title_prefix: String,
@@ -163,6 +167,8 @@ impl ConsoleInformation {
         Self {
             input_buffer: InputBuffer::new(),
             history: CommandHistoryList::new(),
+            history_buffer_size: 0,
+            number_of_history_buffers: 0,
             flags: ConsoleFlags::empty(),
             title: String::new(),
             title_prefix: String::new(),
@@ -221,10 +227,27 @@ impl ConsoleInformation {
         &mut self.history
     }
 
+    /// Returns the command-history ring size, as `CONSOLE_HISTORY_INFO` reports it.
+    pub const fn history_buffer_size(&self) -> u32 {
+        self.history_buffer_size
+    }
+
+    /// Returns the number of command-history buffers.
+    pub const fn number_of_history_buffers(&self) -> u32 {
+        self.number_of_history_buffers
+    }
+
+    /// Replaces the history settings.
+    pub const fn set_history_settings(&mut self, buffer_size: u32, number_of_buffers: u32) {
+        self.history_buffer_size = buffer_size;
+        self.number_of_history_buffers = number_of_buffers;
+    }
+
     /// `CommandHistory::s_Allocate`: the history a client's commands are kept in,
-    /// sized from the settings.
     pub fn allocate_command_history(&mut self, app_name: &str, settings: &Settings) -> Rc<RefCell<CommandHistory>> {
         let max_commands = i32::try_from(settings.history_buffer_size()).unwrap_or(i32::MAX);
+        self.history_buffer_size = settings.history_buffer_size();
+        self.number_of_history_buffers = settings.number_of_history_buffers();
         self.history.find_or_create(app_name, max_commands)
     }
 

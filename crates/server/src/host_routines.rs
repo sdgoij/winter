@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use buffer::OutputCell;
-use host::console_information::ConsoleInformation;
+use host::console_information::{ConsoleFlags, ConsoleInformation};
 use host::console_vt::ConsoleVt;
 use host::history::DEFAULT_MAX_COMMANDS;
 use host::image_passthrough::ImagePassthrough;
@@ -44,6 +44,7 @@ use crate::ctrl_event::CtrlEvents;
 use crate::input_record_wire;
 use crate::wait_block::ConsoleWaitBlock;
 use crate::wait_routine::IWaitRoutine;
+use std::collections::BTreeMap;
 
 /// The viewport height a cooked read assumes for its history popup until the
 /// host learns the active screen's size.
@@ -70,6 +71,9 @@ pub struct HostRoutines {
     vt: ConsoleVt,
     /// Responses (DSR/DA/DECRQSS) the parser owes the client's input stream.
     replies: Arc<Mutex<Vec<String>>>,
+    /// Per-EXE command aliases, upstream's `g_aliasData`. The EXE and source
+    /// are lowercased on insert; the list is ordered by source.
+    aliases: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Default for HostRoutines {
@@ -109,6 +113,7 @@ impl HostRoutines {
             passthrough: ImagePassthrough::new(),
             vt: ConsoleVt::with_replies(Arc::clone(&replies)),
             replies,
+            aliases: BTreeMap::new(),
         }
     }
 
@@ -126,6 +131,103 @@ impl HostRoutines {
             self.images.borrow_mut().extend_from_slice(&sequences);
         }
         ordinary
+    }
+
+    /// Looks up an alias. Upstream stores the EXE and source lowercased but
+    /// looks them up as given, so this mirrors that.
+    fn alias_target(&self, source: &str, exe: &str) -> Option<String> {
+        self.aliases.get(exe).and_then(|list| list.get(source)).cloned()
+    }
+
+    /// The `source=target` lines for an EXE, in source order.
+    fn alias_list(&self, exe: &str) -> Vec<String> {
+        self.aliases
+            .get(exe)
+            .map(|list| {
+                list.iter()
+                    .map(|(source, target)| format!("{source}={target}"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `AddConsoleAlias`: an empty target erases, and the EXE and source are
+    /// lowercased on insert.
+    fn add_alias(&mut self, source: String, target: String, exe: String) -> HResult {
+        if source.is_empty() {
+            return HResult::E_INVALIDARG;
+        }
+        let exe = exe.to_lowercase();
+        let source = source.to_lowercase();
+        if target.is_empty() {
+            if let Some(list) = self.aliases.get_mut(&exe) {
+                list.remove(&source);
+            }
+        } else {
+            self.aliases.entry(exe).or_default().insert(source, target);
+        }
+        HResult::S_OK
+    }
+
+    /// The commands recorded for `exe`. A missing history is created empty.
+    fn history_entries(&self, exe: &str) -> Vec<String> {
+        let max = i32::try_from(self.console.borrow().history_buffer_size())
+            .unwrap_or(i32::MAX)
+            .max(1);
+        let history = self.console.borrow_mut().history_mut().find_or_create(exe, max);
+        history.borrow().commands().map(str::to_string).collect()
+    }
+
+    /// Empties the history for `exe`.
+    fn empty_history(&mut self, exe: &str) {
+        let max = i32::try_from(self.console.borrow().history_buffer_size())
+            .unwrap_or(i32::MAX)
+            .max(1);
+        let history = self.console.borrow_mut().history_mut().find_or_create(exe, max);
+        history.borrow_mut().empty();
+    }
+
+    /// Resizes the history for `exe`.
+    fn realloc_history(&mut self, exe: &str, commands: u32) {
+        let max = i32::try_from(commands).unwrap_or(i32::MAX);
+        let history = self.console.borrow_mut().history_mut().find_or_create(exe, max);
+        history.borrow_mut().realloc(max);
+    }
+
+    /// Writes an alias target into a wide buffer, returning the units written.
+    fn write_alias_target_w(&self, target: Option<String>, buffer: &mut [u16], written: &mut usize) -> HResult {
+        *written = 0;
+        let Some(target) = target else {
+            *written = buffer.len();
+            return HResult::from_win32(ERROR_GEN_FAILURE);
+        };
+        let needed = target.encode_utf16().count() + 1;
+        if buffer.len() < needed {
+            *written = buffer.len();
+            return HResult::from_win32(ERROR_INSUFFICIENT_BUFFER);
+        }
+        let count = write_wide_into(&target, buffer);
+        buffer[count] = 0;
+        *written = needed;
+        HResult::S_OK
+    }
+
+    /// Writes an alias target into a byte buffer, returning the bytes written.
+    fn write_alias_target_a(&self, target: Option<String>, buffer: &mut [u8], written: &mut usize) -> HResult {
+        *written = 0;
+        let Some(target) = target else {
+            *written = buffer.len();
+            return HResult::from_win32(ERROR_GEN_FAILURE);
+        };
+        let needed = target.len() + 1;
+        if buffer.len() < needed {
+            *written = buffer.len();
+            return HResult::from_win32(ERROR_INSUFFICIENT_BUFFER);
+        }
+        buffer[..target.len()].copy_from_slice(target.as_bytes());
+        buffer[target.len()] = 0;
+        *written = needed;
+        HResult::S_OK
     }
 
     /// Writes `text` with the classic (non-VT) rules. The test helper uses this
@@ -1014,7 +1116,18 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn set_console_screen_buffer_size(&mut self, screen: &mut ScreenInformation, size: (i16, i16)) -> HResult {
-        HResult::E_NOTIMPL
+        let (columns, rows) = size;
+        if columns <= 0 || rows <= 0 {
+            return HResult::E_INVALIDARG;
+        }
+        let columns = i32::from(columns);
+        let rows = i32::from(rows);
+
+        // Reflow the text into the new width and follow it with the window; the
+        // buffer clamps the cursor into the new bounds.
+        screen.text_buffer_mut().resize(columns, rows);
+        screen.set_viewport(Viewport::new(Size::new(columns, rows)), true);
+        HResult::S_OK
     }
 
     fn set_console_cursor_position(&mut self, screen: &mut ScreenInformation, position: (i16, i16)) -> HResult {
@@ -1078,7 +1191,22 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn set_console_window_info(&mut self, screen: &mut ScreenInformation, absolute: bool, window: Viewport) -> HResult {
-        HResult::E_NOTIMPL
+        if window.width() <= 0 || window.height() <= 0 {
+            return HResult::E_INVALIDARG;
+        }
+
+        if absolute {
+            let buffer = screen.buffer_size();
+            if window.right_inclusive() >= buffer.width() || window.bottom_inclusive() >= buffer.height() {
+                return HResult::E_INVALIDARG;
+            }
+            screen.set_viewport(window, true);
+            HResult::S_OK
+        } else if screen.set_viewport_origin(false, window.origin(), true) {
+            HResult::S_OK
+        } else {
+            HResult::E_INVALIDARG
+        }
     }
 
     fn scroll_console_screen_buffer_w(
@@ -1266,7 +1394,18 @@ impl IApiRoutines for HostRoutines {
         needed: &mut usize,
         original: bool,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let console = self.console.borrow();
+        let title = if original {
+            console.original_title()
+        } else {
+            console.title()
+        };
+        let units: Vec<u16> = title.encode_utf16().collect();
+        *needed = units.len();
+        let count = units.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&units[..count]);
+        *written = count;
+        HResult::S_OK
     }
 
     fn get_console_title_a(
@@ -1276,15 +1415,30 @@ impl IApiRoutines for HostRoutines {
         needed: &mut usize,
         original: bool,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let console = self.console.borrow();
+        let title = if original {
+            console.original_title()
+        } else {
+            console.title()
+        };
+        let bytes = title.as_bytes();
+        *needed = bytes.len();
+        let count = bytes.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&bytes[..count]);
+        *written = count;
+        HResult::S_OK
     }
 
     fn set_console_title_w(&mut self, title: &[u16]) -> HResult {
-        HResult::E_NOTIMPL
+        let title = wide_string(title);
+        self.console.borrow_mut().set_title(&title);
+        HResult::S_OK
     }
 
     fn set_console_title_a(&mut self, title: &[u8]) -> HResult {
-        HResult::E_NOTIMPL
+        let title = narrow_string(title);
+        self.console.borrow_mut().set_title(&title);
+        HResult::S_OK
     }
 
     fn generate_console_ctrl_event(&mut self, event: u32, process_group_id: u32) -> HResult {
@@ -1309,11 +1463,11 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn add_console_alias_a(&mut self, source: &[u8], target: &[u8], exe_name: &[u8]) -> HResult {
-        HResult::E_NOTIMPL
+        self.add_alias(narrow_string(source), narrow_string(target), narrow_string(exe_name))
     }
 
     fn add_console_alias_w(&mut self, source: &[u16], target: &[u16], exe_name: &[u16]) -> HResult {
-        HResult::E_NOTIMPL
+        self.add_alias(wide_string(source), wide_string(target), wide_string(exe_name))
     }
 
     fn get_console_alias_a(
@@ -1323,7 +1477,8 @@ impl IApiRoutines for HostRoutines {
         written: &mut usize,
         exe_name: &[u8],
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let value = self.alias_target(&narrow_string(source), &narrow_string(exe_name));
+        self.write_alias_target_a(value, target, written)
     }
 
     fn get_console_alias_w(
@@ -1333,71 +1488,96 @@ impl IApiRoutines for HostRoutines {
         written: &mut usize,
         exe_name: &[u16],
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let value = self.alias_target(&wide_string(source), &wide_string(exe_name));
+        self.write_alias_target_w(value, target, written)
     }
 
     fn get_console_aliases_length_a(&mut self, exe_name: &[u8], length: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        let entries = self.alias_list(&narrow_string(exe_name));
+        *length = nul_terminated_bytes(entries.iter().map(String::as_str)).len();
+        HResult::S_OK
     }
 
     fn get_console_aliases_length_w(&mut self, exe_name: &[u16], length: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        let entries = self.alias_list(&wide_string(exe_name));
+        *length = nul_terminated_wide(entries.iter().map(String::as_str)).len();
+        HResult::S_OK
     }
 
     fn get_console_alias_exes_length_a(&mut self, length: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        *length = nul_terminated_bytes(self.aliases.keys().map(String::as_str)).len();
+        HResult::S_OK
     }
 
     fn get_console_alias_exes_length_w(&mut self, length: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        *length = nul_terminated_wide(self.aliases.keys().map(String::as_str)).len();
+        HResult::S_OK
     }
 
     fn get_console_aliases_a(&mut self, exe_name: &[u8], aliases: &mut [u8], written: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        let entries = self.alias_list(&narrow_string(exe_name));
+        let blob = nul_terminated_bytes(entries.iter().map(String::as_str));
+        copy_byte_blob(&blob, aliases, written)
     }
 
     fn get_console_aliases_w(&mut self, exe_name: &[u16], aliases: &mut [u16], written: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        let entries = self.alias_list(&wide_string(exe_name));
+        let blob = nul_terminated_wide(entries.iter().map(String::as_str));
+        copy_wide_blob(&blob, aliases, written)
     }
 
     fn get_console_alias_exes_a(&mut self, aliases: &mut [u8], written: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        let blob = nul_terminated_bytes(self.aliases.keys().map(String::as_str));
+        copy_byte_blob(&blob, aliases, written)
     }
 
     fn get_console_alias_exes_w(&mut self, aliases: &mut [u16], written: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        let blob = nul_terminated_wide(self.aliases.keys().map(String::as_str));
+        copy_wide_blob(&blob, aliases, written)
     }
 
     fn expunge_console_command_history_a(&mut self, exe_name: &[u8]) -> HResult {
-        HResult::E_NOTIMPL
+        self.empty_history(&narrow_string(exe_name));
+        HResult::S_OK
     }
 
     fn expunge_console_command_history_w(&mut self, exe_name: &[u16]) -> HResult {
-        HResult::E_NOTIMPL
+        self.empty_history(&wide_string(exe_name));
+        HResult::S_OK
     }
 
     fn set_console_number_of_commands_a(&mut self, exe_name: &[u8], commands: u32) -> HResult {
-        HResult::E_NOTIMPL
+        self.realloc_history(&narrow_string(exe_name), commands);
+        HResult::S_OK
     }
 
     fn set_console_number_of_commands_w(&mut self, exe_name: &[u16], commands: u32) -> HResult {
-        HResult::E_NOTIMPL
+        self.realloc_history(&wide_string(exe_name), commands);
+        HResult::S_OK
     }
 
     fn get_console_command_history_length_a(&mut self, exe_name: &[u8], length: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        let entries = self.history_entries(&narrow_string(exe_name));
+        *length = nul_terminated_bytes(entries.iter().map(String::as_str)).len();
+        HResult::S_OK
     }
 
     fn get_console_command_history_length_w(&mut self, exe_name: &[u16], length: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        let entries = self.history_entries(&wide_string(exe_name));
+        *length = nul_terminated_wide(entries.iter().map(String::as_str)).len();
+        HResult::S_OK
     }
 
     fn get_console_command_history_a(&mut self, exe_name: &[u8], history: &mut [u8], written: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        let entries = self.history_entries(&narrow_string(exe_name));
+        let blob = nul_terminated_bytes(entries.iter().map(String::as_str));
+        copy_byte_blob(&blob, history, written)
     }
 
     fn get_console_command_history_w(&mut self, exe_name: &[u16], history: &mut [u16], written: &mut usize) -> HResult {
-        HResult::E_NOTIMPL
+        let entries = self.history_entries(&wide_string(exe_name));
+        let blob = nul_terminated_wide(entries.iter().map(String::as_str));
+        copy_wide_blob(&blob, history, written)
     }
 
     fn get_console_display_mode(&mut self) -> u32 {
@@ -1414,11 +1594,25 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn get_console_history_info(&mut self, info: &mut ConsoleHistoryInfo) {
-        *info = ConsoleHistoryInfo::default();
+        let console = self.console.borrow();
+        *info = ConsoleHistoryInfo {
+            cb_size: ConsoleHistoryInfo::SIZE,
+            history_buffer_size: console.history_buffer_size(),
+            number_of_history_buffers: console.number_of_history_buffers(),
+            flags: u32::from(console.flags().contains(ConsoleFlags::HISTORY_NODUP)),
+        };
     }
 
     fn set_console_history_info(&mut self, info: &ConsoleHistoryInfo) -> HResult {
-        HResult::E_NOTIMPL
+        let mut console = self.console.borrow_mut();
+        console.set_history_settings(info.history_buffer_size, info.number_of_history_buffers);
+        console
+            .flags_mut()
+            .set(ConsoleFlags::HISTORY_NODUP, info.flags & 1 != 0);
+        console
+            .history_mut()
+            .resize_all(i32::try_from(info.history_buffer_size).unwrap_or(i32::MAX));
+        HResult::S_OK
     }
 
     fn get_console_process_list(&mut self, buffer: &mut [u32]) -> Result<usize, usize> {
@@ -1450,6 +1644,80 @@ impl IApiRoutines for HostRoutines {
 /// The UTF-16 code units `text` occupies, counting a surrogate pair as two.
 fn count_units(text: &[u16]) -> usize {
     text.len()
+}
+
+/// `ERROR_GEN_FAILURE`, what the alias lookup reports when there is no alias.
+const ERROR_GEN_FAILURE: u32 = 31;
+/// `ERROR_INSUFFICIENT_BUFFER`, when the caller's buffer cannot hold the alias.
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+/// `ERROR_BUFFER_OVERFLOW`, when a list does not fit the caller's buffer.
+const ERROR_BUFFER_OVERFLOW: u32 = 111;
+
+/// Decodes a wide API string, stopping at the first NUL.
+fn wide_string(text: &[u16]) -> String {
+    let end = text.iter().position(|&unit| unit == 0).unwrap_or(text.len());
+    String::from_utf16_lossy(&text[..end])
+}
+
+/// Decodes a narrow API string, stopping at the first NUL.
+fn narrow_string(text: &[u8]) -> String {
+    let end = text.iter().position(|&byte| byte == 0).unwrap_or(text.len());
+    text[..end].iter().map(|byte| char::from(*byte)).collect()
+}
+
+/// Copies `text` into a wide buffer, returning the units written.
+fn write_wide_into(text: &str, buffer: &mut [u16]) -> usize {
+    let mut written = 0;
+    for unit in text.encode_utf16() {
+        if written >= buffer.len() {
+            break;
+        }
+        buffer[written] = unit;
+        written += 1;
+    }
+    written
+}
+
+/// The NUL-terminated wide blob a list API returns.
+fn nul_terminated_wide<'a>(entries: impl IntoIterator<Item = &'a str>) -> Vec<u16> {
+    let mut blob = Vec::new();
+    for entry in entries {
+        blob.extend(entry.encode_utf16());
+        blob.push(0);
+    }
+    blob
+}
+
+/// The NUL-terminated byte blob a list API returns.
+fn nul_terminated_bytes<'a>(entries: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
+    let mut blob = Vec::new();
+    for entry in entries {
+        blob.extend_from_slice(entry.as_bytes());
+        blob.push(0);
+    }
+    blob
+}
+
+/// Copies a wide list blob into a caller buffer.
+fn copy_wide_blob(blob: &[u16], buffer: &mut [u16], written: &mut usize) -> HResult {
+    if blob.len() > buffer.len() {
+        *written = 0;
+        return HResult::from_win32(ERROR_BUFFER_OVERFLOW);
+    }
+    buffer[..blob.len()].copy_from_slice(blob);
+    *written = blob.len();
+    HResult::S_OK
+}
+
+/// Copies a byte list blob into a caller buffer.
+fn copy_byte_blob(blob: &[u8], buffer: &mut [u8], written: &mut usize) -> HResult {
+    if blob.len() > buffer.len() {
+        *written = 0;
+        return HResult::from_win32(ERROR_BUFFER_OVERFLOW);
+    }
+    buffer[..blob.len()].copy_from_slice(blob);
+    *written = blob.len();
+    HResult::S_OK
 }
 
 #[cfg(test)]
@@ -2088,5 +2356,200 @@ mod tests {
         let handle = unsafe { ConsoleHandleData::from_raw(pointer) };
         handle.release_object_count();
         drop(handle);
+    }
+
+    fn ascii(text: &str) -> Vec<u8> {
+        text.as_bytes().to_vec()
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn a_title_round_trips_through_the_routines() {
+        let mut host = HostRoutines::new();
+        let (mut written, mut needed) = (0usize, 0usize);
+
+        assert_eq!(host.set_console_title_w(&wide("Winter")), HResult::S_OK);
+        let mut buffer = [0u16; 16];
+        assert_eq!(
+            host.get_console_title_w(&mut buffer, &mut written, &mut needed, false),
+            HResult::S_OK
+        );
+        assert_eq!(&buffer[..written], wide("Winter").as_slice());
+        assert_eq!(needed, 6);
+
+        // The narrow arm reads the same title.
+        let mut bytes = [0u8; 16];
+        assert_eq!(
+            host.get_console_title_a(&mut bytes, &mut written, &mut needed, false),
+            HResult::S_OK
+        );
+        assert_eq!(&bytes[..written], b"Winter");
+
+        assert_eq!(host.set_console_title_a(b"Prompt"), HResult::S_OK);
+        assert_eq!(
+            host.get_console_title_a(&mut bytes, &mut written, &mut needed, false),
+            HResult::S_OK
+        );
+        assert_eq!(&bytes[..written], b"Prompt");
+    }
+
+    #[test]
+    fn an_alias_is_added_read_listed_and_erased() {
+        let mut host = HostRoutines::new();
+        let exe = ascii("cmd.exe");
+
+        assert_eq!(
+            host.add_console_alias_w(&wide("d"), &wide("dir /d"), &wide("cmd.exe")),
+            HResult::S_OK
+        );
+
+        let mut target = [0u16; 16];
+        let mut written = 0;
+        assert_eq!(
+            host.get_console_alias_w(&wide("d"), &mut target, &mut written, &wide("cmd.exe")),
+            HResult::S_OK
+        );
+        // `written` includes the terminator.
+        assert_eq!(&target[..written], wide("dir /d\0").as_slice());
+
+        let mut length = 0;
+        assert_eq!(
+            host.get_console_aliases_length_w(&wide("cmd.exe"), &mut length),
+            HResult::S_OK
+        );
+        assert_eq!(length, wide("d=dir /d\0").len());
+        let mut list = vec![0u16; length];
+        assert_eq!(
+            host.get_console_aliases_w(&wide("cmd.exe"), &mut list, &mut written),
+            HResult::S_OK
+        );
+        assert_eq!(&list[..written], wide("d=dir /d\0").as_slice());
+
+        let mut exes_len = 0;
+        assert_eq!(host.get_console_alias_exes_length_a(&mut exes_len), HResult::S_OK);
+        let mut exes = vec![0u8; exes_len];
+        assert_eq!(host.get_console_alias_exes_a(&mut exes, &mut written), HResult::S_OK);
+        assert_eq!(&exes[..written], b"cmd.exe\0");
+
+        // An empty target erases the alias.
+        assert_eq!(host.add_console_alias_a(b"d", b"", &exe), HResult::S_OK);
+        assert_eq!(
+            host.get_console_alias_a(b"d", &mut [0u8; 16], &mut written, &exe),
+            HResult::from_win32(ERROR_GEN_FAILURE)
+        );
+    }
+
+    #[test]
+    fn command_history_is_listed_and_expunged() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let console = Rc::new(RefCell::new(ConsoleInformation::new()));
+        let mut host = HostRoutines::with_console(Rc::clone(&console));
+        console
+            .borrow_mut()
+            .history_mut()
+            .find_or_create("cmd.exe", 10)
+            .borrow_mut()
+            .add("dir", false);
+
+        let mut length = 0;
+        assert_eq!(
+            host.get_console_command_history_length_w(&wide("cmd.exe"), &mut length),
+            HResult::S_OK
+        );
+        assert_eq!(length, wide("dir\0").len());
+
+        let mut blob = vec![0u16; length];
+        let mut written = 0;
+        assert_eq!(
+            host.get_console_command_history_w(&wide("cmd.exe"), &mut blob, &mut written),
+            HResult::S_OK
+        );
+        assert_eq!(&blob[..written], wide("dir\0").as_slice());
+
+        assert_eq!(host.expunge_console_command_history_w(&wide("cmd.exe")), HResult::S_OK);
+        assert_eq!(
+            host.get_console_command_history_length_w(&wide("cmd.exe"), &mut length),
+            HResult::S_OK
+        );
+        assert_eq!(length, 0);
+    }
+
+    #[test]
+    fn history_info_round_trips() {
+        let mut host = HostRoutines::new();
+        let info = ConsoleHistoryInfo {
+            cb_size: ConsoleHistoryInfo::SIZE,
+            history_buffer_size: 20,
+            number_of_history_buffers: 4,
+            flags: 1,
+        };
+
+        assert_eq!(host.set_console_history_info(&info), HResult::S_OK);
+
+        let mut read = ConsoleHistoryInfo::default();
+        host.get_console_history_info(&mut read);
+        assert_eq!(read.history_buffer_size, 20);
+        assert_eq!(read.number_of_history_buffers, 4);
+        assert_eq!(read.flags, 1);
+    }
+
+    #[test]
+    fn a_buffer_resize_reflows_the_text() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        write(&mut host, &mut screen, "abcdefghij");
+
+        // Growing the width keeps the line on one row.
+        assert_eq!(host.set_console_screen_buffer_size(&mut screen, (20, 5)), HResult::S_OK);
+        assert_eq!(screen.text_buffer().screen_width(), 20);
+        assert_eq!(
+            screen
+                .text_buffer()
+                .get_row_at_screen_line(0)
+                .unwrap()
+                .get_text_range(0, 10),
+            "abcdefghij"
+        );
+
+        // Shrinking it reflows the same text onto two rows.
+        assert_eq!(host.set_console_screen_buffer_size(&mut screen, (5, 5)), HResult::S_OK);
+        assert_eq!(screen.text_buffer().screen_width(), 5);
+        assert_eq!(
+            screen
+                .text_buffer()
+                .get_row_at_screen_line(0)
+                .unwrap()
+                .get_text_range(0, 5),
+            "abcde"
+        );
+        assert_eq!(
+            screen
+                .text_buffer()
+                .get_row_at_screen_line(1)
+                .unwrap()
+                .get_text_range(0, 5),
+            "fghij"
+        );
+    }
+
+    #[test]
+    fn window_info_moves_the_viewport_and_refuses_to_leave_the_buffer() {
+        let mut host = HostRoutines::new();
+        let mut screen = ScreenInformation::new(10, 3, 10, TextAttribute::new(), TextAttribute::new());
+
+        let window = Viewport::from_origin_size(Point::new(0, 2), Size::new(10, 3));
+        assert_eq!(host.set_console_window_info(&mut screen, true, window), HResult::S_OK);
+        assert_eq!(screen.viewport().origin(), Point::new(0, 2));
+
+        let outside = Viewport::from_origin_size(Point::new(0, 12), Size::new(10, 3));
+        assert_eq!(
+            host.set_console_window_info(&mut screen, true, outside),
+            HResult::E_INVALIDARG
+        );
     }
 }

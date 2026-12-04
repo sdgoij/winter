@@ -229,6 +229,21 @@ impl VtSequences {
         self.write(if overlined { "\x1b[53m" } else { "\x1b[55m" });
     }
 
+    /// `\x1b[59m`: restore the default underline colour.
+    pub fn set_underline_color_default(&mut self) {
+        self.write("\x1b[59m");
+    }
+
+    /// `\x1b[58;5;{index}m`: an indexed underline colour.
+    pub fn set_underline_color_indexed(&mut self, index: u8) {
+        self.write_formatted(format_args!("\x1b[58;5;{index}m"));
+    }
+
+    /// `\x1b[58;2;{r};{g};{b}m`: an RGB underline colour.
+    pub fn set_underline_color_rgb(&mut self, red: u8, green: u8, blue: u8) {
+        self.write_formatted(format_args!("\x1b[58;2;{red};{green};{blue}m"));
+    }
+
     /// `\x1b[3m`/`\x1b[23m`: add or remove italics.
     pub fn set_italic(&mut self, italic: bool) {
         self.write(if italic { "\x1b[3m" } else { "\x1b[23m" });
