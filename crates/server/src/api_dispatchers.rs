@@ -387,6 +387,15 @@ pub trait IApiRoutines {
 
     /// `SetConsoleTitleAImpl`.
     fn set_console_title_a(&mut self, title: &[u8]) -> HResult;
+
+    /// `GenerateConsoleCtrlEvent`'s host half. Resolves `process_group_id`
+    /// against the console's process list — attaching it when the id names a
+    /// child of a member — records it as the limiting group and raises `event`
+    /// through `HandleCtrlEvent`.
+    ///
+    /// Upstream reaches that console state from the dispatcher; the port keeps
+    /// the list and the Ctrl flags with their owner, so the dispatcher forwards.
+    fn generate_console_ctrl_event(&mut self, event: u32, process_group_id: u32) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -1654,6 +1663,22 @@ pub fn server_set_console_title(routines: &mut dyn IApiRoutines, message: &mut A
     (status, false)
 }
 
+/// `ServerGenerateConsoleCtrlEvent`. The request names an event and a process
+/// group; the group's resolution and the event's record are console state, so
+/// the host routine owns them.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_generate_console_ctrl_event(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let request = message.generate_console_ctrl_event();
+
+    (
+        routines.generate_console_ctrl_event(request.ctrl_event, request.process_group_id),
+        false,
+    )
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -1773,6 +1798,8 @@ mod tests {
         title_wide: bool,
         set_title_w: Option<Vec<u16>>,
         set_title_a: Option<Vec<u8>>,
+        ctrl_event: Option<(u32, u32)>,
+        ctrl_status: HResult,
     }
 
     impl RecordingRoutines {
@@ -2231,6 +2258,11 @@ mod tests {
         fn set_console_title_a(&mut self, title: &[u8]) -> HResult {
             self.set_title_a = Some(title.to_vec());
             self.title_status
+        }
+
+        fn generate_console_ctrl_event(&mut self, event: u32, process_group_id: u32) -> HResult {
+            self.ctrl_event = Some((event, process_group_id));
+            self.ctrl_status
         }
     }
 
@@ -3771,6 +3803,37 @@ mod tests {
         assert_eq!(status, HResult::S_OK);
         assert_eq!(routines.set_title_a, Some(b"hi".to_vec()));
     }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_ctrl_event_forwards_its_event_and_group() {
+        let (_device, mut message) = message_with_payload(&[], 0);
+        {
+            let body = message.generate_console_ctrl_event_mut();
+            body.ctrl_event = 0;
+            body.process_group_id = 7;
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_generate_console_ctrl_event(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.ctrl_event, Some((0, 7)));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_failed_ctrl_event_is_reported() {
+        let (_device, mut message) = message_with_payload(&[], 0);
+        let mut routines = RecordingRoutines {
+            ctrl_status: HResult::E_INVALIDARG,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_generate_console_ctrl_event(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_INVALIDARG);
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -4124,6 +4187,10 @@ mod read_tests {
         }
 
         fn set_console_title_a(&mut self, _: &[u8]) -> HResult {
+            HResult::S_OK
+        }
+
+        fn generate_console_ctrl_event(&mut self, _: u32, _: u32) -> HResult {
             HResult::S_OK
         }
     }

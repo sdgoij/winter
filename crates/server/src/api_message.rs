@@ -37,11 +37,12 @@ use crate::console_abi::conmsgl1::{
     ConsoleReadConsoleMsg, ConsoleWriteConsoleMsg,
 };
 use crate::console_abi::conmsgl2::{
-    ConsoleCreateScreenBufferMsg, ConsoleFillConsoleOutputMsg, ConsoleGetCursorInfoMsg, ConsoleGetLargestWindowSizeMsg,
-    ConsoleGetTitleMsg, ConsoleMsgBodyL2, ConsoleReadConsoleOutputMsg, ConsoleReadConsoleOutputStringMsg,
-    ConsoleScreenBufferInfoMsg, ConsoleScrollScreenBufferMsg, ConsoleSetCursorInfoMsg, ConsoleSetCursorPositionMsg,
-    ConsoleSetScreenBufferSizeMsg, ConsoleSetTextAttributeMsg, ConsoleSetTitleMsg, ConsoleSetWindowInfoMsg,
-    ConsoleSetcpMsg, ConsoleWriteConsoleInputMsg, ConsoleWriteConsoleOutputMsg, ConsoleWriteConsoleOutputStringMsg,
+    ConsoleCreateScreenBufferMsg, ConsoleCtrlEventMsg, ConsoleFillConsoleOutputMsg, ConsoleGetCursorInfoMsg,
+    ConsoleGetLargestWindowSizeMsg, ConsoleGetTitleMsg, ConsoleMsgBodyL2, ConsoleReadConsoleOutputMsg,
+    ConsoleReadConsoleOutputStringMsg, ConsoleScreenBufferInfoMsg, ConsoleScrollScreenBufferMsg,
+    ConsoleSetCursorInfoMsg, ConsoleSetCursorPositionMsg, ConsoleSetScreenBufferSizeMsg, ConsoleSetTextAttributeMsg,
+    ConsoleSetTitleMsg, ConsoleSetWindowInfoMsg, ConsoleSetcpMsg, ConsoleWriteConsoleInputMsg,
+    ConsoleWriteConsoleOutputMsg, ConsoleWriteConsoleOutputStringMsg,
 };
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
 use crate::device_comm::IDeviceComm;
@@ -600,6 +601,20 @@ impl ApiMessage {
     pub fn set_console_title_mut(&mut self) -> &mut ConsoleSetTitleMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l2.set_console_title }
+    }
+
+    /// The `GenerateConsoleCtrlEvent` body.
+    #[allow(unsafe_code)]
+    pub fn generate_console_ctrl_event(&self) -> ConsoleCtrlEventMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.generate_console_ctrl_event }
+    }
+
+    /// The `GenerateConsoleCtrlEvent` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn generate_console_ctrl_event_mut(&mut self) -> &mut ConsoleCtrlEventMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.generate_console_ctrl_event }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

@@ -1244,8 +1244,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `ServerGetConsoleTitle` and `ServerSetConsoleTitle` — the wide and narrow
   arms, with the written and needed lengths, the original-title flag, and the
   wide read's discarded failure kept as upstream has it
-- [ ] the rest of layer 2 (Ctrl events),
-  layer 3, `IoDispatchers`' connect/disconnect, and `Entrypoints` — what remains
+- [x] `ServerGenerateConsoleCtrlEvent` — the request forwarded to the host half,
+  which owns the console's process list, its limiting group and the Ctrl flags
+- [ ] layer 3, `IoDispatchers`' connect/disconnect, and `Entrypoints` — what
+  remains
 
 ### Cross-Platform PTY Abstraction
 
