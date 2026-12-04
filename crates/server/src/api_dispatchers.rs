@@ -6,11 +6,14 @@
 //! optional pending state. The host side is [`IApiRoutines`], upstream's
 //! interface of the same name (`src/server/IApiRoutines.h`).
 //!
-//! This slice ports `ServerWriteConsole`. The read routine needs the exe-name
-//! and initial-data payload decoding and the Ctrl+Z rule; it lands with its
-//! host routine.
+//! This slice ports the startup, write and input-read routines. A read that
+//! cannot be served immediately is queued with the input buffer's shared
+//! handle, so a later `WriteConsoleInput` can complete it; `ReadConsole`'s
+//! cooked/raw path lands with its read-data waiter.
 
 use core::ffi::c_void;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
@@ -156,7 +159,7 @@ pub trait IApiRoutines {
     #[allow(clippy::too_many_arguments)]
     fn get_console_input(
         &mut self,
-        input: &mut InputBuffer,
+        input: &Rc<RefCell<InputBuffer>>,
         events: &mut Vec<InputRecord>,
         max_records: usize,
         read_handle: &mut InputReadHandleData,
@@ -773,10 +776,9 @@ pub fn server_get_console_input(routines: &mut dyn IApiRoutines, message: &mut A
     let Some(read_handle) = handle.client_input_mut() else {
         return (HResult::E_NOT_VALID_STATE, false);
     };
-    let mut input = object.buffer().borrow_mut();
     let mut events = Vec::new();
     let result = routines.get_console_input(
-        &mut input,
+        object.buffer(),
         &mut events,
         capacity,
         read_handle,
@@ -785,7 +787,6 @@ pub fn server_get_console_input(routines: &mut dyn IApiRoutines, message: &mut A
         wait_allowed,
         message,
     );
-    drop(input);
 
     message.get_console_input_mut().num_records = u32::try_from(events.len()).unwrap_or(u32::MAX);
     let bytes_written = events.len().saturating_mul(input_record_wire::INPUT_RECORD_SIZE);
@@ -1463,6 +1464,8 @@ pub fn server_write_console_input(routines: &mut dyn IApiRoutines, message: &mut
 
     if status.is_success() {
         message.write_console_input_mut().num_records = u32::try_from(written).unwrap_or(u32::MAX);
+        // A reader queued on this buffer can now be served.
+        object.wait_queue().borrow_mut().notify_waiters(false);
     }
 
     (status, false)
@@ -2719,7 +2722,7 @@ mod tests {
 
         fn get_console_input(
             &mut self,
-            _: &mut InputBuffer,
+            _: &Rc<RefCell<InputBuffer>>,
             events: &mut Vec<InputRecord>,
             max_records: usize,
             _: &mut InputReadHandleData,
@@ -5659,7 +5662,7 @@ mod read_tests {
 
         fn get_console_input(
             &mut self,
-            _: &mut InputBuffer,
+            _: &Rc<RefCell<InputBuffer>>,
             _: &mut Vec<InputRecord>,
             _: usize,
             _: &mut InputReadHandleData,

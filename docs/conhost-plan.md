@@ -58,7 +58,7 @@ handles into a real handle.
 |---|---|---|
 | `\Device\ConDrv\Server` + `\Reference` opening | `crates/server/src/conpty.rs`, `device_handle.rs` | done |
 | ConDrv endpoint + message ABI + all dispatchers | `crates/server/src/{condrv_device_comm,console_abi,api_dispatchers}.rs` | done |
-| `IApiRoutines` implementation | `crates/server/src/host_routines.rs`, `api_table.rs` | Phase 1a, 1b (basic writer), 1c, 1d, 1f and the output character/attribute writes done; the rest answer `E_NOTIMPL` |
+| `IApiRoutines` implementation | `crates/server/src/host_routines.rs`, `api_table.rs` | Phase 1a, 1b (basic writer), 1c, 1d, 1e (`get_console_input` with its queued wait), 1f and the output character/attribute reads and writes done; the rest answer `E_NOTIMPL` |
 | IO routing, `ConsoleIo`, IO loop | `crates/server/src/{io_sorter,console_io,console_loop}.rs` | done |
 | Console + screen + input state | `crates/host/src/{console_information,screen_info,input_buffer}.rs` | done |
 | Wait machinery | `crates/server/src/{wait_queue,wait_block,wait_routine}.rs` | done; no completion thread |
@@ -150,8 +150,9 @@ order:
   - [x] both fill routines and both scroll routines.
 - **1e. Input read:** `get_console_input`, `read_console`,
   `number_of_console_input_events`, `flush_console_input_buffer`.
-  - [x] `number_of_console_input_events` and `flush_console_input_buffer`.
-  - [ ] `get_console_input` and `read_console` (the wait/completion path).
+  - [x] `number_of_console_input_events`, `flush_console_input_buffer` and
+    `get_console_input`, including the queued wait a later write completes.
+  - [ ] `read_console` (the cooked/raw read-data path).
 - **1f. Input write:** `write_console_input_w/a`.
   - [x] both.
 - **1g. Output rect/strings.**

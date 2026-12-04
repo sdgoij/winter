@@ -1227,9 +1227,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/server/src/host_routines.rs` — `HostRoutines`, the first
   `IApiRoutines` implementation: modes, code pages, cursor and screen-buffer
   queries, text attribute, `WriteConsole`, the linear fills, rectangle
-  scrolling, the output character/attribute writes and reads, and
-  `WriteConsoleInput`; the rest answer `E_NOTIMPL`, and `WriteCharsLegacy` is
-  still to come
+  scrolling, the output character/attribute writes and reads,
+  `GetConsoleInput` with its queued wait, and `WriteConsoleInput`; the rest
+  answer `E_NOTIMPL`, and `WriteCharsLegacy` and `ReadConsole` are still to
+  come
 - [x] `ServerReadConsole` — payload exe-name/initial-character decoding, the
   `PROCESSED_INPUT` check and the Ctrl+Z rule, behind `conhost`
 - [x] `ServerGetConsoleInput` — the read flags, the reply capacity and the

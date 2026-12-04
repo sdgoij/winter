@@ -17,12 +17,14 @@
 //! Windows only, behind the `conhost` feature (ADR 097).
 
 use core::ffi::c_void;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use buffer::OutputCell;
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
 use host::screen_info::{OutputMode, ScreenInformation};
-use types::{HResult, InputRecord, TextAttribute, Viewport};
+use types::{HResult, InputRecord, NtStatus, ReplyDataType, TextAttribute, Viewport, WaitTerminationReason};
 use utils::{Point, Size};
 
 use crate::api_dispatchers::{
@@ -30,6 +32,9 @@ use crate::api_dispatchers::{
 };
 use crate::api_message::ApiMessage;
 use crate::console_abi::wincon::{CharInfo, ConsoleSelectionInfo};
+use crate::input_record_wire;
+use crate::wait_block::ConsoleWaitBlock;
+use crate::wait_routine::IWaitRoutine;
 
 /// The host's console API routines.
 #[derive(Debug, Clone, Copy)]
@@ -345,6 +350,53 @@ fn scroll_region(
     }
 }
 
+/// A `ReadConsoleInput` that had nothing to return yet.
+///
+/// The waiter holds the object's buffer, so the queue's notification can retry
+/// the read after the original call has returned.
+struct DirectInputWait {
+    input: Rc<RefCell<InputBuffer>>,
+    max_records: usize,
+    peek: bool,
+}
+
+impl IWaitRoutine for DirectInputWait {
+    fn reply_type(&self) -> ReplyDataType {
+        ReplyDataType::Read
+    }
+
+    fn notify(
+        &mut self,
+        reason: WaitTerminationReason,
+        _is_unicode: bool,
+        num_bytes: &mut usize,
+        _control_key_state: &mut u32,
+        output_events: &mut Vec<InputRecord>,
+    ) -> Option<NtStatus> {
+        let events = {
+            let mut input = self.input.borrow_mut();
+            if self.peek {
+                input.peek(self.max_records)
+            } else {
+                input.read(self.max_records)
+            }
+        };
+
+        if events.is_empty() {
+            // A dying process still has to be answered, with no records.
+            if reason.contains(WaitTerminationReason::THREAD_DYING) {
+                *num_bytes = 0;
+                return Some(NtStatus::SUCCESS);
+            }
+            return None;
+        }
+
+        *num_bytes = events.len() * input_record_wire::INPUT_RECORD_SIZE;
+        *output_events = events;
+        Some(NtStatus::SUCCESS)
+    }
+}
+
 #[allow(unused_variables)]
 impl IApiRoutines for HostRoutines {
     fn write_console_w(
@@ -395,7 +447,7 @@ impl IApiRoutines for HostRoutines {
 
     fn get_console_input(
         &mut self,
-        input: &mut InputBuffer,
+        input: &Rc<RefCell<InputBuffer>>,
         events: &mut Vec<InputRecord>,
         max_records: usize,
         read_handle: &mut InputReadHandleData,
@@ -404,7 +456,39 @@ impl IApiRoutines for HostRoutines {
         wait_allowed: bool,
         message: &mut ApiMessage,
     ) -> ConsoleApiResult {
-        ConsoleApiResult::Failed(HResult::E_NOTIMPL)
+        if max_records == 0 {
+            return ConsoleApiResult::Done;
+        }
+
+        let taken = {
+            let mut buffer = input.borrow_mut();
+            if peek {
+                buffer.peek(max_records)
+            } else {
+                buffer.read(max_records)
+            }
+        };
+        if !taken.is_empty() {
+            events.extend(taken);
+            return ConsoleApiResult::Done;
+        }
+        if !wait_allowed {
+            return ConsoleApiResult::Done;
+        }
+
+        // Nothing arrived: queue the read so the next record written to this
+        // buffer finishes it (`ConsoleWaitQueue::s_CreateWait`).
+        let waiter = DirectInputWait {
+            input: Rc::clone(input),
+            max_records,
+            peek,
+        };
+        let status = ConsoleWaitBlock::create_wait(message, Box::new(waiter));
+        if status == HResult::S_OK {
+            ConsoleApiResult::Wait
+        } else {
+            ConsoleApiResult::Failed(status)
+        }
     }
 
     fn get_console_input_code_page(&mut self) -> u32 {
@@ -1006,6 +1090,128 @@ mod tests {
 
         assert_eq!(host.set_console_cursor_info(&mut screen, 50, false), HResult::S_OK);
         assert_eq!(host.get_console_cursor_info(&screen), (50, false));
+    }
+
+    #[test]
+    fn a_console_input_read_returns_the_records_waiting() {
+        use crate::test_device::TestDevice;
+
+        let mut host = HostRoutines::new();
+        let input = Rc::new(RefCell::new(InputBuffer::new()));
+        input
+            .borrow_mut()
+            .write(InputRecord::Key(types::KeyEventRecord::pressed('a')));
+        input
+            .borrow_mut()
+            .write(InputRecord::Key(types::KeyEventRecord::pressed('b')));
+
+        let mut events = Vec::new();
+        let mut read_handle = InputReadHandleData::new();
+        let mut message = ApiMessage::new(Rc::new(TestDevice::default()));
+
+        assert_eq!(
+            host.get_console_input(
+                &input,
+                &mut events,
+                4,
+                &mut read_handle,
+                true,
+                false,
+                true,
+                &mut message
+            ),
+            ConsoleApiResult::Done
+        );
+        assert_eq!(events.len(), 2);
+        assert!(input.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_peek_leaves_the_records_in_the_buffer() {
+        use crate::test_device::TestDevice;
+
+        let mut host = HostRoutines::new();
+        let input = Rc::new(RefCell::new(InputBuffer::new()));
+        input
+            .borrow_mut()
+            .write(InputRecord::Key(types::KeyEventRecord::pressed('a')));
+
+        let mut events = Vec::new();
+        let mut read_handle = InputReadHandleData::new();
+        let mut message = ApiMessage::new(Rc::new(TestDevice::default()));
+
+        assert_eq!(
+            host.get_console_input(&input, &mut events, 4, &mut read_handle, true, true, true, &mut message),
+            ConsoleApiResult::Done
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(input.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_empty_buffer_without_waiting_returns_no_records() {
+        use crate::test_device::TestDevice;
+
+        let mut host = HostRoutines::new();
+        let input = Rc::new(RefCell::new(InputBuffer::new()));
+        let mut events = Vec::new();
+        let mut read_handle = InputReadHandleData::new();
+        let mut message = ApiMessage::new(Rc::new(TestDevice::default()));
+
+        assert_eq!(
+            host.get_console_input(
+                &input,
+                &mut events,
+                4,
+                &mut read_handle,
+                true,
+                false,
+                false,
+                &mut message
+            ),
+            ConsoleApiResult::Done
+        );
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn a_queued_input_read_completes_when_a_record_arrives() {
+        let input = Rc::new(RefCell::new(InputBuffer::new()));
+        let mut wait = DirectInputWait {
+            input: Rc::clone(&input),
+            max_records: 4,
+            peek: false,
+        };
+
+        let mut bytes = 0;
+        let mut control_key_state = 0;
+        let mut events = Vec::new();
+        assert!(
+            wait.notify(
+                WaitTerminationReason::empty(),
+                false,
+                &mut bytes,
+                &mut control_key_state,
+                &mut events
+            )
+            .is_none()
+        );
+
+        input
+            .borrow_mut()
+            .write(InputRecord::Key(types::KeyEventRecord::pressed('a')));
+        assert_eq!(
+            wait.notify(
+                WaitTerminationReason::empty(),
+                false,
+                &mut bytes,
+                &mut control_key_state,
+                &mut events
+            ),
+            Some(NtStatus::SUCCESS)
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(bytes, input_record_wire::INPUT_RECORD_SIZE);
     }
 
     #[test]
