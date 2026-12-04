@@ -1266,10 +1266,15 @@ data first, so the layouts are pinned by tests before any FFI is written.
   are deprecated rows and reach `ServerDeprecatedApi`
 - [x] every non-deprecated console API entry now has a dispatcher: on a
   `conhost` build `ApiTable`'s match is exhaustive
+- [x] `crates/host/src/console_arguments.rs` — `ConsoleArguments`, the host's
+  own launch arguments: the server, signal and conpty handles, the client
+  command line, headless, size, features, and the `CommandLineToArgvW` and
+  `EscapeArgument` rules the host parses with
 - [x] `crates/server/src/api_table.rs` — `ApiTable`, the sorter's entries bound
   to their `server_*` routines, so a validated request reaches its dispatcher;
   a user-defined IO now travels sorter → table → routine end to end
-- [ ] `IoDispatchers`' connect/disconnect and `Entrypoints` — what remains
+- [ ] `IoDispatchers`' connect/disconnect and `Entrypoints` (which also needs
+  the host's `ConsoleCreateIoThreadLegacy`) — what remains
 
 ### Cross-Platform PTY Abstraction
 
