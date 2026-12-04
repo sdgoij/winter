@@ -21,9 +21,9 @@ use std::fmt;
 use std::rc::Rc;
 
 use adapter::dispatch_types::{
-    EraseType, LineFeedType, ModeParams, ReportingPermission, StatusType, VTParameter, VTParameters,
+    EraseType, LineFeedType, ModeParams, ReportingPermission, StatusType, VTID, VTParameter, VTParameters,
 };
-use adapter::{AdaptDispatch, ITermDispatch};
+use adapter::{AdaptDispatch, ITermDispatch, TerminalOutput};
 use buffer::{OutputCell, TextBuffer};
 use term::OutputStateMachineEngine;
 use types::TextAttribute;
@@ -162,6 +162,8 @@ pub struct ConsoleVtDispatch {
     bottom_margin: i32,
     /// The cursor DECSC saved.
     saved_cursor: Option<SavedCursor>,
+    /// The designated character sets (G0-G3) and the active GL/GR shifts.
+    term_output: TerminalOutput,
     /// The main screen, set aside while `?1049` has the alternate buffer up.
     alternate: Option<Alternate>,
     /// How many callbacks reached an unported family.
@@ -181,6 +183,7 @@ impl ConsoleVtDispatch {
             top_margin: 0,
             bottom_margin: 0,
             saved_cursor: None,
+            term_output: TerminalOutput::new(false),
             alternate: None,
             unhandled: 0,
         }
@@ -494,6 +497,7 @@ impl ITermDispatch for ConsoleVtDispatch {
     }
 
     fn print(&mut self, ch: char) {
+        let ch = self.term_output.translate_key(ch);
         let Some(screen) = self.screen() else {
             return;
         };
@@ -501,12 +505,32 @@ impl ITermDispatch for ConsoleVtDispatch {
     }
 
     fn print_string(&mut self, string: &str) {
+        let translated = if self.term_output.needs_translation() {
+            Some(
+                string
+                    .chars()
+                    .map(|ch| self.term_output.translate_key(ch))
+                    .collect::<String>(),
+            )
+        } else {
+            None
+        };
+
         let Some(screen) = self.screen() else {
             return;
         };
         let mut screen = screen.borrow_mut();
-        for ch in string.chars() {
-            self.write_char(&mut screen, ch);
+        match translated {
+            Some(text) => {
+                for ch in text.chars() {
+                    self.write_char(&mut screen, ch);
+                }
+            }
+            None => {
+                for ch in string.chars() {
+                    self.write_char(&mut screen, ch);
+                }
+            }
         }
     }
 
@@ -843,13 +867,37 @@ impl ITermDispatch for ConsoleVtDispatch {
         self.apply_mode(*param, false);
     }
 
+    fn designate_94_charset(&mut self, gset_number: i32, charset: VTID) {
+        self.term_output
+            .designate_94_charset(gset_number.max(0) as usize, charset);
+    }
+
+    fn designate_96_charset(&mut self, gset_number: i32, charset: VTID) {
+        self.term_output
+            .designate_96_charset(gset_number.max(0) as usize, charset);
+    }
+
+    fn locking_shift(&mut self, gset_number: i32) {
+        self.term_output.locking_shift(gset_number.max(0) as usize);
+    }
+
+    fn locking_shift_right(&mut self, gset_number: i32) {
+        self.term_output.locking_shift_right(gset_number.max(0) as usize);
+    }
+
+    fn single_shift(&mut self, gset_number: i32) {
+        self.term_output.single_shift(gset_number.max(0) as usize);
+    }
+
     fn soft_reset(&mut self) {
         self.reset_modes();
+        self.term_output.soft_reset();
         self.with_screen(|screen| screen.set_attributes(TextAttribute::new()));
     }
 
     fn hard_reset(&mut self, erase: bool) {
         self.reset_modes();
+        self.term_output.soft_reset();
         self.saved_cursor = None;
         self.with_screen(|screen| {
             screen.set_attributes(TextAttribute::new());
@@ -1024,6 +1072,35 @@ mod tests {
         let replies = replies.borrow();
         assert!(replies[0].starts_with("\x1b[?61;"), "was {:?}", replies[0]);
         assert_eq!(replies[1], "\x1b[>0;10;1c");
+    }
+
+    #[test]
+    fn dec_special_graphics_are_translated() {
+        let screen = screen(10, 2);
+
+        run(&screen, "\x1b(0lqk");
+
+        assert_eq!(row_text(&screen, 0).trim_end(), "┌─┐");
+    }
+
+    #[test]
+    fn a_locking_shift_selects_the_designated_set() {
+        let screen = screen(10, 2);
+
+        // G1 is the graphics set; SO selects it, SI returns to G0 (ASCII).
+        run(&screen, "\x1b)0\x0eq\x0fq");
+
+        assert_eq!(row_text(&screen, 0).trim_end(), "─q");
+    }
+
+    #[test]
+    fn a_single_shift_applies_to_one_character() {
+        let screen = screen(10, 2);
+
+        // G2 is graphics; SS2 (`ESC N`) shifts it in for the next glyph only.
+        run(&screen, "\x1b*0\x1bNqq");
+
+        assert_eq!(row_text(&screen, 0).trim_end(), "─q");
     }
 
     #[test]

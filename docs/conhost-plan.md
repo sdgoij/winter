@@ -148,8 +148,10 @@ order:
     fed through `host::console_vt` (`term::OutputStateMachineEngine` driving a
     `ConsoleVtDispatch` against the screen). Print, C0, cursor, erase,
     insert/delete, scrolling, SGR, the DECAWM/IRM/LNM/DECOM modes, DECSTBM scroll
-    margins and the `?1049` alternate buffer are ported; the remaining families
-    record through `unhandled`.
+    margins and the `?1049` alternate buffer are ported; the G0-G3 character
+    sets and the GL/GR and single shifts are translated through
+    `adapter::TerminalOutput`; the remaining families record through
+    `unhandled`.
   - [x] replies: DSR (CPR/DECXCPR and the status reports), DA1/DA2/DA3 and
     DECREQTPARM are queued and the IO loop writes them into the client's input
     buffer, as upstream's `ReturnResponse` does.

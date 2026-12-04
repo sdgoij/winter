@@ -1236,7 +1236,9 @@ data first, so the layouts are pinned by tests before any FFI is written.
   applies print, C0, cursor movement, erasure, insertion/deletion, scrolling,
   SGR (through the adapter's shared graphics parser), the DECAWM/IRM/LNM/DECOM
   modes, the DECSTBM scroll margins and the `?1049` alternate buffer (a buffer
-  swap whose switch `VtPaint` forwards to the terminal); it answers DSR
+  swap whose switch `VtPaint` forwards to the terminal); it designates the
+  G0-G3 character sets and applies the GL/GR and single shifts through
+  `adapter::TerminalOutput`; it answers DSR
   (CPR/DECXCPR and the status reports), DA1/DA2/DA3 and DECREQTPARM into a
   reply queue the IO loop empties into the client's input buffer, as upstream's
   `ReturnResponse` does; unported families record through `unhandled`
