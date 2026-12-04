@@ -51,6 +51,9 @@
 //!   complete it until a handoff or a disconnect (Windows, `conhost`)
 //! - [`paint_loop`] — `VtPaint`, which writes the console's screen to the pty
 //!   output after each served request (Windows, `conhost`)
+//! - [`interact`] — `ConsoleInteractDispatch`, the input parser's host side
+//! - [`input_pump`] — `InputPump`, which feeds the pty's input pipe to the input
+//!   state machine while a read is queued
 //! - [`console_defaults`] — the default settings, factory and IO providers the
 //!   in-process host runs with until the real pipeline is ported (Windows,
 //!   `conhost`)
@@ -95,6 +98,12 @@ pub mod entrypoints;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod host_routines;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod input_pump;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod interact;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod paint_loop;

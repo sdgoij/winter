@@ -32,7 +32,7 @@ fn windows_main() -> i32 {
     use host::console_information::ConsoleInformation;
     use server::console_abi::condrv::CdIoServerInformation;
     use server::console_io::ConsoleIo;
-    use server::console_loop::{IoLoopExit, NoPaint, run};
+    use server::console_loop::{IoLoopExit, NoInput, NoPaint, run};
     use server::console_object::ClientObject;
     use server::device_comm::IDeviceComm;
     use server::entrypoints::start_console_for_server_handle;
@@ -106,7 +106,7 @@ fn windows_main() -> i32 {
         handoff: None,
     };
 
-    match run(&device, &mut api, &mut io, &mut NoPaint) {
+    match run(&device, &mut api, &mut io, &mut NoPaint, &mut NoInput) {
         IoLoopExit::Disconnected => 0,
         IoLoopExit::Failed(status) => status.0,
         IoLoopExit::HandedOff(success) => {

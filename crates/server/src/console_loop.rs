@@ -50,6 +50,23 @@ impl PaintSink for NoPaint {
     fn paint(&mut self, _io: &ConsoleIo<'_>) {}
 }
 
+/// What the IO loop calls while a read is queued, so the terminal's input can
+/// reach the console.
+pub trait InputSource {
+    /// Pumps one chunk of input. `false` ends the wait and returns to the
+    /// driver, which reports a closed pipe or disconnection.
+    fn pump(&mut self, io: &mut ConsoleIo<'_>) -> bool;
+}
+
+/// An input source for a session with no terminal of its own.
+pub struct NoInput;
+
+impl InputSource for NoInput {
+    fn pump(&mut self, _io: &mut ConsoleIo<'_>) -> bool {
+        false
+    }
+}
+
 /// `ConsoleIoThread`. Serves driver requests until one hands the session off or
 /// the driver goes away.
 pub fn run(
@@ -57,10 +74,19 @@ pub fn run(
     api: &mut dyn ApiRoutines,
     io: &mut ConsoleIo<'_>,
     paint: &mut dyn PaintSink,
+    input: &mut dyn InputSource,
 ) -> IoLoopExit {
     let mut receive = ApiMessage::new(Rc::clone(device_comm));
 
     loop {
+        // A client blocked in a read cannot issue another request, so this is
+        // where the terminal's keystrokes are collected.
+        while io.has_pending_read() {
+            if !input.pump(io) {
+                break;
+            }
+        }
+
         let status = device_comm.read_io(None, &mut receive);
         if !status.is_success() {
             if status == HResult::from_win32(ERROR_PIPE_NOT_CONNECTED) {
@@ -239,7 +265,7 @@ mod tests {
             handoff: None,
         };
 
-        let exit = run(&dyn_device, &mut api, &mut io, &mut NoPaint);
+        let exit = run(&dyn_device, &mut api, &mut io, &mut NoPaint, &mut NoInput);
 
         assert!(matches!(exit, IoLoopExit::Disconnected));
         assert_eq!(device.calls.get(), 2, "one request, then the disconnect");

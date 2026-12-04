@@ -66,7 +66,7 @@ handles into a real handle.
 | VT input → records | `crates/host/src/input_state_machine_engine.rs` | done |
 | Image parsing on the terminal side | `crates/adapter/src/{sixel_parser,kitty_graphics}.rs` | done |
 | Launch arguments (headless, width, height, signal, server, VT handles) | `crates/host/src/console_arguments.rs` | done |
-| **Missing** | | `WriteCharsLegacy`; the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; `VtInputThread`; `PtySignalInputThread`; the VT **output engine** (`VtEngine`); an `IInteractDispatch` implementation |
+| **Missing** | | `WriteCharsLegacy`; the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; `PtySignalInputThread`; the VT **output engine**'s invalid map and image pass-through |
 
 ## The one prerequisite not in the reference checkout
 
@@ -199,10 +199,17 @@ order:
 
 ### Phase 3 — VT input, signal, in-process wiring
 
-- [ ] `VtInputThread`: read the input pipe, feed the parser with an
-  `IInteractDispatch` implementation (writes records, answers DSR/modes). The
-  trait is `crates/adapter/src/interact_dispatch.rs`; **no production
-  implementation exists yet.**
+- [x] `crates/server/src/interact.rs` — `ConsoleInteractDispatch`, the
+  production `IInteractDispatch`: it writes records into the shared input
+  buffer, wakes the queued read, and applies a terminal cursor report. Per-cell
+  input runs are key records; `GenerateConsoleCtrlEvent` is still `E_NOTIMPL`,
+  so Ctrl+C reaches the client as a record.
+- [x] `crates/server/src/input_pump.rs` — `InputPump`, the `VtInputThread`
+  equivalent. While a read is queued the host polls the pty's input pipe
+  (`PeekNamedPipe`, 1 ms) and feeds each chunk to the input state machine. It
+  runs on the host thread rather than a second thread, so the console's `Rc`
+  state never has to cross a thread; driver requests are deferred until the
+  read is served.
 - [ ] `PtySignalInputThread`: `[8, cols, rows]` resize; close.
 - [x] `Console::InProcess` in `server::conpty`: keep the server handle, start the
   host thread, register the input event, return the `Packed` struct with a real

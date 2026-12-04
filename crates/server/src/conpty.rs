@@ -69,6 +69,10 @@ use crate::device_comm::IDeviceComm;
 #[cfg(feature = "conhost")]
 use crate::host_routines::HostRoutines;
 #[cfg(feature = "conhost")]
+use crate::input_pump::InputPump;
+#[cfg(feature = "conhost")]
+use crate::interact::ConsoleState;
+#[cfg(feature = "conhost")]
 use crate::paint_loop::VtPaint;
 #[cfg(feature = "conhost")]
 use crate::process_list::ConsoleProcessList;
@@ -755,7 +759,7 @@ fn run_in_process_host(
     // The terminal reads the VT written to this half of the pty; the other half
     // carries its keystrokes in.
     let vt_output = unsafe { File::from_raw_handle(input.0) };
-    let _output = unsafe { OwnedHandle::from_raw_handle(output.0) };
+    let vt_input = unsafe { File::from_raw_handle(output.0) };
     let _signal = unsafe { OwnedHandle::from_raw_handle(signal.0) };
 
     let Ok(comm) = ConDrvDeviceComm::new(server) else {
@@ -809,8 +813,10 @@ fn run_in_process_host(
     let mut api = HostRoutines::with_console(Rc::clone(&console));
     let mut table = ApiTable::new(&mut api);
     let mut paint = VtPaint::new(vt_output);
+    let state = Rc::new(RefCell::new(ConsoleState::default()));
+    let mut input_pump = InputPump::new(vt_input, Rc::clone(&state));
 
-    let _ = run(&device, &mut table, &mut io, &mut paint);
+    let _ = run(&device, &mut table, &mut io, &mut paint, &mut input_pump);
 }
 
 /// A real handle to this process for `Packed.host`. The pseudo-handle would mean
@@ -1432,7 +1438,7 @@ mod in_process_spike {
     use crate::console_abi::condrv::CdCreateObjectInformation;
     use crate::console_abi::conmsgl2::ConsoleCreateScreenBufferMsg;
     use crate::console_io::ConsoleIo;
-    use crate::console_loop::{NoPaint, run};
+    use crate::console_loop::{NoInput, NoPaint, run};
     use crate::console_object::{ClientObject, ConsoleOutputObject, ScreenBufferFactory};
     use crate::device_comm::IDeviceComm;
     use crate::io_dispatchers::IoHostRoutines;
@@ -1548,7 +1554,7 @@ mod in_process_spike {
             handoff: None,
         };
         let mut api = SpyApi { calls: spy };
-        let _ = run(&device, &mut api, &mut io, &mut NoPaint);
+        let _ = run(&device, &mut api, &mut io, &mut NoPaint, &mut NoInput);
     }
 
     #[test]

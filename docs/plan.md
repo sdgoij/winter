@@ -1242,6 +1242,11 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/server/src/paint_loop.rs` — `VtPaint`, the output half of the
   in-process session: after each served request it writes a VT frame to the
   pty output pipe when the screen's mutation or cursor changed
+- [x] `crates/server/src/interact.rs` — `ConsoleInteractDispatch`, the
+  production `IInteractDispatch`, writing records into the shared input buffer
+  and applying cursor reports
+- [x] `crates/server/src/input_pump.rs` — `InputPump`, which polls the pty's
+  input pipe while a read is queued and feeds the input state machine
 - [x] `ServerReadConsole` — payload exe-name/initial-character decoding, the
   `PROCESSED_INPUT` check and the Ctrl+Z rule, behind `conhost`
 - [x] `ServerGetConsoleInput` — the read flags, the reply capacity and the

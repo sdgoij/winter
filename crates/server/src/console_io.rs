@@ -78,6 +78,16 @@ impl ConsoleIo<'_> {
     pub fn take_handoff(&mut self) -> Option<HandoffSuccess> {
         self.handoff.take()
     }
+
+    /// Whether a read is queued on the input object.
+    ///
+    /// The IO loop pumps the terminal's input pipe while this is true; the
+    /// input object's queue holds only reads.
+    pub fn has_pending_read(&self) -> bool {
+        self.current_input
+            .as_ref()
+            .is_some_and(|input| !input.wait_queue().borrow().is_empty())
+    }
 }
 
 impl IoRoutines for ConsoleIo<'_> {

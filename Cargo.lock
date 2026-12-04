@@ -4302,11 +4302,13 @@ dependencies = [
 name = "server"
 version = "0.1.0"
 dependencies = [
+ "adapter",
  "buffer",
  "host",
  "libc",
  "types",
  "utils",
+ "vt",
  "windows-sys 0.61.2",
 ]
 
