@@ -807,9 +807,14 @@ fn run_in_process_host(
     // `--ambiguousIsWide` is conhost's process-wide width setting.
     types::codepoint_width::set_ambiguous_is_wide(args.ambiguous_is_wide());
 
+    // The input parser and the read path share this state, so a cooked read can
+    // echo to the active screen.
+    let state = Rc::new(RefCell::new(ConsoleState::default()));
+
     // The sorter's entries are bound to the host routines here, the way
     // upstream's `s_ConsoleDispatchTable` names a `Server*` dispatcher per row.
     let mut api = HostRoutines::with_console_and_ctrl(Rc::clone(&console), Rc::clone(&ctrl), Rc::clone(&images));
+    api.set_console_state(Rc::clone(&state));
     let replies = api.replies();
 
     let mut io = ConsoleIo {
@@ -835,7 +840,6 @@ fn run_in_process_host(
     };
     let mut table = ApiTable::new(&mut api);
     let mut paint = VtPaint::new(vt_output);
-    let state = Rc::new(RefCell::new(ConsoleState::default()));
     let mut input_pump = InputPump::new(vt_input, Rc::clone(&state));
     let mut signal_pump = SignalPump::new(signal);
 

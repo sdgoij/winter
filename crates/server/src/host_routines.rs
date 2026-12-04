@@ -43,6 +43,7 @@ use crate::codepage;
 use crate::console_abi::wincon::{CharInfo, ConsoleSelectionInfo};
 use crate::ctrl_event::CtrlEvents;
 use crate::input_record_wire;
+use crate::interact::ConsoleState;
 use crate::wait_block::ConsoleWaitBlock;
 use crate::wait_routine::IWaitRoutine;
 use std::collections::BTreeMap;
@@ -73,6 +74,9 @@ pub struct HostRoutines {
     /// Per-EXE command aliases, upstream's `g_aliasData`. The EXE and source
     /// are lowercased on insert; the list is ordered by source.
     aliases: BTreeMap<String, BTreeMap<String, String>>,
+    /// The input parser's shared state, when a session connected one. It is how
+    /// the read path reaches the active screen to echo what the user types.
+    state: Option<Rc<RefCell<ConsoleState>>>,
 }
 
 impl Default for HostRoutines {
@@ -111,7 +115,14 @@ impl HostRoutines {
             vt: ConsoleVt::with_replies(Arc::clone(&replies)),
             replies,
             aliases: BTreeMap::new(),
+            state: None,
         }
+    }
+
+    /// Shares the input parser's state, so a cooked read can paint its edit line
+    /// to the active screen.
+    pub fn set_console_state(&mut self, state: Rc<RefCell<ConsoleState>>) {
+        self.state = Some(state);
     }
 
     /// The response queue the parser writes into; the IO loop empties it into
@@ -272,99 +283,101 @@ impl HostRoutines {
     /// every cell carries the screen's current attribute. The wrap is delayed by
     /// one character, kept across calls through the cursor's delayed-wrap marker.
     fn write_text(&mut self, screen: &mut ScreenInformation, text: impl Iterator<Item = char>) {
-        let width = screen.text_buffer().screen_width().max(1);
-        let height = screen.text_buffer().screen_height().max(1);
-        let mode = screen.output_mode();
-        let wrap = mode.contains(OutputMode::WRAP_AT_EOL_OUTPUT);
-        let processed = mode.contains(OutputMode::PROCESSED_OUTPUT);
-        let newline_returns = !mode.contains(OutputMode::DISABLE_NEWLINE_AUTO_RETURN);
-        let attributes = screen.attributes();
+        write_classic_text(screen, text);
+    }
+}
 
-        let mut position = screen.cursor_position();
-        let mut pending_wrap = false;
+/// Writes `text` at the cursor with the classic (non-VT) rules, ported from
+/// `WriteCharsLegacy`. The read echo and `WriteConsole` share it.
+///
+/// With `ENABLE_PROCESSED_OUTPUT` set, C0 controls are handled (CR, LF, BS,
+/// BEL, TAB, NUL); without it every character is a glyph. Wrapping follows
+/// `ENABLE_WRAP_AT_EOL_OUTPUT`, a line feed returns the cursor unless
+/// `DISABLE_NEWLINE_AUTO_RETURN` is set, output scrolls at the bottom, and every
+/// cell carries the screen's current attribute. The wrap is delayed by one
+/// character, kept across calls through the cursor's delayed-wrap marker.
+fn write_classic_text(screen: &mut ScreenInformation, text: impl Iterator<Item = char>) {
+    let width = screen.text_buffer().screen_width().max(1);
+    let height = screen.text_buffer().screen_height().max(1);
+    let mode = screen.output_mode();
+    let wrap = mode.contains(OutputMode::WRAP_AT_EOL_OUTPUT);
+    let processed = mode.contains(OutputMode::PROCESSED_OUTPUT);
+    let newline_returns = !mode.contains(OutputMode::DISABLE_NEWLINE_AUTO_RETURN);
+    let attributes = screen.attributes();
 
-        // A delayed wrap left by a previous write (or by VT output) becomes a
-        // real break before this text starts.
-        if let Some(delayed) = screen.text_buffer().cursor().delayed_eol_wrap() {
-            screen.text_buffer_mut().cursor_mut().reset_delayed_eol_wrap();
-            pending_wrap = wrap && delayed == (position.y, position.x);
-        }
+    let mut position = screen.cursor_position();
+    let mut pending_wrap = false;
 
-        for character in text {
-            if processed {
-                match character {
-                    '\0' => {
-                        classic_glyph(
-                            screen,
-                            &mut position,
-                            &mut pending_wrap,
-                            ' ',
-                            attributes,
-                            wrap,
-                            width,
-                            height,
-                        );
-                    }
-                    '\u{7}' => {}
-                    '\u{8}' => {
-                        pending_wrap = false;
-                        position.x = classic_previous_column(screen, position, width);
-                    }
-                    '\t' => {
-                        let count = (width - position.x).min(8 - (position.x & 7));
-                        for _ in 0..count {
-                            classic_glyph(
-                                screen,
-                                &mut position,
-                                &mut pending_wrap,
-                                ' ',
-                                attributes,
-                                wrap,
-                                width,
-                                height,
-                            );
-                        }
-                    }
-                    '\n' => {
-                        pending_wrap = false;
-                        if let Some(line) = screen.text_buffer_mut().get_row_at_screen_line_mut(position.y) {
-                            line.set_wrap(false);
-                        }
-                        let x = if newline_returns { 0 } else { position.x };
-                        position = classic_advance_line(screen, position, x, height);
-                    }
-                    '\r' => {
-                        pending_wrap = false;
-                        position.x = 0;
-                    }
-                    control if (control as u32) < 0x20 || control == '\u{7f}' => {
-                        // Upstream maps these to the OEM glyph characters; the
-                        // portable host has no code-page table, so a space keeps
-                        // the cursor honest without inventing a glyph.
-                        classic_glyph(
-                            screen,
-                            &mut position,
-                            &mut pending_wrap,
-                            ' ',
-                            attributes,
-                            wrap,
-                            width,
-                            height,
-                        );
-                    }
-                    _ => classic_glyph(
+    // A delayed wrap left by a previous write (or by VT output) becomes a real
+    // break before this text starts.
+    if let Some(delayed) = screen.text_buffer().cursor().delayed_eol_wrap() {
+        screen.text_buffer_mut().cursor_mut().reset_delayed_eol_wrap();
+        pending_wrap = wrap && delayed == (position.y, position.x);
+    }
+
+    for character in text {
+        if processed {
+            match character {
+                '\0' => {
+                    classic_glyph(
                         screen,
                         &mut position,
                         &mut pending_wrap,
-                        character,
+                        ' ',
                         attributes,
                         wrap,
                         width,
                         height,
-                    ),
+                    );
                 }
-            } else {
-                classic_glyph(
+                '\u{7}' => {}
+                '\u{8}' => {
+                    pending_wrap = false;
+                    position.x = classic_previous_column(screen, position, width);
+                }
+                '\t' => {
+                    let count = (width - position.x).min(8 - (position.x & 7));
+                    for _ in 0..count {
+                        classic_glyph(
+                            screen,
+                            &mut position,
+                            &mut pending_wrap,
+                            ' ',
+                            attributes,
+                            wrap,
+                            width,
+                            height,
+                        );
+                    }
+                }
+                '\n' => {
+                    pending_wrap = false;
+                    if let Some(line) = screen.text_buffer_mut().get_row_at_screen_line_mut(position.y) {
+                        line.set_wrap(false);
+                    }
+                    let x = if newline_returns { 0 } else { position.x };
+                    position = classic_advance_line(screen, position, x, height);
+                }
+                '\r' => {
+                    pending_wrap = false;
+                    position.x = 0;
+                }
+                control if (control as u32) < 0x20 || control == '\u{7f}' => {
+                    // Upstream maps these to the OEM glyph characters; the
+                    // portable host has no code-page table, so a space keeps the
+                    // cursor honest without inventing a glyph.
+                    classic_glyph(
+                        screen,
+                        &mut position,
+                        &mut pending_wrap,
+                        ' ',
+                        attributes,
+                        wrap,
+                        width,
+                        height,
+                    );
+                }
+                _ => classic_glyph(
                     screen,
                     &mut position,
                     &mut pending_wrap,
@@ -373,14 +386,25 @@ impl HostRoutines {
                     wrap,
                     width,
                     height,
-                );
+                ),
             }
+        } else {
+            classic_glyph(
+                screen,
+                &mut position,
+                &mut pending_wrap,
+                character,
+                attributes,
+                wrap,
+                width,
+                height,
+            );
         }
+    }
 
-        let _ = screen.set_cursor_position(Point::new(position.x, position.y));
-        if pending_wrap {
-            screen.text_buffer_mut().cursor_mut().delay_eol_wrap();
-        }
+    let _ = screen.set_cursor_position(Point::new(position.x, position.y));
+    if pending_wrap {
+        screen.text_buffer_mut().cursor_mut().delay_eol_wrap();
     }
 }
 
@@ -958,6 +982,22 @@ impl ConsoleRead {
             }),
         }
     }
+
+    /// The current edit line, empty for a raw read.
+    fn text(&self) -> String {
+        match self {
+            Self::Cooked(data) => data.text(),
+            Self::Raw(_) => String::new(),
+        }
+    }
+
+    /// The caret's offset into the edit line, zero for a raw read.
+    fn cursor(&self) -> usize {
+        match self {
+            Self::Cooked(data) => data.cursor(),
+            Self::Raw(_) => 0,
+        }
+    }
 }
 
 /// Writes `text` into the reply payload and returns its byte length.
@@ -997,12 +1037,79 @@ fn write_read_text(message: &mut ApiMessage, text: &str, unicode: bool, code_pag
     }
 }
 
+/// Paints a cooked read's edit line to the active screen as the user types.
+///
+/// Upstream's `COOKED_READ_DATA::_redisplay`; the port redraws the whole line
+/// from where the read began, which is simple and correct for the common case.
+struct ReadEcho {
+    screen: Rc<RefCell<ScreenInformation>>,
+    /// Where the read began: the cursor the prompt left.
+    origin: Point,
+    /// The columns the last redraw covered, so the next one can erase them.
+    columns: i32,
+    /// `ENABLE_ECHO_INPUT`: whether typed characters are shown.
+    echo: bool,
+    /// `ENABLE_PROCESSED_INPUT`: whether the finished line ends in `\r\n`.
+    processed: bool,
+}
+
+impl ReadEcho {
+    fn new(screen: Rc<RefCell<ScreenInformation>>, initial_columns: i32, echo: bool, processed: bool) -> Self {
+        let mut origin = screen.borrow().cursor_position();
+        // `nInitialChars` are already on the screen; begin before them so the
+        // first redraw does not print them twice.
+        origin.x = (origin.x - initial_columns).max(0);
+        Self {
+            screen,
+            origin,
+            columns: 0,
+            echo,
+            processed,
+        }
+    }
+
+    /// Redraws the edit line with the caret `cursor` characters in.
+    fn redisplay(&mut self, text: &str, cursor: usize) {
+        if !self.echo {
+            return;
+        }
+        let mut screen = self.screen.borrow_mut();
+
+        let _ = screen.set_cursor_position(self.origin);
+        if self.columns > 0 {
+            write_classic_text(&mut screen, std::iter::repeat_n(' ', self.columns as usize));
+        }
+        let _ = screen.set_cursor_position(self.origin);
+        write_classic_text(&mut screen, text.chars());
+        self.columns = text
+            .chars()
+            .map(|character| i32::from(types::codepoint_width(character as u32)))
+            .sum();
+
+        let _ = screen.set_cursor_position(self.origin);
+        write_classic_text(&mut screen, text.chars().take(cursor));
+    }
+
+    /// Finishes the line: put the caret at its end, then write the newline the
+    /// client would otherwise have echoed itself.
+    fn finish(&mut self, text: &str) {
+        if self.echo {
+            self.redisplay(text, text.chars().count());
+        }
+        let mut screen = self.screen.borrow_mut();
+        let newline = if self.processed { "\r\n" } else { "\r" };
+        write_classic_text(&mut screen, newline.chars());
+    }
+}
+
 /// A `ReadConsole` that is still collecting input.
 struct ConsoleReadWait {
     input: Rc<RefCell<InputBuffer>>,
     read: ConsoleRead,
     /// The input code page a narrow (`A`) reply is encoded with.
     code_page: u32,
+    /// Paints the edit line while the read waits, when a screen is available.
+    echo: Option<ReadEcho>,
 }
 
 impl IWaitRoutine for ConsoleReadWait {
@@ -1026,6 +1133,10 @@ impl IWaitRoutine for ConsoleReadWait {
 
         match outcome {
             Some(outcome) => {
+                let line = self.read.text();
+                if let Some(echo) = self.echo.as_mut() {
+                    echo.finish(&line);
+                }
                 *control_key_state = outcome.control_key_state;
                 *num_bytes = write_read_text(message, &outcome.text, is_unicode, self.code_page);
                 Some(NtStatus::SUCCESS)
@@ -1035,7 +1146,14 @@ impl IWaitRoutine for ConsoleReadWait {
                 *num_bytes = 0;
                 Some(NtStatus::SUCCESS)
             }
-            None => None,
+            None => {
+                let line = self.read.text();
+                let cursor = self.read.cursor();
+                if let Some(echo) = self.echo.as_mut() {
+                    echo.redisplay(&line, cursor);
+                }
+                None
+            }
         }
     }
 }
@@ -1099,7 +1217,21 @@ impl IApiRoutines for HostRoutines {
         let initial = String::from_utf16_lossy(initial_data);
         let exe_name = String::from_utf16_lossy(exe_name);
         let modes = input.borrow().modes();
-        let mut read = if modes.contains(InputMode::PROCESSED) {
+        let cooked = modes.contains(InputMode::PROCESSED);
+        // A cooked read echoes the line it collects; a raw read does not.
+        let mut echo = if cooked {
+            let initial_columns = initial
+                .chars()
+                .map(|character| i32::from(types::codepoint_width(character as u32)))
+                .sum();
+            self.state
+                .as_ref()
+                .and_then(|state| state.borrow().screen.clone())
+                .map(|screen| ReadEcho::new(screen, initial_columns, modes.contains(InputMode::ECHO), true))
+        } else {
+            None
+        };
+        let mut read = if cooked {
             // The cooked read records finished lines in the console's history,
             // which the IO loop and this routine share.
             let history = {
@@ -1122,6 +1254,9 @@ impl IApiRoutines for HostRoutines {
             read.read(&mut input)
         };
         if let Some(outcome) = outcome {
+            if let Some(echo) = echo.as_mut() {
+                echo.finish(&read.text());
+            }
             *control_key_state = outcome.control_key_state;
             *bytes_written = write_read_text(message, &outcome.text, unicode, code_page);
             if let Some(pending) = outcome.pending_input {
@@ -1131,10 +1266,14 @@ impl IApiRoutines for HostRoutines {
         }
 
         // Nothing to finish yet: queue the read so the next record completes it.
+        if let Some(echo) = echo.as_mut() {
+            echo.redisplay(&read.text(), read.cursor());
+        }
         let waiter = ConsoleReadWait {
             input: Rc::clone(input),
             read,
             code_page,
+            echo,
         };
         let status = ConsoleWaitBlock::create_wait(message, Box::new(waiter));
         if status == HResult::S_OK {
@@ -2270,6 +2409,51 @@ mod tests {
     }
 
     #[test]
+    fn a_cooked_read_echoes_the_typed_line() {
+        use crate::interact::ConsoleState;
+        use crate::test_device::TestDevice;
+
+        let mut host = HostRoutines::new();
+        let screen = Rc::new(RefCell::new(screen()));
+        // The prompt ended at column 2; the read should draw from there.
+        let _ = screen.borrow_mut().set_cursor_position(Point::new(2, 0));
+        let state = Rc::new(RefCell::new(ConsoleState {
+            screen: Some(Rc::clone(&screen)),
+            ..ConsoleState::default()
+        }));
+        host.set_console_state(state);
+
+        let input = Rc::new(RefCell::new(InputBuffer::new()));
+        input.borrow_mut().write_text("echo hi\r");
+
+        let mut message = ApiMessage::new(Rc::new(TestDevice::default()));
+        message.packet.descriptor.output_size = 64;
+        let mut read_handle = InputReadHandleData::new();
+        let mut control_key_state = 0;
+        let mut bytes = 0;
+
+        let result = host.read_console(
+            &input,
+            &mut message,
+            &[],
+            &[],
+            &mut read_handle,
+            true,
+            std::ptr::null_mut(),
+            0,
+            &mut control_key_state,
+            &mut bytes,
+        );
+
+        assert_eq!(result, ConsoleApiResult::Done);
+        let screen = screen.borrow();
+        let row = screen.text_buffer().get_row_at_screen_line(0).expect("row 0");
+        assert_eq!(row.get_text_range(0, 9), "  echo hi");
+        // The finished line left a newline behind, as conhost does.
+        assert_eq!(screen.cursor_position(), Point::new(0, 1));
+    }
+
+    #[test]
     fn a_raw_read_returns_the_typed_characters() {
         use crate::test_device::TestDevice;
 
@@ -2312,6 +2496,7 @@ mod tests {
             input: Rc::clone(&input),
             read: ConsoleRead::Cooked(CookedReadData::new(InputMode::new_console(), 24, 0, "", None)),
             code_page: 65001,
+            echo: None,
         };
 
         let mut bytes = 0;

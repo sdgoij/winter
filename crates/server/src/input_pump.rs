@@ -55,7 +55,7 @@ impl InputPump {
     }
 
     /// Points the dispatcher at the console objects the client currently owns.
-    fn sync(&self, io: &ConsoleIo<'_>) {
+    fn sync_objects(&self, io: &ConsoleIo<'_>) {
         let mut state = self.state.borrow_mut();
         state.input = io.current_input.as_ref().map(|object| Rc::clone(object.buffer()));
         state.screen = io.current_output.as_ref().map(|object| Rc::clone(object.screen()));
@@ -65,8 +65,12 @@ impl InputPump {
 }
 
 impl InputSource for InputPump {
+    fn sync(&mut self, io: &ConsoleIo<'_>) {
+        self.sync_objects(io);
+    }
+
     fn pump(&mut self, io: &mut ConsoleIo<'_>) -> bool {
-        self.sync(io);
+        self.sync_objects(io);
         if self.state.borrow().input.is_none() {
             return false;
         }

@@ -53,6 +53,12 @@ impl PaintSink for NoPaint {
 /// What the IO loop calls while a read is queued, so the terminal's input can
 /// reach the console.
 pub trait InputSource {
+    /// Points the source at the console objects the client currently owns, so a
+    /// read queued later can reach the active screen.
+    fn sync(&mut self, io: &ConsoleIo<'_>) {
+        let _ = io;
+    }
+
     /// Pumps one chunk of input. `false` ends the wait and returns to the
     /// driver, which reports a closed pipe or disconnection.
     fn pump(&mut self, io: &mut ConsoleIo<'_>) -> bool;
@@ -105,12 +111,19 @@ pub fn run(
         // The API routine or the input parser may have raised a Ctrl event.
         io.process_ctrl_events();
 
+        // Keep the input source pointed at the current objects; a cooked read
+        // queued below echoes to the screen it names.
+        input.sync(io);
+
         // A client blocked in a read cannot issue another request, so this is
         // where the terminal's keystrokes are collected.
         while io.has_pending_read() {
             if !input.pump(io) {
                 break;
             }
+            // A cooked read echoes what the user types, so the edit line must
+            // reach the terminal while the read is still queued.
+            paint.paint(io);
             // Ctrl+C decoded while the read waits must reach the process now,
             // or the read would never return.
             io.process_ctrl_events();
