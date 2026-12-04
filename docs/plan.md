@@ -1226,10 +1226,13 @@ data first, so the layouts are pinned by tests before any FFI is written.
   as `console_abi::ntcon`
 - [x] the rest of layer 1 — `GetConsoleCP`, `GetConsoleMode`/`SetConsoleMode`,
   `GetNumberOfConsoleInputEvents`, `GetConsoleLangId` and the deprecated entry
-- [x] layer 2, first slice — `SetConsoleCP`, `FlushConsoleInputBuffer`,
-  `SetConsoleActiveScreenBuffer`, `Get`/`SetConsoleCursorInfo` and
-  `SetConsoleTextAttribute`
-- [ ] the rest of layer 2, layer 3, `IoDispatchers`' connect/disconnect, and
+- [x] layer 2 — `SetConsoleCP`, `FlushConsoleInputBuffer`,
+  `SetConsoleActiveScreenBuffer`, `Get`/`SetConsoleCursorInfo`,
+  `SetConsoleTextAttribute`, `Get`/`SetConsoleScreenBufferInfo`,
+  `SetConsoleScreenBufferSize`, `SetConsoleCursorPosition` and
+  `GetLargestConsoleWindowSize`
+- [ ] the rest of layer 2 (fill output, scroll, window info, read/write output,
+  titles, Ctrl events), layer 3, `IoDispatchers`' connect/disconnect, and
   `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction

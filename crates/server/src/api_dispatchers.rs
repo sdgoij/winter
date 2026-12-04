@@ -18,6 +18,7 @@ use host::screen_info::{OutputMode, ScreenInformation};
 use types::{HResult, InputRecord};
 
 use crate::api_message::ApiMessage;
+use crate::console_abi::conmsgl1::Coord;
 use crate::console_abi::ntcon::{CONSOLE_READ_NOREMOVE, CONSOLE_READ_NOWAIT, CONSOLE_READ_VALID};
 use crate::console_object::ClientObject;
 use crate::input_record_wire;
@@ -36,6 +37,28 @@ pub enum ConsoleApiResult {
     Wait,
     /// The routine failed.
     Failed(HResult),
+}
+
+/// `CONSOLE_SCREEN_BUFFER_INFOEX`, as the host hands it over. The window is
+/// left/top/right/bottom, inclusive as upstream's `SMALL_RECT`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConsoleScreenBufferInfoEx {
+    /// The buffer size in cells.
+    pub size: (i16, i16),
+    /// The cursor cell.
+    pub cursor_position: (i16, i16),
+    /// The visible window, left/top/right/bottom.
+    pub window: (i16, i16, i16, i16),
+    /// The current text attributes.
+    pub attributes: u16,
+    /// The largest window the display allows.
+    pub maximum_window_size: (i16, i16),
+    /// The popup text attributes.
+    pub popup_attributes: u16,
+    /// Whether full-screen mode is supported.
+    pub fullscreen_supported: bool,
+    /// The 16 console colors.
+    pub color_table: [u32; 16],
 }
 
 /// The host routines the dispatchers call, upstream's `IApiRoutines`.
@@ -138,6 +161,25 @@ pub trait IApiRoutines {
 
     /// `SetConsoleTextAttributeImpl`.
     fn set_console_text_attribute(&mut self, screen: &mut ScreenInformation, attributes: u16) -> HResult;
+
+    /// `GetConsoleScreenBufferInfoExImpl`.
+    fn get_console_screen_buffer_info(&mut self, screen: &ScreenInformation) -> ConsoleScreenBufferInfoEx;
+
+    /// `SetConsoleScreenBufferInfoExImpl`.
+    fn set_console_screen_buffer_info(
+        &mut self,
+        screen: &mut ScreenInformation,
+        info: &ConsoleScreenBufferInfoEx,
+    ) -> HResult;
+
+    /// `SetConsoleScreenBufferSizeImpl`.
+    fn set_console_screen_buffer_size(&mut self, screen: &mut ScreenInformation, size: (i16, i16)) -> HResult;
+
+    /// `SetConsoleCursorPositionImpl`.
+    fn set_console_cursor_position(&mut self, screen: &mut ScreenInformation, position: (i16, i16)) -> HResult;
+
+    /// `GetLargestConsoleWindowSizeImpl`.
+    fn get_largest_console_window_size(&mut self, screen: &ScreenInformation) -> (i16, i16);
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -649,6 +691,188 @@ pub fn server_set_console_text_attribute(routines: &mut dyn IApiRoutines, messag
     (routines.set_console_text_attribute(&mut screen, attributes), false)
 }
 
+/// A wire `COORD` from a cell pair.
+const fn coord(position: (i16, i16)) -> Coord {
+    Coord {
+        x: position.0,
+        y: position.1,
+    }
+}
+
+/// `ServerGetConsoleScreenBufferInfo`.
+pub fn server_get_console_screen_buffer_info(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_READ) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    // Upstream waits for a ConPTY cursor synchronization here when the buffer
+    // asks for it; the port's frame loop owns that synchronization, so the
+    // server has nothing to wait on.
+    let info = {
+        let screen = object.screen().borrow();
+        routines.get_console_screen_buffer_info(&screen)
+    };
+
+    let body = message.screen_buffer_info_mut();
+    body.size = coord(info.size);
+    body.cursor_position = coord(info.cursor_position);
+    body.scroll_position = Coord {
+        x: info.window.0,
+        y: info.window.1,
+    };
+    body.current_window_size = Coord {
+        x: info.window.2.wrapping_sub(info.window.0),
+        y: info.window.3.wrapping_sub(info.window.1),
+    };
+    body.attributes = info.attributes;
+    body.maximum_window_size = coord(info.maximum_window_size);
+    body.popup_attributes = info.popup_attributes;
+    body.fullscreen_supported = u8::from(info.fullscreen_supported);
+    body.color_table = info.color_table;
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerSetConsoleScreenBufferInfo`.
+pub fn server_set_console_screen_buffer_info(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let request = message.screen_buffer_info();
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_get_console_screen_buffer_info`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let info = ConsoleScreenBufferInfoEx {
+        size: (request.size.x, request.size.y),
+        cursor_position: (request.cursor_position.x, request.cursor_position.y),
+        window: (
+            request.scroll_position.x,
+            request.scroll_position.y,
+            request.scroll_position.x.wrapping_add(request.current_window_size.x),
+            request.scroll_position.y.wrapping_add(request.current_window_size.y),
+        ),
+        attributes: request.attributes,
+        maximum_window_size: (request.maximum_window_size.x, request.maximum_window_size.y),
+        popup_attributes: request.popup_attributes,
+        fullscreen_supported: request.fullscreen_supported != 0,
+        color_table: request.color_table,
+    };
+
+    let mut screen = object.screen().borrow_mut();
+    (routines.set_console_screen_buffer_info(&mut screen, &info), false)
+}
+
+/// `ServerSetConsoleScreenBufferSize`.
+pub fn server_set_console_screen_buffer_size(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let size = message.set_screen_buffer_size().size;
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_get_console_screen_buffer_info`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let mut screen = object.screen().borrow_mut();
+    (
+        routines.set_console_screen_buffer_size(&mut screen, (size.x, size.y)),
+        false,
+    )
+}
+
+/// `ServerSetConsoleCursorPosition`.
+pub fn server_set_console_cursor_position(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let position = message.set_cursor_position().cursor_position;
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_get_console_screen_buffer_info`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let mut screen = object.screen().borrow_mut();
+    (
+        routines.set_console_cursor_position(&mut screen, (position.x, position.y)),
+        false,
+    )
+}
+
+/// `ServerGetLargestConsoleWindowSize`.
+pub fn server_get_largest_console_window_size(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_get_console_screen_buffer_info`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    // Upstream resolves the buffer with write access even for this query.
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let size = {
+        let screen = object.screen().borrow();
+        routines.get_largest_console_window_size(&screen)
+    };
+    message.largest_window_size_mut().size = coord(size);
+
+    (HResult::S_OK, false)
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -717,6 +941,11 @@ mod tests {
         set_cursor_result: HResult,
         attribute: Option<u16>,
         set_attribute_result: HResult,
+        screen_info: ConsoleScreenBufferInfoEx,
+        set_screen_info: Option<ConsoleScreenBufferInfoEx>,
+        set_screen_size: Option<(i16, i16)>,
+        set_cursor_position: Option<(i16, i16)>,
+        largest_window: (i16, i16),
     }
 
     impl RecordingRoutines {
@@ -866,6 +1095,33 @@ mod tests {
         fn set_console_text_attribute(&mut self, _: &mut ScreenInformation, attributes: u16) -> HResult {
             self.attribute = Some(attributes);
             self.set_attribute_result
+        }
+
+        fn get_console_screen_buffer_info(&mut self, _: &ScreenInformation) -> ConsoleScreenBufferInfoEx {
+            self.screen_info
+        }
+
+        fn set_console_screen_buffer_info(
+            &mut self,
+            _: &mut ScreenInformation,
+            info: &ConsoleScreenBufferInfoEx,
+        ) -> HResult {
+            self.set_screen_info = Some(*info);
+            HResult::S_OK
+        }
+
+        fn set_console_screen_buffer_size(&mut self, _: &mut ScreenInformation, size: (i16, i16)) -> HResult {
+            self.set_screen_size = Some(size);
+            HResult::S_OK
+        }
+
+        fn set_console_cursor_position(&mut self, _: &mut ScreenInformation, position: (i16, i16)) -> HResult {
+            self.set_cursor_position = Some(position);
+            HResult::S_OK
+        }
+
+        fn get_largest_console_window_size(&mut self, _: &ScreenInformation) -> (i16, i16) {
+            self.largest_window
         }
     }
 
@@ -1400,6 +1656,115 @@ mod tests {
         assert_eq!(status, HResult::S_OK);
         assert_eq!(routines.attribute, Some(0x001f));
     }
+
+    #[test]
+    fn the_screen_buffer_info_is_reported() {
+        let (_device, mut message) = output_message(crate::object_handle::GENERIC_READ);
+        let mut routines = RecordingRoutines {
+            screen_info: ConsoleScreenBufferInfoEx {
+                size: (80, 25),
+                cursor_position: (3, 4),
+                window: (0, 0, 79, 24),
+                attributes: 0x0007,
+                maximum_window_size: (120, 50),
+                popup_attributes: 0x00f5,
+                fullscreen_supported: true,
+                color_table: std::array::from_fn(|index| index as u32),
+            },
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_screen_buffer_info(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        let body = message.screen_buffer_info();
+        assert_eq!((body.size.x, body.size.y), (80, 25));
+        assert_eq!((body.cursor_position.x, body.cursor_position.y), (3, 4));
+        assert_eq!((body.scroll_position.x, body.scroll_position.y), (0, 0));
+        assert_eq!((body.current_window_size.x, body.current_window_size.y), (79, 24));
+        assert_eq!(body.attributes, 0x0007);
+        assert_eq!((body.maximum_window_size.x, body.maximum_window_size.y), (120, 50));
+        assert_eq!(body.popup_attributes, 0x00f5);
+        assert_eq!(body.fullscreen_supported, 1);
+        assert_eq!(body.color_table[1], 1);
+    }
+
+    #[test]
+    fn the_screen_buffer_info_is_stored() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        {
+            let body = message.screen_buffer_info_mut();
+            body.size = Coord { x: 100, y: 40 };
+            body.cursor_position = Coord { x: 5, y: 6 };
+            body.scroll_position = Coord { x: 1, y: 2 };
+            body.current_window_size = Coord { x: 79, y: 24 };
+            body.attributes = 0x0007;
+            body.maximum_window_size = Coord { x: 120, y: 50 };
+            body.popup_attributes = 0x00f5;
+            body.fullscreen_supported = 1;
+            body.color_table[0] = 42;
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_screen_buffer_info(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        let Some(info) = routines.set_screen_info else {
+            panic!("the host routine was called");
+        };
+        assert_eq!(info.size, (100, 40));
+        assert_eq!(info.cursor_position, (5, 6));
+        assert_eq!(info.window, (1, 2, 80, 26));
+        assert_eq!(info.attributes, 0x0007);
+        assert_eq!(info.maximum_window_size, (120, 50));
+        assert_eq!(info.popup_attributes, 0x00f5);
+        assert!(info.fullscreen_supported);
+        assert_eq!(info.color_table[0], 42);
+    }
+
+    #[test]
+    fn the_screen_buffer_size_is_stored() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        message.set_screen_buffer_size_mut().size = Coord { x: 100, y: 40 };
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_screen_buffer_size(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.set_screen_size, Some((100, 40)));
+    }
+
+    #[test]
+    fn the_cursor_position_is_stored() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        message.set_cursor_position_mut().cursor_position = Coord { x: 5, y: 6 };
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_cursor_position(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.set_cursor_position, Some((5, 6)));
+    }
+
+    #[test]
+    fn the_largest_window_size_is_reported() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        let mut routines = RecordingRoutines {
+            largest_window: (120, 50),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_largest_console_window_size(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(
+            (
+                message.largest_window_size().size.x,
+                message.largest_window_size().size.y
+            ),
+            (120, 50)
+        );
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -1542,6 +1907,30 @@ mod read_tests {
 
         fn set_console_text_attribute(&mut self, _: &mut ScreenInformation, _: u16) -> HResult {
             HResult::S_OK
+        }
+
+        fn get_console_screen_buffer_info(&mut self, _: &ScreenInformation) -> ConsoleScreenBufferInfoEx {
+            ConsoleScreenBufferInfoEx::default()
+        }
+
+        fn set_console_screen_buffer_info(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: &ConsoleScreenBufferInfoEx,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_screen_buffer_size(&mut self, _: &mut ScreenInformation, _: (i16, i16)) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_cursor_position(&mut self, _: &mut ScreenInformation, _: (i16, i16)) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_largest_console_window_size(&mut self, _: &ScreenInformation) -> (i16, i16) {
+            (0, 0)
         }
     }
 

@@ -37,7 +37,8 @@ use crate::console_abi::conmsgl1::{
     ConsoleReadConsoleMsg, ConsoleWriteConsoleMsg,
 };
 use crate::console_abi::conmsgl2::{
-    ConsoleCreateScreenBufferMsg, ConsoleGetCursorInfoMsg, ConsoleMsgBodyL2, ConsoleSetCursorInfoMsg,
+    ConsoleCreateScreenBufferMsg, ConsoleGetCursorInfoMsg, ConsoleGetLargestWindowSizeMsg, ConsoleMsgBodyL2,
+    ConsoleScreenBufferInfoMsg, ConsoleSetCursorInfoMsg, ConsoleSetCursorPositionMsg, ConsoleSetScreenBufferSizeMsg,
     ConsoleSetTextAttributeMsg, ConsoleSetcpMsg,
 };
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
@@ -361,6 +362,64 @@ impl ApiMessage {
     pub fn set_text_attribute_mut(&mut self) -> &mut ConsoleSetTextAttributeMsg {
         // SAFETY: as `set_console_cp`.
         unsafe { &mut self.packet.payload.message.body.l2.set_console_text_attribute }
+    }
+
+    /// The `GetConsoleScreenBufferInfo` / `SetConsoleScreenBufferInfo` body.
+    #[allow(unsafe_code)]
+    pub fn screen_buffer_info(&self) -> ConsoleScreenBufferInfoMsg {
+        // SAFETY: the header names the arm, and the packet is zeroed then filled
+        // by the driver.
+        unsafe { self.packet.payload.message.body.l2.get_console_screen_buffer_info }
+    }
+
+    /// The `GetConsoleScreenBufferInfo` / `SetConsoleScreenBufferInfo` body, for
+    /// amending it.
+    #[allow(unsafe_code)]
+    pub fn screen_buffer_info_mut(&mut self) -> &mut ConsoleScreenBufferInfoMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.get_console_screen_buffer_info }
+    }
+
+    /// The `SetConsoleScreenBufferSize` body.
+    #[allow(unsafe_code)]
+    pub fn set_screen_buffer_size(&self) -> ConsoleSetScreenBufferSizeMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.set_console_screen_buffer_size }
+    }
+
+    /// The `SetConsoleScreenBufferSize` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_screen_buffer_size_mut(&mut self) -> &mut ConsoleSetScreenBufferSizeMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.set_console_screen_buffer_size }
+    }
+
+    /// The `SetConsoleCursorPosition` body.
+    #[allow(unsafe_code)]
+    pub fn set_cursor_position(&self) -> ConsoleSetCursorPositionMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.set_console_cursor_position }
+    }
+
+    /// The `SetConsoleCursorPosition` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_cursor_position_mut(&mut self) -> &mut ConsoleSetCursorPositionMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.set_console_cursor_position }
+    }
+
+    /// The `GetLargestConsoleWindowSize` body.
+    #[allow(unsafe_code)]
+    pub fn largest_window_size(&self) -> ConsoleGetLargestWindowSizeMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.get_largest_console_window_size }
+    }
+
+    /// The `GetLargestConsoleWindowSize` body, for amending the reply.
+    #[allow(unsafe_code)]
+    pub fn largest_window_size_mut(&mut self) -> &mut ConsoleGetLargestWindowSizeMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.get_largest_console_window_size }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.
