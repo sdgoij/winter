@@ -1339,11 +1339,24 @@ data first, so the layouts are pinned by tests before any FFI is written.
   dispatchers, the delegation state and the current screen objects they need,
   and `take_handoff` for the caller's loop to relay and exit. `IoRoutines` now
   takes `&mut self`
-  - Not ported: the IO loop itself (reading the driver, completing replies,
-    the input event), which remains the application's
-- [ ] the accessibility notifier — `NotifyWinEvent`/UIA, the server's remaining
-  unported block. The IO thread and its events, the VT I/O object and
-  `StartConsoleForCmdLine`'s child process are the application and pty layer's
+  - Not ported: the input event and the wait queue's completion thread, which
+    remain the application's
+- [x] `crates/server/src/console_loop.rs` — `ConsoleIoThread`: read a driver IO,
+  route it through `IoSorter`, write and complete the reply, and repeat until a
+  disconnect or a delegation handoff; `IoLoopExit` reports which. The port
+  completes through `CompleteIo` rather than handing the reply to the next read
+  - Not ported: `HostSignalInputThread`, the relay a handoff's caller runs
+- [x] `crates/host/src/accessibility_notifier.rs` — `AccessibilityNotifier`, the
+  batched MSAA/UIA state (region union, accumulated scroll deltas, caret moved
+  by buffer scrolls, enable/delay rules) with `flush` returning the events to
+  raise
+  - Not ported: the threadpool timer, `NotifyWinEvent`,
+    `ConsoleControl(ConsoleSetCaretInfo)` and `UiaRaiseAutomationEvent`, which
+    the window layer owning the `HWND` and UIA provider performs; `delay` tells
+    it whether to batch. The `UPDATE_SIMPLE` char/attr lookup and the caret's
+    screen rectangle need the active buffer and stay with the caller
+- [ ] the VT I/O object and `StartConsoleForCmdLine`'s child process, the
+  application and pty layer's
 
 ### Cross-Platform PTY Abstraction
 

@@ -47,6 +47,8 @@
 //!   to its delegation target (Windows, `conhost`)
 //! - [`console_io`] — `ConsoleIo`, the production `IoRoutines` implementation a
 //!   console host's IO loop drives (Windows, `conhost`)
+//! - [`console_loop`] — the IO loop itself: read a driver request, serve it and
+//!   complete it until a handoff or a disconnect (Windows, `conhost`)
 //! - [`pty`] — the pty façade: `PtySize`, `PtyCommand` and the platform `Pty`
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client, and
 //!   `IDeviceComm`, the console driver endpoint
@@ -71,6 +73,9 @@ pub mod console_handoff;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod console_io;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod console_loop;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod device_handle;

@@ -64,7 +64,9 @@ pub struct ConsoleIo<'a> {
     pub screen_buffers: &'a mut dyn ScreenBufferFactory,
     /// The host routines a disconnect calls.
     pub io_host: &'a mut dyn IoHostRoutines,
-    handoff: Option<HandoffSuccess>,
+    /// The handoff the last connect produced. Start it as `None` and take it
+    /// with [`ConsoleIo::take_handoff`]; the connect routine sets it.
+    pub handoff: Option<HandoffSuccess>,
 }
 
 impl ConsoleIo<'_> {
