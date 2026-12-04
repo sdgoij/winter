@@ -38,9 +38,9 @@ use crate::console_abi::conmsgl1::{
 };
 use crate::console_abi::conmsgl2::{
     ConsoleCreateScreenBufferMsg, ConsoleFillConsoleOutputMsg, ConsoleGetCursorInfoMsg, ConsoleGetLargestWindowSizeMsg,
-    ConsoleMsgBodyL2, ConsoleScreenBufferInfoMsg, ConsoleScrollScreenBufferMsg, ConsoleSetCursorInfoMsg,
-    ConsoleSetCursorPositionMsg, ConsoleSetScreenBufferSizeMsg, ConsoleSetTextAttributeMsg, ConsoleSetWindowInfoMsg,
-    ConsoleSetcpMsg, ConsoleWriteConsoleInputMsg,
+    ConsoleMsgBodyL2, ConsoleReadConsoleOutputStringMsg, ConsoleScreenBufferInfoMsg, ConsoleScrollScreenBufferMsg,
+    ConsoleSetCursorInfoMsg, ConsoleSetCursorPositionMsg, ConsoleSetScreenBufferSizeMsg, ConsoleSetTextAttributeMsg,
+    ConsoleSetWindowInfoMsg, ConsoleSetcpMsg, ConsoleWriteConsoleInputMsg, ConsoleWriteConsoleOutputStringMsg,
 };
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
 use crate::device_comm::IDeviceComm;
@@ -515,6 +515,34 @@ impl ApiMessage {
     pub fn write_console_input_mut(&mut self) -> &mut ConsoleWriteConsoleInputMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l2.write_console_input }
+    }
+
+    /// The `ReadConsoleOutputString` body.
+    #[allow(unsafe_code)]
+    pub fn read_console_output_string(&self) -> ConsoleReadConsoleOutputStringMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.read_console_output_string }
+    }
+
+    /// The `ReadConsoleOutputString` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn read_console_output_string_mut(&mut self) -> &mut ConsoleReadConsoleOutputStringMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.read_console_output_string }
+    }
+
+    /// The `WriteConsoleOutputString` body.
+    #[allow(unsafe_code)]
+    pub fn write_console_output_string(&self) -> ConsoleWriteConsoleOutputStringMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.write_console_output_string }
+    }
+
+    /// The `WriteConsoleOutputString` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn write_console_output_string_mut(&mut self) -> &mut ConsoleWriteConsoleOutputStringMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.write_console_output_string }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

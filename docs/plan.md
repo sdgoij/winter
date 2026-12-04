@@ -1235,7 +1235,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `ServerWriteConsoleInput` — the request's `INPUT_RECORD` payload through
   the wire codec, the `CanWriteInputBuffer` policy, and the wide/narrow host
   routines
-- [ ] the rest of layer 2 (read/write output, titles, Ctrl events),
+- [x] `ServerReadConsoleOutputString` and `ServerWriteConsoleOutputString` — the
+  attribute, wide and narrow string arms, with the reply trimmed to the read
+  count and the consumed count reported after a partial write
+- [ ] the rest of layer 2 (region read/write, titles, Ctrl events),
   layer 3, `IoDispatchers`' connect/disconnect, and `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction

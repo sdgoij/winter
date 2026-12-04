@@ -267,6 +267,63 @@ pub trait IApiRoutines {
         written: &mut usize,
         append: bool,
     ) -> HResult;
+
+    /// `ReadConsoleOutputAttributeImpl`. Fills `buffer` with cell attributes and
+    /// reports how many it wrote.
+    fn read_console_output_attribute(
+        &mut self,
+        screen: &ScreenInformation,
+        position: (i16, i16),
+        buffer: &mut [u16],
+        written: &mut usize,
+    ) -> HResult;
+
+    /// `ReadConsoleOutputCharacterWImpl`. Fills `buffer` with code units and
+    /// reports how many it wrote.
+    fn read_console_output_character_w(
+        &mut self,
+        screen: &ScreenInformation,
+        position: (i16, i16),
+        buffer: &mut [u16],
+        written: &mut usize,
+    ) -> HResult;
+
+    /// `ReadConsoleOutputCharacterAImpl`.
+    fn read_console_output_character_a(
+        &mut self,
+        screen: &ScreenInformation,
+        position: (i16, i16),
+        buffer: &mut [u8],
+        written: &mut usize,
+    ) -> HResult;
+
+    /// `WriteConsoleOutputCharacterAImpl`. Writes `text` and reports how many
+    /// characters it consumed.
+    fn write_console_output_character_a(
+        &mut self,
+        screen: &mut ScreenInformation,
+        text: &[u8],
+        position: (i16, i16),
+        used: &mut usize,
+    ) -> HResult;
+
+    /// `WriteConsoleOutputCharacterWImpl`.
+    fn write_console_output_character_w(
+        &mut self,
+        screen: &mut ScreenInformation,
+        text: &[u16],
+        position: (i16, i16),
+        used: &mut usize,
+    ) -> HResult;
+
+    /// `WriteConsoleOutputAttributeImpl`.
+    fn write_console_output_attribute(
+        &mut self,
+        screen: &mut ScreenInformation,
+        attributes: &[u16],
+        position: (i16, i16),
+        used: &mut usize,
+    ) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -1160,6 +1217,162 @@ pub fn server_write_console_input(routines: &mut dyn IApiRoutines, message: &mut
     (status, false)
 }
 
+/// `ServerReadConsoleOutputString`. Reads attributes or characters back into the
+/// reply buffer. `NumRecords` counts the chosen element; the reply length is the
+/// whole buffer, which the client trims.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_read_console_output_string(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.read_console_output_string();
+    message.read_console_output_string_mut().num_records = 0;
+
+    let Some(process) = message.get_process_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver holds the process pointer until the client disconnects.
+    if !unsafe { (*process.as_ptr()).get_policy() }.can_read_output_buffer() {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_READ) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let capacity = match message.get_output_buffer() {
+        Ok(buffer) => buffer.len(),
+        Err(status) => return (status, false),
+    };
+    let position = (request.read_coord.x, request.read_coord.y);
+
+    let mut written = 0usize;
+    let status = match request.string_type {
+        CONSOLE_ATTRIBUTE => {
+            let mut units = vec![0u16; capacity / 2];
+            let status = {
+                let screen = object.screen().borrow();
+                routines.read_console_output_attribute(&screen, position, &mut units, &mut written)
+            };
+            if status.is_success() {
+                write_units(message, &units, written);
+            }
+            status
+        }
+        CONSOLE_REAL_UNICODE | CONSOLE_FALSE_UNICODE => {
+            let mut units = vec![0u16; capacity / 2];
+            let status = {
+                let screen = object.screen().borrow();
+                routines.read_console_output_character_w(&screen, position, &mut units, &mut written)
+            };
+            if status.is_success() {
+                write_units(message, &units, written);
+            }
+            status
+        }
+        CONSOLE_ASCII => {
+            let mut bytes = vec![0u8; capacity];
+            let status = {
+                let screen = object.screen().borrow();
+                routines.read_console_output_character_a(&screen, position, &mut bytes, &mut written)
+            };
+            if status.is_success()
+                && let Ok(buffer) = message.get_output_buffer()
+            {
+                let count = written.min(bytes.len());
+                buffer[..count].copy_from_slice(&bytes[..count]);
+            }
+            status
+        }
+        _ => return (HResult::E_INVALIDARG, false),
+    };
+
+    if !status.is_success() {
+        return (status, false);
+    }
+
+    message.read_console_output_string_mut().num_records = u32::try_from(written).unwrap_or(u32::MAX);
+    message.set_reply_information(capacity);
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerWriteConsoleOutputString`. Writes characters or attributes and reports
+/// how many elements it consumed, including after a partial write.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_write_console_output_string(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let request = message.write_console_output_string();
+    message.write_console_output_string_mut().num_records = 0;
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let position = (request.write_coord.x, request.write_coord.y);
+    let mut used = 0usize;
+    let status = {
+        let payload = match message.get_input_buffer() {
+            Ok(payload) => payload,
+            Err(status) => return (status, false),
+        };
+
+        match request.string_type {
+            CONSOLE_ASCII => {
+                let mut screen = object.screen().borrow_mut();
+                routines.write_console_output_character_a(&mut screen, payload, position, &mut used)
+            }
+            CONSOLE_REAL_UNICODE | CONSOLE_FALSE_UNICODE => {
+                let text = decode_utf16(payload);
+                let mut screen = object.screen().borrow_mut();
+                routines.write_console_output_character_w(&mut screen, &text, position, &mut used)
+            }
+            CONSOLE_ATTRIBUTE => {
+                let attributes = decode_utf16(payload);
+                let mut screen = object.screen().borrow_mut();
+                routines.write_console_output_attribute(&mut screen, &attributes, position, &mut used)
+            }
+            _ => return (HResult::E_INVALIDARG, false),
+        }
+    };
+
+    message.write_console_output_string_mut().num_records = u32::try_from(used).unwrap_or(u32::MAX);
+
+    (status, false)
+}
+
+/// Writes `units` little-endian, two bytes each, into the reply buffer.
+#[cfg(all(windows, feature = "conhost"))]
+fn write_units(message: &mut ApiMessage, units: &[u16], written: usize) {
+    if let Ok(buffer) = message.get_output_buffer() {
+        let count = written.min(units.len());
+        for (chunk, unit) in buffer.as_chunks_mut::<2>().0.iter_mut().zip(&units[..count]) {
+            *chunk = unit.to_le_bytes();
+        }
+    }
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -1252,11 +1465,29 @@ mod tests {
         written_input_unicode: bool,
         write_input_written: usize,
         write_input_status: HResult,
+        read_attribute: Option<((i16, i16), usize)>,
+        read_character_w: Option<((i16, i16), usize)>,
+        read_character_a: Option<((i16, i16), usize)>,
+        read_units: Vec<u16>,
+        read_bytes: Vec<u8>,
+        string_read_written: usize,
+        string_status: HResult,
+        written_char_a: Option<(Vec<u8>, (i16, i16))>,
+        written_char_w: Option<(Vec<u16>, (i16, i16))>,
+        written_attributes: Option<(Vec<u16>, (i16, i16))>,
+        string_used: usize,
     }
 
     impl RecordingRoutines {
         fn result(&self) -> ConsoleApiResult {
             self.result.unwrap_or(ConsoleApiResult::Done)
+        }
+
+        /// Fills `buffer` with the units a read should report and sets `written`.
+        fn fill_units(&self, buffer: &mut [u16], written: &mut usize) {
+            let count = self.string_read_written.min(buffer.len()).min(self.read_units.len());
+            buffer[..count].copy_from_slice(&self.read_units[..count]);
+            *written = count;
         }
     }
 
@@ -1528,6 +1759,80 @@ mod tests {
             *written = self.write_input_written;
             self.write_input_status
         }
+
+        fn read_console_output_attribute(
+            &mut self,
+            _: &ScreenInformation,
+            position: (i16, i16),
+            buffer: &mut [u16],
+            written: &mut usize,
+        ) -> HResult {
+            self.read_attribute = Some((position, buffer.len()));
+            self.fill_units(buffer, written);
+            self.string_status
+        }
+
+        fn read_console_output_character_w(
+            &mut self,
+            _: &ScreenInformation,
+            position: (i16, i16),
+            buffer: &mut [u16],
+            written: &mut usize,
+        ) -> HResult {
+            self.read_character_w = Some((position, buffer.len()));
+            self.fill_units(buffer, written);
+            self.string_status
+        }
+
+        fn read_console_output_character_a(
+            &mut self,
+            _: &ScreenInformation,
+            position: (i16, i16),
+            buffer: &mut [u8],
+            written: &mut usize,
+        ) -> HResult {
+            self.read_character_a = Some((position, buffer.len()));
+            let count = self.string_read_written.min(buffer.len()).min(self.read_bytes.len());
+            buffer[..count].copy_from_slice(&self.read_bytes[..count]);
+            *written = count;
+            self.string_status
+        }
+
+        fn write_console_output_character_a(
+            &mut self,
+            _: &mut ScreenInformation,
+            text: &[u8],
+            position: (i16, i16),
+            used: &mut usize,
+        ) -> HResult {
+            self.written_char_a = Some((text.to_vec(), position));
+            *used = self.string_used;
+            self.string_status
+        }
+
+        fn write_console_output_character_w(
+            &mut self,
+            _: &mut ScreenInformation,
+            text: &[u16],
+            position: (i16, i16),
+            used: &mut usize,
+        ) -> HResult {
+            self.written_char_w = Some((text.to_vec(), position));
+            *used = self.string_used;
+            self.string_status
+        }
+
+        fn write_console_output_attribute(
+            &mut self,
+            _: &mut ScreenInformation,
+            attributes: &[u16],
+            position: (i16, i16),
+            used: &mut usize,
+        ) -> HResult {
+            self.written_attributes = Some((attributes.to_vec(), position));
+            *used = self.string_used;
+            self.string_status
+        }
     }
 
     struct Fixture {
@@ -1709,7 +2014,17 @@ mod tests {
     }
 
     fn output_message(access: u32) -> (Rc<TestDevice>, ApiMessage) {
-        let device = Rc::new(TestDevice::default());
+        output_message_with_process(access, u32::MAX, &[])
+    }
+
+    fn output_message_with_process(access: u32, process_id: u32, payload: &[u8]) -> (Rc<TestDevice>, ApiMessage) {
+        #[cfg(not(all(windows, feature = "conhost")))]
+        let _ = process_id;
+
+        let device = Rc::new(TestDevice {
+            payload: payload.to_vec(),
+            ..TestDevice::default()
+        });
         let output = ConsoleOutputObject::create(Rc::new(RefCell::new(ScreenInformation::new(
             80,
             25,
@@ -1726,10 +2041,11 @@ mod tests {
         let mut message = ApiMessage::new(device.clone());
         message.packet.descriptor.object = id;
         message.packet.descriptor.output_size = 40;
+        message.packet.descriptor.input_size = payload.len() as u32;
 
         #[cfg(all(windows, feature = "conhost"))]
         {
-            let process: ConsoleProcessHandle<ClientObject> = ConsoleProcessHandle::new(u32::MAX, 1, 1);
+            let process: ConsoleProcessHandle<ClientObject> = ConsoleProcessHandle::new(process_id, 1, 1);
             let process_pointer = Box::into_raw(Box::new(process));
             message.packet.descriptor.process = device.put_handle(process_pointer.cast());
         }
@@ -2500,6 +2816,224 @@ mod tests {
         assert_eq!(status, HResult::E_ACCESSDENIED);
         assert!(routines.written_input.is_none());
     }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn reading_output_attributes_fills_the_reply() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        {
+            let body = message.read_console_output_string_mut();
+            body.string_type = CONSOLE_ATTRIBUTE;
+            body.read_coord = Coord { x: 2, y: 3 };
+        }
+        let mut routines = RecordingRoutines {
+            read_units: vec![0x0007, 0x0010],
+            string_read_written: 2,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_read_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.read_console_output_string().num_records, 2);
+        assert_eq!(message.complete.io_status.information, 40);
+        assert_eq!(routines.read_attribute, Some(((2, 3), 20)));
+        assert_eq!(&message.output_buffer().unwrap()[..4], &[0x07, 0x00, 0x10, 0x00]);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn reading_output_characters_wide_reports_units() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        message.read_console_output_string_mut().string_type = CONSOLE_REAL_UNICODE;
+        let mut routines = RecordingRoutines {
+            read_units: vec![u32::from('H') as u16, u32::from('i') as u16],
+            string_read_written: 2,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_read_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.read_console_output_string().num_records, 2);
+        assert_eq!(routines.read_character_w, Some(((0, 0), 20)));
+        assert_eq!(&message.output_buffer().unwrap()[..4], &[b'H', 0, b'i', 0]);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn reading_output_characters_narrow_copies_bytes() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        message.read_console_output_string_mut().string_type = CONSOLE_ASCII;
+        let mut routines = RecordingRoutines {
+            read_bytes: b"ab".to_vec(),
+            string_read_written: 2,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_read_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.read_console_output_string().num_records, 2);
+        assert_eq!(routines.read_character_a, Some(((0, 0), 40)));
+        assert_eq!(&message.output_buffer().unwrap()[..2], b"ab");
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn an_unknown_output_string_type_is_invalid() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        message.read_console_output_string_mut().string_type = 99;
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_read_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_INVALIDARG);
+        assert_eq!(message.read_console_output_string().num_records, 0);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn reading_output_from_a_blocked_process_is_denied() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, u32::MAX, &[]);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_read_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+        assert!(routines.read_attribute.is_none());
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn reading_output_without_read_access_is_denied() {
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, std::process::id(), &[]);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_read_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_failed_string_read_leaves_the_count_zero() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        message.read_console_output_string_mut().string_type = CONSOLE_ATTRIBUTE;
+        let mut routines = RecordingRoutines {
+            read_units: vec![0x0007],
+            string_read_written: 1,
+            string_status: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_read_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+        assert_eq!(message.read_console_output_string().num_records, 0);
+        assert_eq!(message.complete.io_status.information, 0);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn writing_output_characters_narrow_passes_the_bytes() {
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, u32::MAX, b"abc");
+        {
+            let body = message.write_console_output_string_mut();
+            body.string_type = CONSOLE_ASCII;
+            body.write_coord = Coord { x: 4, y: 5 };
+        }
+        let mut routines = RecordingRoutines {
+            string_used: 3,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_write_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.write_console_output_string().num_records, 3);
+        assert_eq!(routines.written_char_a, Some((b"abc".to_vec(), (4, 5))));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn writing_output_characters_wide_decodes_units() {
+        let payload: Vec<u8> = "hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, u32::MAX, &payload);
+        message.write_console_output_string_mut().string_type = CONSOLE_REAL_UNICODE;
+        let mut routines = RecordingRoutines {
+            string_used: 2,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_write_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.write_console_output_string().num_records, 2);
+        assert_eq!(
+            routines.written_char_w,
+            Some((vec![u32::from('h') as u16, u32::from('i') as u16], (0, 0)))
+        );
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn writing_output_attributes_decodes_units() {
+        let payload: Vec<u8> = [0x0007u16, 0x0010u16].into_iter().flat_map(u16::to_le_bytes).collect();
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, u32::MAX, &payload);
+        message.write_console_output_string_mut().string_type = CONSOLE_ATTRIBUTE;
+        let mut routines = RecordingRoutines {
+            string_used: 2,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_write_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.write_console_output_string().num_records, 2);
+        assert_eq!(routines.written_attributes, Some((vec![0x0007, 0x0010], (0, 0))));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn an_unknown_output_write_type_is_invalid() {
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, u32::MAX, &[]);
+        message.write_console_output_string_mut().string_type = 99;
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_write_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_INVALIDARG);
+        assert_eq!(message.write_console_output_string().num_records, 0);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_partial_output_write_reports_its_count() {
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, u32::MAX, b"abc");
+        message.write_console_output_string_mut().string_type = CONSOLE_ASCII;
+        let mut routines = RecordingRoutines {
+            string_used: 1,
+            string_status: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_write_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+        assert_eq!(message.write_console_output_string().num_records, 1);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn writing_output_without_write_access_is_denied() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_write_console_output_string(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -2737,6 +3271,66 @@ mod read_tests {
         }
 
         fn write_console_input_a(&mut self, _: &mut InputBuffer, _: &[InputRecord], _: &mut usize, _: bool) -> HResult {
+            HResult::S_OK
+        }
+
+        fn read_console_output_attribute(
+            &mut self,
+            _: &ScreenInformation,
+            _: (i16, i16),
+            _: &mut [u16],
+            _: &mut usize,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn read_console_output_character_w(
+            &mut self,
+            _: &ScreenInformation,
+            _: (i16, i16),
+            _: &mut [u16],
+            _: &mut usize,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn read_console_output_character_a(
+            &mut self,
+            _: &ScreenInformation,
+            _: (i16, i16),
+            _: &mut [u8],
+            _: &mut usize,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn write_console_output_character_a(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: &[u8],
+            _: (i16, i16),
+            _: &mut usize,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn write_console_output_character_w(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: &[u16],
+            _: (i16, i16),
+            _: &mut usize,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn write_console_output_attribute(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: &[u16],
+            _: (i16, i16),
+            _: &mut usize,
+        ) -> HResult {
             HResult::S_OK
         }
     }
