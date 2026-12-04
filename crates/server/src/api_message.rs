@@ -47,8 +47,9 @@ use crate::console_abi::conmsgl2::{
 use crate::console_abi::conmsgl3::{
     ConsoleAddAliasMsg, ConsoleCurrentFontMsg, ConsoleExpungeCommandHistoryMsg, ConsoleGetAliasExesLengthMsg,
     ConsoleGetAliasExesMsg, ConsoleGetAliasMsg, ConsoleGetAliasesLengthMsg, ConsoleGetAliasesMsg,
-    ConsoleGetCommandHistoryLengthMsg, ConsoleGetCommandHistoryMsg, ConsoleGetDisplayModeMsg, ConsoleGetFontSizeMsg,
-    ConsoleHistoryMsg, ConsoleMsgBodyL3, ConsoleSetDisplayModeMsg, ConsoleSetNumberOfCommandsMsg,
+    ConsoleGetCommandHistoryLengthMsg, ConsoleGetCommandHistoryMsg, ConsoleGetConsoleProcessListMsg,
+    ConsoleGetDisplayModeMsg, ConsoleGetFontSizeMsg, ConsoleHistoryMsg, ConsoleMsgBodyL3, ConsoleSetDisplayModeMsg,
+    ConsoleSetNumberOfCommandsMsg,
 };
 use crate::device_comm::IDeviceComm;
 use crate::object_handle::ConsoleHandleData;
@@ -844,6 +845,34 @@ impl ApiMessage {
     pub fn set_console_history_mut(&mut self) -> &mut ConsoleHistoryMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l3.set_console_history }
+    }
+
+    /// The `GetConsoleProcessList` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_process_list(&self) -> ConsoleGetConsoleProcessListMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_process_list }
+    }
+
+    /// The `GetConsoleProcessList` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_process_list_mut(&mut self) -> &mut ConsoleGetConsoleProcessListMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_process_list }
+    }
+
+    /// The `SetCurrentConsoleFont` body.
+    #[allow(unsafe_code)]
+    pub fn set_current_console_font(&self) -> ConsoleCurrentFontMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.set_current_console_font }
+    }
+
+    /// The `SetCurrentConsoleFont` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_current_console_font_mut(&mut self) -> &mut ConsoleCurrentFontMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.set_current_console_font }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

@@ -84,6 +84,11 @@ pub struct ConsoleFontInfoEx {
     pub face_name: [u16; LF_FACESIZE],
 }
 
+impl ConsoleFontInfoEx {
+    /// The `cbSize` the client sends and expects.
+    pub const SIZE: u32 = 84;
+}
+
 /// `CONSOLE_HISTORY_INFO`, as the host hands it over.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ConsoleHistoryInfo {
@@ -533,6 +538,19 @@ pub trait IApiRoutines {
 
     /// `SetConsoleHistoryInfoImpl`.
     fn set_console_history_info(&mut self, info: &ConsoleHistoryInfo) -> HResult;
+
+    /// `ConsoleProcessList::GetProcessList`. Fills `buffer` newest first and
+    /// reports the list's length: `Ok` when the ids fit, `Err` with the needed
+    /// count when they do not.
+    fn get_console_process_list(&mut self, buffer: &mut [u32]) -> Result<usize, usize>;
+
+    /// `SetCurrentConsoleFontExImpl`.
+    fn set_current_console_font(
+        &mut self,
+        screen: &mut ScreenInformation,
+        maximum_window: bool,
+        info: &ConsoleFontInfoEx,
+    ) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -2344,6 +2362,81 @@ pub fn server_set_console_history(routines: &mut dyn IApiRoutines, message: &mut
     (routines.set_console_history_info(&info), false)
 }
 
+/// `ServerGetConsoleProcessList`. The reply names the console's attached
+/// processes newest first; `dwProcessCount` is the capacity on entry and the
+/// list's length on return, as upstream has it.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_process_list(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let capacity = match message.get_output_buffer() {
+        Ok(buffer) => buffer.len(),
+        Err(status) => return (status, false),
+    };
+
+    let mut processes = vec![0u32; capacity / 4];
+    message.get_console_process_list_mut().dw_process_count = u32::try_from(processes.len()).unwrap_or(u32::MAX);
+
+    let count = match routines.get_console_process_list(&mut processes) {
+        Ok(count) => {
+            write_u32s(message, &processes, count);
+            message.set_reply_information(count.saturating_mul(4));
+            count
+        }
+        Err(required) => required,
+    };
+
+    message.get_console_process_list_mut().dw_process_count = u32::try_from(count).unwrap_or(u32::MAX);
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerSetCurrentConsoleFont`. Builds the font description upstream copies
+/// and hands it to the host through the screen buffer's write access.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_set_current_console_font(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.set_current_console_font();
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let info = ConsoleFontInfoEx {
+        cb_size: ConsoleFontInfoEx::SIZE,
+        font_size: (request.font_size.x, request.font_size.y),
+        font_family: request.font_family,
+        font_weight: request.font_weight,
+        face_name: request.face_name,
+        ..ConsoleFontInfoEx::default()
+    };
+
+    let mut screen = object.screen().borrow_mut();
+    (
+        routines.set_current_console_font(&mut screen, request.maximum_window != 0, &info),
+        false,
+    )
+}
+
+/// Writes `values` little-endian, four bytes each, into the reply buffer.
+#[cfg(all(windows, feature = "conhost"))]
+fn write_u32s(message: &mut ApiMessage, values: &[u32], written: usize) {
+    if let Ok(buffer) = message.get_output_buffer() {
+        let count = written.min(values.len());
+        for (chunk, value) in buffer.as_chunks_mut::<4>().0.iter_mut().zip(&values[..count]) {
+            *chunk = value.to_le_bytes();
+        }
+    }
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -2492,6 +2585,9 @@ mod tests {
         history_info: ConsoleHistoryInfo,
         history_set: Option<ConsoleHistoryInfo>,
         history_set_status: HResult,
+        process_list: Vec<u32>,
+        set_font: Option<(bool, ConsoleFontInfoEx)>,
+        set_font_status: HResult,
     }
 
     impl RecordingRoutines {
@@ -3144,6 +3240,25 @@ mod tests {
         fn set_console_history_info(&mut self, info: &ConsoleHistoryInfo) -> HResult {
             self.history_set = Some(*info);
             self.history_set_status
+        }
+
+        fn get_console_process_list(&mut self, buffer: &mut [u32]) -> Result<usize, usize> {
+            let processes = &self.process_list;
+            if buffer.len() < processes.len() {
+                return Err(processes.len());
+            }
+            buffer[..processes.len()].copy_from_slice(processes);
+            Ok(processes.len())
+        }
+
+        fn set_current_console_font(
+            &mut self,
+            _: &mut ScreenInformation,
+            maximum_window: bool,
+            info: &ConsoleFontInfoEx,
+        ) -> HResult {
+            self.set_font = Some((maximum_window, *info));
+            self.set_font_status
         }
     }
 
@@ -5167,6 +5282,84 @@ mod tests {
 
     #[cfg(all(windows, feature = "conhost"))]
     #[test]
+    fn the_process_list_is_written() {
+        let (_device, mut message) = message_with_payload(&[], 20);
+        let mut routines = RecordingRoutines {
+            process_list: vec![11, 22],
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_process_list(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.get_console_process_list().dw_process_count, 2);
+        assert_eq!(message.complete.io_status.information, 8);
+        assert_eq!(
+            message.output_buffer().unwrap()[..8],
+            [11u32.to_le_bytes(), 22u32.to_le_bytes()].concat()
+        );
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_short_process_list_reports_the_needed_count() {
+        let (_device, mut message) = message_with_payload(&[], 4);
+        let mut routines = RecordingRoutines {
+            process_list: vec![11, 22],
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_process_list(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.get_console_process_list().dw_process_count, 2);
+        assert_eq!(message.complete.io_status.information, 0);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn setting_the_current_font_forwards_the_description() {
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, std::process::id(), &[]);
+        let mut face_name = [0u16; LF_FACESIZE];
+        face_name[..8].copy_from_slice(&"Consolas".encode_utf16().collect::<Vec<_>>());
+        {
+            let body = message.set_current_console_font_mut();
+            body.maximum_window = 1;
+            body.font_size = Coord { x: 9, y: 18 };
+            body.font_family = 54;
+            body.font_weight = 400;
+            body.face_name = face_name;
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_current_console_font(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        let Some((maximum, info)) = routines.set_font else {
+            panic!("the host routine was called");
+        };
+        assert!(maximum);
+        assert_eq!(info.cb_size, ConsoleFontInfoEx::SIZE);
+        assert_eq!(info.font_size, (9, 18));
+        assert_eq!(info.font_family, 54);
+        assert_eq!(info.font_weight, 400);
+        assert_eq!(info.face_name, face_name);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_current_font_write_without_write_access_is_denied() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_current_console_font(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+        assert!(routines.set_font.is_none());
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
     fn a_user_io_reaches_the_named_routine_through_the_table() {
         use crate::api_sorter::ApiRoutines as SorterRoutines;
         use crate::api_table::ApiTable;
@@ -5737,6 +5930,14 @@ mod read_tests {
         fn get_console_history_info(&mut self, _: &mut ConsoleHistoryInfo) {}
 
         fn set_console_history_info(&mut self, _: &ConsoleHistoryInfo) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_process_list(&mut self, _: &mut [u32]) -> Result<usize, usize> {
+            Ok(0)
+        }
+
+        fn set_current_console_font(&mut self, _: &mut ScreenInformation, _: bool, _: &ConsoleFontInfoEx) -> HResult {
             HResult::S_OK
         }
     }

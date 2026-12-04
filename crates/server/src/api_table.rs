@@ -129,6 +129,10 @@ impl ApiRoutines for ApiTable<'_> {
             ServerGetConsoleHistory => dispatchers::server_get_console_history(self.routines, message),
             #[cfg(all(windows, feature = "conhost"))]
             ServerSetConsoleHistory => dispatchers::server_set_console_history(self.routines, message),
+            #[cfg(all(windows, feature = "conhost"))]
+            ServerGetConsoleProcessList => dispatchers::server_get_console_process_list(self.routines, message),
+            #[cfg(all(windows, feature = "conhost"))]
+            ServerSetConsoleCurrentFont => dispatchers::server_set_current_console_font(self.routines, message),
 
             _ => (HResult::E_NOTIMPL, false),
         }

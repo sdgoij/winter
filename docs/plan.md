@@ -1258,12 +1258,15 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] layer 3's display mode and history settings — `Set`/`GetConsoleDisplayMode`
   and `Get`/`SetConsoleHistory`, with `ConsoleHistoryInfo` as the host
   `CONSOLE_HISTORY_INFO`
+- [x] layer 3's process list and font write — `GetConsoleProcessList` and
+  `SetCurrentConsoleFont`, the former reporting the needed count when the reply
+  is too small
 - [x] `crates/server/src/api_table.rs` — `ApiTable`, the sorter's entries bound
   to their `server_*` routines, so a validated request reaches its dispatcher;
   a user-defined IO now travels sorter → table → routine end to end
-- [ ] the rest of layer 3 (process list, window and selection info, the
-  remaining font and mouse calls), `IoDispatchers`' connect/disconnect, and
-  `Entrypoints` — what remains
+- [ ] the rest of layer 3 (window and selection info, `GetConsoleFontInfo`,
+  `GetNumberOfConsoleFonts`, `GetConsoleMouseInfo`), `IoDispatchers`'
+  connect/disconnect, and `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction
 
