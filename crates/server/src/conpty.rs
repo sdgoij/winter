@@ -36,6 +36,37 @@ use windows_sys::Win32::System::Threading::{
 use crate::device_comm::DeviceComm;
 use crate::pty::{PtyCommand, PtySize};
 
+#[cfg(feature = "conhost")]
+use std::os::windows::io::OwnedHandle;
+#[cfg(feature = "conhost")]
+use std::rc::Rc;
+
+#[cfg(feature = "conhost")]
+use host::console_arguments::ConsoleArguments;
+#[cfg(feature = "conhost")]
+use host::console_information::ConsoleInformation;
+#[cfg(feature = "conhost")]
+use host::delegation_config::DelegationPair;
+
+#[cfg(feature = "conhost")]
+use crate::condrv_device_comm::ConDrvDeviceComm;
+#[cfg(feature = "conhost")]
+use crate::console_abi::condrv::CdIoServerInformation;
+#[cfg(feature = "conhost")]
+use crate::console_defaults::{DefaultSettings, NoIoHost, NoScreenBuffers, NotImplementedApi};
+#[cfg(feature = "conhost")]
+use crate::console_io::ConsoleIo;
+#[cfg(feature = "conhost")]
+use crate::console_loop::run;
+#[cfg(feature = "conhost")]
+use crate::console_object::ClientObject;
+#[cfg(feature = "conhost")]
+use crate::device_comm::IDeviceComm;
+#[cfg(feature = "conhost")]
+use crate::process_list::ConsoleProcessList;
+#[cfg(feature = "conhost")]
+use windows_sys::Win32::System::Threading::{CreateEventW, PROCESS_ALL_ACCESS};
+
 /// A running client attached to a ConPTY pseudoconsole.
 pub struct Pty {
     /// The write end of the client's input pipe.
@@ -59,6 +90,29 @@ enum Console {
     /// engine forwards sequences it cannot render, which is what carries an
     /// image protocol to the terminal (ADR 055).
     Packed(Packed),
+    /// The console host served by this process itself. The server handle is the
+    /// terminal's own; a thread runs the ported `console_loop` over it.
+    #[cfg(feature = "conhost")]
+    InProcess(InProcess),
+}
+
+/// A console handle moved to the host thread. `HANDLE` is `*mut c_void`, which
+/// is not `Send`; the handle is used only by the thread that owns it.
+#[cfg(feature = "conhost")]
+struct ThreadHandle(HANDLE);
+// SAFETY: every handle is uniquely owned by the thread it is moved into.
+#[cfg(feature = "conhost")]
+unsafe impl Send for ThreadHandle {}
+
+/// The in-process console host: the pty's attribute value and the thread that
+/// serves the server handle.
+#[cfg(feature = "conhost")]
+struct InProcess {
+    /// The `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` value.
+    packed: Packed,
+    /// The host thread. It exits when the server breaks (the last reference
+    /// closes).
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// The ABI `HPCON` points at.
@@ -85,6 +139,8 @@ impl Console {
         match self {
             Console::Inbox(pseudo_console) => *pseudo_console,
             Console::Packed(packed) => std::ptr::from_ref(packed) as HPCON,
+            #[cfg(feature = "conhost")]
+            Console::InProcess(in_process) => std::ptr::from_ref(&in_process.packed) as HPCON,
         }
     }
 
@@ -95,26 +151,9 @@ impl Console {
                 let result = unsafe { ResizePseudoConsole(*pseudo_console, coord(size)) };
                 if result < 0 { Err(hresult_error(result)) } else { Ok(()) }
             }
-            Console::Packed(packed) => {
-                // The host reads three machine integers, not a COORD.
-                let packet = [PTY_SIGNAL_RESIZE_WINDOW, size.cols, size.rows];
-                let mut written = 0u32;
-                // SAFETY: the signal handle is live and owned by the console.
-                let result = unsafe {
-                    WriteFile(
-                        packed.signal,
-                        packet.as_ptr().cast(),
-                        size_of::<[u16; 3]>() as u32,
-                        &mut written,
-                        null_mut(),
-                    )
-                };
-                if result == 0 {
-                    Err(io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            }
+            Console::Packed(packed) => write_resize(packed.signal, size),
+            #[cfg(feature = "conhost")]
+            Console::InProcess(in_process) => write_resize(in_process.packed.signal, size),
         }
     }
 
@@ -136,7 +175,43 @@ impl Console {
                 close(packed.host);
                 packed.host = null_mut();
             }
+            #[cfg(feature = "conhost")]
+            Console::InProcess(in_process) => {
+                close(in_process.packed.signal);
+                in_process.packed.signal = null_mut();
+                close(in_process.packed.reference);
+                in_process.packed.reference = null_mut();
+                close(in_process.packed.host);
+                in_process.packed.host = null_mut();
+                // Detach rather than join: a client still holding the reference
+                // would keep the server (and the thread) alive, and a terminal
+                // close must not block on it. The thread ends when the last
+                // reference closes.
+                let _ = in_process.thread.take();
+            }
         }
+    }
+}
+
+/// Writes the host's three-`u16` resize packet.
+fn write_resize(signal: HANDLE, size: PtySize) -> io::Result<()> {
+    // The host reads three machine integers, not a COORD.
+    let packet = [PTY_SIGNAL_RESIZE_WINDOW, size.cols, size.rows];
+    let mut written = 0u32;
+    // SAFETY: the signal handle is live and owned by the console.
+    let result = unsafe {
+        WriteFile(
+            signal,
+            packet.as_ptr().cast(),
+            size_of::<[u16; 3]>() as u32,
+            &mut written,
+            null_mut(),
+        )
+    };
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }
 
@@ -146,21 +221,15 @@ impl Pty {
         let (input_read, input_write) = create_pipe()?;
         let (output_read, output_write) = create_pipe()?;
 
-        let mut console = match packed_console(size, input_read, output_write) {
-            Ok(Some(console)) => console,
-            // No console host to launch, or it would not start: the inbox
-            // pseudoconsole still runs the session, it just cannot forward an
-            // image sequence (ADR 055).
-            Ok(None) | Err(_) => match inbox_console(size, input_read, output_write) {
-                Ok(console) => console,
-                Err(error) => {
-                    close(input_read);
-                    close(input_write);
-                    close(output_read);
-                    close(output_write);
-                    return Err(error);
-                }
-            },
+        let mut console = match create_console(size, input_read, output_write) {
+            Ok(console) => console,
+            Err(error) => {
+                close(input_read);
+                close(input_write);
+                close(output_read);
+                close(output_write);
+                return Err(error);
+            }
         };
 
         // The console holds its own copies; ours are no longer needed.
@@ -554,6 +623,196 @@ fn inbox_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Con
         return Err(hresult_error(result));
     }
     Ok(Console::Inbox(pseudo_console))
+}
+
+/// Creates the console behind a pty: the in-process host when asked for, then a
+/// packed `OpenConsole.exe`, then the inbox pseudoconsole.
+fn create_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Console> {
+    #[cfg(feature = "conhost")]
+    if std::env::var_os("WINTER_IN_PROCESS_HOST").is_some()
+        && let Ok(Some(console)) = in_process_console(input, output)
+    {
+        return Ok(console);
+    }
+
+    match packed_console(size, input, output) {
+        Ok(Some(console)) => Ok(console),
+        // No console host, or it would not start: the inbox pseudoconsole still
+        // runs the session, it just cannot forward an image sequence (ADR 055).
+        Ok(None) | Err(_) => inbox_console(size, input, output),
+    }
+}
+
+/// Starts the console host in this process and returns it.
+///
+/// `Ok(None)` means it could not start; the caller falls back. The host must
+/// register its input event before the client attaches, so this waits for the
+/// thread to say it is ready.
+#[cfg(feature = "conhost")]
+fn in_process_console(input: HANDLE, output: HANDLE) -> io::Result<Option<Console>> {
+    let server = open_console_device("\\Device\\ConDrv\\Server", GENERIC_ALL, null_mut(), true, 0)?;
+    let reference = match open_console_device(
+        "\\Reference",
+        GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+        server,
+        false,
+        FILE_SYNCHRONOUS_IO_NONALERT,
+    ) {
+        Ok(reference) => reference,
+        Err(error) => {
+            close(server);
+            return Err(error);
+        }
+    };
+    let (signal_host, signal_ours) = match create_signal_pipe() {
+        Ok(pipe) => pipe,
+        Err(error) => {
+            close(server);
+            close(reference);
+            return Err(error);
+        }
+    };
+    let abort = |handles: &[HANDLE]| {
+        for handle in handles {
+            close(*handle);
+        }
+        Ok(None)
+    };
+    let input_copy = match duplicate_inheritable(input) {
+        Ok(handle) => handle,
+        Err(_) => return abort(&[server, reference, signal_host, signal_ours]),
+    };
+    let output_copy = match duplicate_inheritable(output) {
+        Ok(handle) => handle,
+        Err(_) => return abort(&[server, reference, signal_host, signal_ours, input_copy]),
+    };
+    let host_process = match duplicate_self_process() {
+        Ok(handle) => handle,
+        Err(_) => {
+            return abort(&[server, reference, signal_host, signal_ours, input_copy, output_copy]);
+        }
+    };
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let server = ThreadHandle(server);
+    let input_copy = ThreadHandle(input_copy);
+    let output_copy = ThreadHandle(output_copy);
+    let signal_host = ThreadHandle(signal_host);
+    let thread = match std::thread::Builder::new()
+        .name("winter-conhost".into())
+        .spawn(move || run_in_process_host(server, input_copy, output_copy, signal_host, ready_tx))
+    {
+        Ok(thread) => thread,
+        Err(_) => {
+            close(reference);
+            close(signal_ours);
+            close(host_process);
+            return Ok(None);
+        }
+    };
+
+    match ready_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(true) => Ok(Some(Console::InProcess(InProcess {
+            packed: Packed {
+                signal: signal_ours,
+                reference,
+                host: host_process,
+            },
+            thread: Some(thread),
+        }))),
+        _ => {
+            // The thread owns the server and the pipe ends; detach it. Closing
+            // the reference breaks the server and lets it exit.
+            close(reference);
+            close(signal_ours);
+            close(host_process);
+            drop(thread);
+            Ok(None)
+        }
+    }
+}
+
+/// Serves the console in this process until the server breaks.
+#[cfg(feature = "conhost")]
+fn run_in_process_host(
+    server: ThreadHandle,
+    input: ThreadHandle,
+    output: ThreadHandle,
+    signal: ThreadHandle,
+    ready: std::sync::mpsc::Sender<bool>,
+) {
+    // SAFETY: the handles were created or opened by this process and are moved
+    // here once.
+    let server = unsafe { OwnedHandle::from_raw_handle(server.0) };
+    // The pty pipe ends stay open for the session; the VT engine will use them.
+    let _input = unsafe { OwnedHandle::from_raw_handle(input.0) };
+    let _output = unsafe { OwnedHandle::from_raw_handle(output.0) };
+    let _signal = unsafe { OwnedHandle::from_raw_handle(signal.0) };
+
+    let Ok(comm) = ConDrvDeviceComm::new(server) else {
+        let _ = ready.send(false);
+        return;
+    };
+    let device: Rc<dyn IDeviceComm> = Rc::new(comm);
+
+    // SAFETY: no attributes, no name, initially unsignaled.
+    let input_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    if input_event.is_null() {
+        let _ = ready.send(false);
+        return;
+    }
+    // SAFETY: a fresh handle this process owns.
+    let _input_event = unsafe { OwnedHandle::from_raw_handle(input_event) };
+    let _ = device.set_server_information(&CdIoServerInformation {
+        input_available_event: input_event,
+    });
+    // The client must not attach before the driver knows the input event.
+    let _ = ready.send(true);
+
+    let mut processes = ConsoleProcessList::<ClientObject>::new();
+    let mut console = ConsoleInformation::new();
+    let mut settings = DefaultSettings;
+    let mut screen_buffers = NoScreenBuffers;
+    let mut io_host = NoIoHost;
+    let mut args = ConsoleArguments::new("", 0, 0);
+    let _ = args.parse_commandline();
+
+    let mut io = ConsoleIo {
+        processes: &mut processes,
+        device_comm: device.as_ref(),
+        settings_source: &mut settings,
+        launch: &args,
+        on_desktop: true,
+        input_event,
+        interactive: true,
+        handoff_target: false,
+        delegation_pair: DelegationPair::DEFAULT,
+        default_terminal_marker_check_required: false,
+        console: &mut console,
+        current_input: None,
+        current_output: None,
+        screen_buffers: &mut screen_buffers,
+        io_host: &mut io_host,
+        handoff: None,
+    };
+    let mut api = NotImplementedApi;
+
+    let _ = run(&device, &mut api, &mut io);
+}
+
+/// A real handle to this process for `Packed.host`. The pseudo-handle would mean
+/// "the current process" in whichever process reads it.
+#[cfg(feature = "conhost")]
+fn duplicate_self_process() -> io::Result<HANDLE> {
+    let current = unsafe { GetCurrentProcess() };
+    let mut duplicate: HANDLE = null_mut();
+    // SAFETY: the pseudo-handle names this process, and the out-pointer is valid.
+    let duplicated = unsafe { DuplicateHandle(current, current, current, &mut duplicate, PROCESS_ALL_ACCESS, 0, 0) };
+    if duplicated == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(duplicate)
+    }
 }
 
 /// Starts a headless `OpenConsole.exe` and returns the console it hosts.

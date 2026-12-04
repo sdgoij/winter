@@ -36,7 +36,9 @@ audio.workspace = true
 buffer.workspace = true
 host.workspace = true
 renderer.workspace = true
-server = { workspace = true, optional = true }
+# `conhost` brings the ported console host the pty can serve in-process; it is
+# a no-op off Windows.
+server = { workspace = true, optional = true, features = ["conhost"] }
 settings = { workspace = true, optional = true }
 term.workspace = true
 types.workspace = true

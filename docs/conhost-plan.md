@@ -96,9 +96,11 @@ Winter process
 └─ client (cmd.exe) ── \Reference (inherited via PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE)
 ```
 
-- `server::conpty`'s `Console` gains an `InProcess` variant: it keeps the server
-  handle, starts the host thread, and returns `Packed { signal, reference,
-  host: GetCurrentProcess() }` for `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`.
+- `server::conpty`'s `Console::InProcess` (implemented): it keeps the server
+  handle, starts the host thread, registers the input event, and returns
+  `Packed { signal, reference, host }` with a real duplicate of this process as
+  `host`. Selected with `WINTER_IN_PROCESS_HOST=1` until `IApiRoutines` and the
+  VT engine land, so the working OpenConsole/inbox path is not regressed.
 - The host thread runs `ConDrvDeviceComm(server)` → `ConsoleIo` → `console_loop`,
   plus `VtIo` writing to the output pipe, `VtInputThread` reading the input pipe,
   and `PtySignalInputThread` reading the signal pipe.
@@ -162,9 +164,10 @@ order:
   trait is `crates/adapter/src/interact_dispatch.rs`; **no production
   implementation exists yet.**
 - [ ] `PtySignalInputThread`: `[8, cols, rows]` resize; close.
-- [ ] `Console::InProcess` in `server::conpty`: keep the server handle, start the
-  host thread, return the `Packed` struct with `GetCurrentProcess()`; close
-  joins the thread.
+- [x] `Console::InProcess` in `server::conpty`: keep the server handle, start the
+  host thread, register the input event, return the `Packed` struct with a real
+  duplicate of this process; close detaches the thread after closing the
+  reference. Selected by `WINTER_IN_PROCESS_HOST` until Phases 1–2 land.
 - [ ] Collapse the host lookup: no `OpenConsole.exe`, no `winter-conhost.exe`.
 - **Exit:** Winter (with `conhost` enabled) runs `cmd.exe` through the in-process
   host; typing, output and resize work.
