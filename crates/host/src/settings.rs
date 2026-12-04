@@ -30,6 +30,17 @@ pub const DEFAULT_TT_FONT_FACENAME: &str = "__DefaultTTFont__";
 /// The legacy attribute bits that carry foreground and background colour.
 const COLOUR_ATTRIBUTES: u16 = 0x00ff;
 
+/// `STARTF_USESHOWWINDOW`.
+const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
+/// `STARTF_USESIZE`.
+const STARTF_USESIZE: u32 = 0x0000_0002;
+/// `STARTF_USEPOSITION`.
+const STARTF_USEPOSITION: u32 = 0x0000_0004;
+/// `STARTF_USECOUNTCHARS`.
+const STARTF_USECOUNTCHARS: u32 = 0x0000_0008;
+/// `STARTF_USEFILLATTRIBUTE`.
+const STARTF_USEFILLATTRIBUTE: u32 = 0x0000_0010;
+
 /// The console settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -38,6 +49,8 @@ pub struct Settings {
     hot_key: u32,
     startup_flags: u32,
     show_window: u32,
+    window_size_pixels: Size,
+    use_window_size_pixels: bool,
     screen_buffer_size: Size,
     window_size: Size,
     window_origin: Point,
@@ -83,6 +96,8 @@ impl Settings {
             hot_key: 0,
             startup_flags: 0,
             show_window: 0,
+            window_size_pixels: Size::new(0, 0),
+            use_window_size_pixels: false,
             screen_buffer_size: Size::new(80, 25),
             window_size: Size::new(80, 25),
             window_origin: Point { x: 0, y: 0 },
@@ -237,6 +252,47 @@ impl Settings {
     /// Sets how the window shows itself at startup.
     pub const fn set_show_window(&mut self, show_window: u32) {
         self.show_window = show_window;
+    }
+
+    /// Returns the window size when the caller gave it in pixels.
+    pub const fn window_size_pixels(&self) -> Size {
+        self.window_size_pixels
+    }
+
+    /// Whether [`window_size_pixels`](Self::window_size_pixels) is meaningful.
+    pub const fn uses_window_size_pixels(&self) -> bool {
+        self.use_window_size_pixels
+    }
+
+    /// `ApplyStartupInfo`. Copies the values the client's `STARTUPINFO` named,
+    /// as the flags allow; these are applied after the registry's values.
+    pub fn apply_startup_info(&mut self, startup: &Settings) {
+        let flags = startup.startup_flags;
+
+        if flags & STARTF_USECOUNTCHARS != 0 {
+            self.screen_buffer_size = startup.screen_buffer_size;
+        }
+
+        if flags & STARTF_USESIZE != 0 {
+            // This size is in pixels; the font divides it before use.
+            self.window_size_pixels = startup.window_size;
+            self.use_window_size_pixels = true;
+        }
+
+        if flags & STARTF_USEPOSITION != 0 {
+            self.window_origin = startup.window_origin;
+            self.auto_position = false;
+        }
+
+        if flags & STARTF_USEFILLATTRIBUTE != 0 {
+            // Assigned directly, as upstream does: this is the client's whole
+            // attribute word, not only its colour bits.
+            self.fill_attribute = startup.fill_attribute;
+        }
+
+        if flags & STARTF_USESHOWWINDOW != 0 {
+            self.show_window = startup.show_window;
+        }
     }
 
     /// Returns the screen buffer's size in characters.
@@ -829,5 +885,54 @@ mod tests {
         assert!(!settings.auto_position(), "a position means the user placed it");
         assert_eq!(settings.window_origin().x, 20);
         assert_eq!(settings.window_origin().y, 10);
+    }
+
+    #[test]
+    fn startup_info_applies_only_the_flagged_values() {
+        let mut settings = Settings::new();
+        let mut startup = Settings::new();
+        startup.set_startup_flags(
+            STARTF_USECOUNTCHARS | STARTF_USESIZE | STARTF_USEPOSITION | STARTF_USEFILLATTRIBUTE | STARTF_USESHOWWINDOW,
+        );
+        startup.set_screen_buffer_size(Size::new(40, 10));
+        startup.set_window_size(Size::new(640, 480));
+        startup.set_window_origin(Point::new(5, 6));
+        startup.fill_attribute = 0x0107;
+        startup.set_show_window(3);
+
+        settings.apply_startup_info(&startup);
+
+        assert_eq!(settings.screen_buffer_size(), Size::new(40, 10));
+        assert_eq!(
+            settings.window_size(),
+            Size::new(80, 25),
+            "the character size is untouched"
+        );
+        assert_eq!(settings.window_size_pixels(), Size::new(640, 480));
+        assert!(settings.uses_window_size_pixels());
+        assert_eq!(settings.window_origin(), Point::new(5, 6));
+        assert!(!settings.auto_position());
+        assert_eq!(
+            settings.fill_attribute(),
+            0x0107,
+            "the client's whole attribute word is kept"
+        );
+        assert_eq!(settings.show_window(), 3);
+    }
+
+    #[test]
+    fn startup_info_ignores_unflagged_values() {
+        let mut settings = Settings::new();
+        let startup = Settings::new();
+
+        settings.apply_startup_info(&startup);
+
+        assert_eq!(settings.screen_buffer_size(), Size::new(80, 25));
+        assert_eq!(settings.window_size(), Size::new(80, 25));
+        assert_eq!(settings.window_size_pixels(), Size::new(0, 0));
+        assert!(!settings.uses_window_size_pixels());
+        assert!(settings.auto_position());
+        assert_eq!(settings.fill_attribute(), 0x0007);
+        assert_eq!(settings.show_window(), 0);
     }
 }

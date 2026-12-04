@@ -1278,10 +1278,15 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/server/src/api_table.rs` — `ApiTable`, the sorter's entries bound
   to their `server_*` routines, so a validated request reaches its dispatcher;
   a user-defined IO now travels sorter → table → routine end to end
-- [ ] `IoDispatchers`' connect/disconnect — now short of
-  `ConsoleAllocateConsole`, the handoff, the accessibility notifier and
-  `RemoveConsole` — and `Entrypoints`, which needs
-  `ConsoleCreateIoThreadLegacy` — what remains
+- [x] `IoDispatchers::ConsoleClientDisconnectRoutine` — the process handle
+  removed through the `IoHostRoutines` seam; the accessibility notifier and the
+  ETW trace it also calls do not exist in this port
+- [x] `Settings::apply_startup_info` and the window-size-in-pixels members — the
+  first step of `SetUpConsole`; its sequencing still waits on the registry and
+  link providers
+- [ ] the rest of `SetUpConsole`/connect — `ConsoleAllocateConsole`, the
+  handoff, the accessibility notifier and `RemoveConsole`'s console state — and
+  `Entrypoints` (`ConsoleCreateIoThreadLegacy`) — what remains
 
 ### Cross-Platform PTY Abstraction
 

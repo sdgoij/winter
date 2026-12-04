@@ -7,13 +7,11 @@
 //!   [`ApiSorter`];
 //! - `ConsoleCloseObject`, which reclaims the object handle the driver carried.
 //!
-//! `ConsoleHandleConnectionRequest`, `ConsoleCreateObject` and
-//! `ConsoleClientDisconnectRoutine` are not ported yet: connect and disconnect
-//! need the host's console creation, handoff and `RemoveConsole`, and create
-//! needs the host's screen-buffer factory (`handle.cpp`'s
-//! `ConsoleCreateScreenBuffer`) plus the client-object type the handle slots
-//! name. The message already carries the create payload and the object handle,
-//! so those routines have what they need in place when they land.
+//! `ConsoleHandleConnectionRequest`, `ConsoleCreateObject` and the routines
+//! behind them are not ported yet: connect needs the host's console allocation,
+//! handoff and accessibility notifier. The message already carries the create
+//! payload and the object handle, so those routines have what they need in
+//! place when they land.
 
 use types::{HResult, NtStatus};
 
@@ -26,6 +24,8 @@ use crate::console_abi::condrv::{
 use crate::console_object::{ClientObject, ConsoleInputObject, ConsoleOutputObject, ScreenBufferFactory};
 use crate::io_sorter::IoReply;
 use crate::object_handle::{ConsoleHandleData, GENERIC_READ, GENERIC_WRITE};
+#[cfg(all(windows, feature = "conhost"))]
+use crate::process_handle::ConsoleProcessHandle;
 
 /// `IoDispatchers`.
 pub struct IoDispatchers;
@@ -126,6 +126,36 @@ impl IoDispatchers {
 
         None
     }
+}
+
+/// The host routines the IO dispatchers call: the console state an attached
+/// process leaves behind.
+#[cfg(all(windows, feature = "conhost"))]
+pub trait IoHostRoutines {
+    /// `RemoveConsole`: frees the process's command history and its process-data
+    /// record, and recomputes the window's owner when the root process leaves.
+    fn remove_console(&mut self, process: &ConsoleProcessHandle<ClientObject>) -> HResult;
+}
+
+/// `ConsoleClientDisconnectRoutine`. Upstream also tells the accessibility
+/// notifier and the ETW trace; neither exists in this port, and a failed
+/// removal is logged there, not reported.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn console_client_disconnect_routine<'message>(
+    routines: &mut dyn IoHostRoutines,
+    message: &'message mut ApiMessage,
+) -> &'message mut ApiMessage {
+    let Some(process) = message.get_process_handle::<ClientObject>() else {
+        message.set_reply_status(NtStatus::from_hresult(HResult::E_HANDLE));
+        return message;
+    };
+    // SAFETY: the driver holds the process pointer until the client disconnects.
+    let process = unsafe { &*process.as_ptr() };
+
+    let _ = routines.remove_console(process);
+
+    message.set_reply_status(NtStatus::SUCCESS);
+    message
 }
 
 /// `CD_IO_OBJECT_TYPE_GENERIC` resolved through the requested access, as
@@ -373,5 +403,85 @@ mod tests {
 
         assert_eq!(message.reply_status(), NtStatus::SUCCESS);
         assert_eq!(input.header().borrow().open_count(), 0);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[derive(Default)]
+    struct RecordingHost {
+        removed: Option<u32>,
+        status: HResult,
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    impl IoHostRoutines for RecordingHost {
+        fn remove_console(&mut self, process: &ConsoleProcessHandle<ClientObject>) -> HResult {
+            self.removed = Some(process.process_id);
+            self.status
+        }
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    fn process_message(
+        process_id: Option<u32>,
+    ) -> (Rc<TestDevice>, ApiMessage, *mut ConsoleProcessHandle<ClientObject>) {
+        let device = Rc::new(TestDevice::default());
+        let mut message = ApiMessage::new(device.clone());
+
+        let pointer = match process_id {
+            Some(process_id) => {
+                let process: ConsoleProcessHandle<ClientObject> = ConsoleProcessHandle::new(process_id, 1, 1);
+                let pointer = Box::into_raw(Box::new(process));
+                message.packet.descriptor.process = device.put_handle(pointer.cast());
+                pointer
+            }
+            None => core::ptr::null_mut(),
+        };
+
+        (device, message, pointer)
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_disconnect_removes_the_process() {
+        let (_device, mut message, pointer) = process_message(Some(44));
+        let mut host = RecordingHost::default();
+
+        let _ = console_client_disconnect_routine(&mut host, &mut message);
+
+        assert_eq!(host.removed, Some(44));
+        assert_eq!(message.reply_status(), NtStatus::SUCCESS);
+
+        // SAFETY: leaked into the device above and reclaimed once here.
+        drop(unsafe { Box::from_raw(pointer) });
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_failed_removal_still_reports_success() {
+        let (_device, mut message, pointer) = process_message(Some(44));
+        let mut host = RecordingHost {
+            status: HResult::E_FAIL,
+            ..RecordingHost::default()
+        };
+
+        let _ = console_client_disconnect_routine(&mut host, &mut message);
+
+        assert_eq!(host.removed, Some(44));
+        assert_eq!(message.reply_status(), NtStatus::SUCCESS);
+
+        // SAFETY: leaked into the device above and reclaimed once here.
+        drop(unsafe { Box::from_raw(pointer) });
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_disconnect_without_a_process_is_a_handle_error() {
+        let (_device, mut message, _) = process_message(None);
+        let mut host = RecordingHost::default();
+
+        let _ = console_client_disconnect_routine(&mut host, &mut message);
+
+        assert_eq!(host.removed, None);
+        assert_eq!(message.reply_status(), NtStatus::from_hresult(HResult::E_HANDLE));
     }
 }
