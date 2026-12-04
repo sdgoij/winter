@@ -49,6 +49,7 @@ pub mod cmdline;
 pub mod console_arguments;
 pub mod console_information;
 pub mod console_setup;
+pub mod console_vt;
 pub mod delegation_config;
 pub mod history;
 pub mod image_passthrough;

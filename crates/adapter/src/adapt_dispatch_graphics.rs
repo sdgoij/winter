@@ -32,7 +32,7 @@ const BRIGHT_WHITE: u8 = TextColor::BRIGHT_WHITE.get_index();
 
 impl AdaptDispatch {
     /// Ported from `_ApplyGraphicsOptions`: applies each option in order.
-    pub(crate) fn apply_graphics_options(options: &VTParameters, attributes: &mut TextAttribute) {
+    pub fn apply_graphics_options(options: &VTParameters, attributes: &mut TextAttribute) {
         let mut index = 0;
         while index < options.size() {
             index += Self::apply_graphics_option(options, index, attributes);

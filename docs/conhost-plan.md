@@ -66,7 +66,7 @@ handles into a real handle.
 | VT input → records | `crates/host/src/input_state_machine_engine.rs` | done |
 | Image parsing on the terminal side | `crates/adapter/src/{sixel_parser,kitty_graphics}.rs` | done |
 | Launch arguments (headless, width, height, signal, server, VT handles) | `crates/host/src/console_arguments.rs` | done |
-| **Missing** | | `WriteCharsLegacy`; the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; the VT output engine's own `VtIo` writer (the diff map and image pass-through are ported) |
+| **Missing** | | `WriteCharsLegacy`'s remaining rules; the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; the VT output engine's own `VtIo` writer (the diff map and image pass-through are ported) |
 
 ## The one prerequisite not in the reference checkout
 
@@ -144,8 +144,15 @@ order:
   and `write_console_w/a`.
   - [x] `write_console_w/a` with printable characters, `\r`, `\n`, `\b`, `\t`
     and wrapping.
-  - [ ] `WriteCharsLegacy`'s full rules (attributes per cell, scrolling, the VT
-    path).
+  - [x] the VT path: with `ENABLE_VIRTUAL_TERMINAL_PROCESSING` set, output is
+    fed through `host::console_vt` (`term::OutputStateMachineEngine` driving a
+    `ConsoleVtDispatch` against the screen). Print, C0, cursor, erase,
+    insert/delete, scrolling, SGR and DECAWM/IRM/LNM are ported; the remaining
+    families record through `unhandled`.
+  - [x] `OutputMode`'s bits corrected: `ENABLE_WRAP_AT_EOL_OUTPUT` is `0x2` and
+    `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is `0x4`.
+  - [ ] `WriteCharsLegacy`'s remaining rules (per-cell attributes and the
+    newline/cursor interplay).
 - **1c. Geometry:** screen-buffer info/size, cursor info/position, largest
   window, window info, text attribute.
   - [x] screen-buffer info, cursor info/position, largest window and text

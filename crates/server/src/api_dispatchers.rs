@@ -120,7 +120,7 @@ pub trait IApiRoutines {
     /// `WriteConsoleWImpl`. Writes `text` and reports the characters accepted.
     fn write_console_w(
         &mut self,
-        screen: &mut ScreenInformation,
+        screen: &Rc<RefCell<ScreenInformation>>,
         text: &[u16],
         characters_read: &mut usize,
     ) -> ConsoleApiResult;
@@ -128,7 +128,7 @@ pub trait IApiRoutines {
     /// `WriteConsoleAImpl`. Writes `text` and reports the characters accepted.
     fn write_console_a(
         &mut self,
-        screen: &mut ScreenInformation,
+        screen: &Rc<RefCell<ScreenInformation>>,
         text: &[u8],
         characters_read: &mut usize,
     ) -> ConsoleApiResult;
@@ -589,14 +589,12 @@ pub fn server_write_console(routines: &mut dyn IApiRoutines, message: &mut ApiMe
     };
 
     let mut characters_read = 0usize;
-    let mut screen = object.screen().borrow_mut();
     let result = if unicode {
         let text = decode_utf16(buffer);
-        routines.write_console_w(&mut screen, &text, &mut characters_read)
+        routines.write_console_w(object.screen(), &text, &mut characters_read)
     } else {
-        routines.write_console_a(&mut screen, buffer, &mut characters_read)
+        routines.write_console_a(object.screen(), buffer, &mut characters_read)
     };
-    drop(screen);
 
     // The reply's count is in bytes, so a wide write converts back.
     let bytes = if unicode {
@@ -2667,7 +2665,7 @@ mod tests {
     impl IApiRoutines for RecordingRoutines {
         fn write_console_w(
             &mut self,
-            _: &mut ScreenInformation,
+            _: &Rc<RefCell<ScreenInformation>>,
             text: &[u16],
             characters_read: &mut usize,
         ) -> ConsoleApiResult {
@@ -2678,7 +2676,7 @@ mod tests {
 
         fn write_console_a(
             &mut self,
-            _: &mut ScreenInformation,
+            _: &Rc<RefCell<ScreenInformation>>,
             text: &[u8],
             characters_read: &mut usize,
         ) -> ConsoleApiResult {
@@ -5614,7 +5612,7 @@ mod read_tests {
     impl IApiRoutines for ReadRoutines {
         fn write_console_w(
             &mut self,
-            _: &mut ScreenInformation,
+            _: &Rc<RefCell<ScreenInformation>>,
             _: &[u16],
             characters: &mut usize,
         ) -> ConsoleApiResult {
@@ -5622,7 +5620,12 @@ mod read_tests {
             ConsoleApiResult::Done
         }
 
-        fn write_console_a(&mut self, _: &mut ScreenInformation, _: &[u8], characters: &mut usize) -> ConsoleApiResult {
+        fn write_console_a(
+            &mut self,
+            _: &Rc<RefCell<ScreenInformation>>,
+            _: &[u8],
+            characters: &mut usize,
+        ) -> ConsoleApiResult {
             *characters = 0;
             ConsoleApiResult::Done
         }

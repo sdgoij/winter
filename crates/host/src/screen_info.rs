@@ -25,7 +25,13 @@ bitflags! {
         /// Control characters are processed, not written.
         const PROCESSED_OUTPUT = 0x0001;
         /// Output wraps at the end of a row.
-        const WRAP_AT_EOL_OUTPUT = 0x0004;
+        const WRAP_AT_EOL_OUTPUT = 0x0002;
+        /// `ENABLE_VIRTUAL_TERMINAL_PROCESSING`: output escape sequences are
+        /// interpreted instead of written as cells.
+        const VIRTUAL_TERMINAL_PROCESSING = 0x0004;
+        /// `DISABLE_NEWLINE_AUTO_RETURN`: a line feed does not also return
+        /// the cursor to column zero.
+        const DISABLE_NEWLINE_AUTO_RETURN = 0x0008;
     }
 }
 

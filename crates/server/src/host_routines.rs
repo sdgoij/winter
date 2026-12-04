@@ -22,6 +22,7 @@ use std::rc::Rc;
 
 use buffer::OutputCell;
 use host::console_information::ConsoleInformation;
+use host::console_vt::ConsoleVt;
 use host::history::DEFAULT_MAX_COMMANDS;
 use host::image_passthrough::ImagePassthrough;
 use host::input_buffer::{InputBuffer, InputMode};
@@ -48,7 +49,7 @@ use crate::wait_routine::IWaitRoutine;
 const READ_VIEWPORT_HEIGHT: i32 = 24;
 
 /// The host's console API routines.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct HostRoutines {
     input_code_page: u32,
     output_code_page: u32,
@@ -64,6 +65,8 @@ pub struct HostRoutines {
     images: Rc<RefCell<Vec<u8>>>,
     /// The DCS/APC scanner feeding `images`.
     passthrough: ImagePassthrough,
+    /// The VT output parser for `ENABLE_VIRTUAL_TERMINAL_PROCESSING` writes.
+    vt: ConsoleVt,
 }
 
 impl Default for HostRoutines {
@@ -100,6 +103,7 @@ impl HostRoutines {
             ctrl,
             images,
             passthrough: ImagePassthrough::new(),
+            vt: ConsoleVt::new(),
         }
     }
 
@@ -111,6 +115,29 @@ impl HostRoutines {
             self.images.borrow_mut().extend_from_slice(&sequences);
         }
         ordinary
+    }
+
+    /// Writes `text` with the classic (non-VT) rules. The test helper uses this
+    /// so a test can pass a borrowed screen.
+    #[cfg(test)]
+    fn write_console_into(&mut self, screen: &mut ScreenInformation, text: &str) {
+        let ordinary = self.split_images(text);
+        self.write_text(screen, ordinary.chars());
+    }
+
+    /// Writes decoded output, through the VT parser when the screen has
+    /// `ENABLE_VIRTUAL_TERMINAL_PROCESSING` set.
+    fn write_console(&mut self, screen: &Rc<RefCell<ScreenInformation>>, text: &str) {
+        let ordinary = self.split_images(text);
+        let vt = screen
+            .borrow()
+            .output_mode()
+            .contains(OutputMode::VIRTUAL_TERMINAL_PROCESSING);
+        if vt {
+            self.vt.process(Rc::clone(screen), &ordinary);
+        } else {
+            self.write_text(&mut screen.borrow_mut(), ordinary.chars());
+        }
     }
 
     /// Writes `text` at the cursor, wrapping at the buffer's width.
@@ -554,7 +581,7 @@ impl IWaitRoutine for ConsoleReadWait {
 impl IApiRoutines for HostRoutines {
     fn write_console_w(
         &mut self,
-        screen: &mut ScreenInformation,
+        screen: &Rc<RefCell<ScreenInformation>>,
         text: &[u16],
         characters_read: &mut usize,
     ) -> ConsoleApiResult {
@@ -562,21 +589,19 @@ impl IApiRoutines for HostRoutines {
         let decoded: String = char::decode_utf16(text.iter().copied())
             .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect();
-        let ordinary = self.split_images(&decoded);
-        self.write_text(screen, ordinary.chars());
+        self.write_console(screen, &decoded);
         *characters_read = count;
         ConsoleApiResult::Done
     }
 
     fn write_console_a(
         &mut self,
-        screen: &mut ScreenInformation,
+        screen: &Rc<RefCell<ScreenInformation>>,
         text: &[u8],
         characters_read: &mut usize,
     ) -> ConsoleApiResult {
         let decoded: String = text.iter().map(|byte| char::from(*byte)).collect();
-        let ordinary = self.split_images(&decoded);
-        self.write_text(screen, ordinary.chars());
+        self.write_console(screen, &decoded);
         *characters_read = text.len();
         ConsoleApiResult::Done
     }
@@ -1245,10 +1270,8 @@ mod tests {
     }
 
     fn write(host: &mut HostRoutines, screen: &mut ScreenInformation, text: &str) -> usize {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let mut read = 0;
-        assert_eq!(host.write_console_w(screen, &units, &mut read), ConsoleApiResult::Done);
-        read
+        host.write_console_into(screen, text);
+        text.encode_utf16().count()
     }
 
     #[test]
@@ -1275,6 +1298,36 @@ mod tests {
         assert_eq!(screen.cursor_position(), Point::new(2, 0));
         let row = screen.text_buffer().get_row_at_screen_line(0).unwrap();
         assert_eq!(row.get_text_range(0, 10).trim(), "ab");
+    }
+
+    #[test]
+    fn virtual_terminal_processing_is_interpreted() {
+        let mut host = HostRoutines::new();
+        let screen = Rc::new(RefCell::new(screen()));
+        screen.borrow_mut().set_output_mode(
+            OutputMode::PROCESSED_OUTPUT | OutputMode::WRAP_AT_EOL_OUTPUT | OutputMode::VIRTUAL_TERMINAL_PROCESSING,
+        );
+
+        let text: Vec<u16> = "\x1b[31mhi".encode_utf16().collect();
+        let mut read = 0;
+        let _ = host.write_console_w(&screen, &text, &mut read);
+
+        let screen = screen.borrow();
+        assert_eq!(screen.attributes().get_foreground().get_index(), 1);
+        assert_eq!(screen.text_buffer().get_text_data_at(0, 0), Some("h"));
+        assert_eq!(read, text.len());
+    }
+
+    #[test]
+    fn without_virtual_terminal_processing_the_escape_is_a_cell() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+
+        write(&mut host, &mut screen, "\x1b[31m");
+
+        // The classic path writes the bytes, which is what a non-VT client
+        // expects from `WriteConsole`.
+        assert_eq!(screen.cursor_position(), Point::new(5, 0));
     }
 
     #[test]

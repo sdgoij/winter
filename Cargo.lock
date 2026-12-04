@@ -1921,6 +1921,7 @@ dependencies = [
  "adapter",
  "bitflags",
  "buffer",
+ "term",
  "types",
  "utils",
  "vt",

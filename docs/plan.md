@@ -1229,8 +1229,13 @@ data first, so the layouts are pinned by tests before any FFI is written.
   queries, text attribute, `WriteConsole`, the linear fills, rectangle
   scrolling, the output character/attribute writes and reads,
   `GetConsoleInput` and `ReadConsole` with their queued waits, and
-  `WriteConsoleInput`; the rest answer `E_NOTIMPL`, and `WriteCharsLegacy` is
-  still to come
+  `WriteConsoleInput`; `WriteConsole` now interprets escape sequences when
+  `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is set, through `host::console_vt`
+- [x] `crates/host/src/console_vt.rs` — `ConsoleVt`, the host's own VT output
+  emulator: `term::OutputStateMachineEngine` driving a `ConsoleVtDispatch` that
+  applies print, C0, cursor movement, erasure, insertion/deletion, scrolling,
+  SGR (through the adapter's shared graphics parser) and the DECAWM/IRM/LNM
+  modes to `ScreenInformation`; unported families record through `unhandled`
 - [x] `HostRoutines` shares one `Rc<RefCell<ConsoleInformation>>` with
   `ConsoleIo`, so a cooked read records into the console's own history
 - [x] `crates/host/src/vt_sequences.rs` — the VT output engine's primitive
