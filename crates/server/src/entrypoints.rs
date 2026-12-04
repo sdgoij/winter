@@ -37,6 +37,12 @@ impl ConsoleServer {
     pub const fn launch_args(&self) -> &ConsoleArguments {
         &self.launch_args
     }
+
+    /// The endpoint and the launch arguments, for a caller that wraps the
+    /// endpoint in an `Rc` and runs its own IO loop.
+    pub fn into_parts(self) -> (ConDrvDeviceComm, ConsoleArguments) {
+        (self.device_comm, self.launch_args)
+    }
 }
 
 /// `Entrypoints::StartConsoleForServerHandle`, which is

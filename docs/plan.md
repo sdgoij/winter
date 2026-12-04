@@ -1355,6 +1355,15 @@ data first, so the layouts are pinned by tests before any FFI is written.
     the window layer owning the `HWND` and UIA provider performs; `delay` tells
     it whether to batch. The `UPDATE_SIMPLE` char/attr lookup and the caret's
     screen rectangle need the active buffer and stay with the caller
+- [x] `crates/conhost` — `winter-conhost`, the host binary: parse `--server`,
+  `start_console_for_server_handle`, create the input event, build `ConsoleIo`
+  and run `console_loop`; `registry::delegation()` reads the pair from
+  `HKCU\Console\%%Startup`; `accessibility::AccessibilityAdapter` raises the
+  notifier's events through `NotifyWinEvent`/`UiaRaiseAutomationEvent`, with
+  `hooks()` answering `IsWinEventHookInstalled`
+  - Stubs: `ApiRoutines` answers `E_NOTIMPL`, `NEW_OUTPUT` is refused, a
+    disconnect leaves its process record, and the handoff signal relay waits
+    rather than relaying
 - [ ] the VT I/O object and `StartConsoleForCmdLine`'s child process, the
   application and pty layer's
 
