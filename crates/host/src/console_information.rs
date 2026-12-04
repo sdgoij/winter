@@ -96,6 +96,9 @@ pub struct ConsoleInformation {
     default_output_code_page: u32,
     /// `None` when no read is pending; `Some(presenting_popup)` when one is.
     cooked_read: Option<bool>,
+    /// The Windows directory `TranslateConsoleTitle` unexpands against, empty
+    /// when the platform does not supply one.
+    system_root: String,
     lock: RecursiveTicketLock,
 }
 
@@ -113,6 +116,42 @@ pub struct ConsoleInitialState {
     pub popup_fill_attribute: u16,
     /// The cursor's size, a percentage of the cell.
     pub cursor_size: u32,
+}
+
+/// `TranslateConsoleTitle`. Converts an absolute path under the Windows
+/// directory into a `%SystemRoot%`-relative one when `unexpand` is set, and
+/// optionally replaces each backslash with an underscore so the result can name
+/// a registry key.
+///
+/// Upstream reads the Windows directory with `GetWindowsDirectoryW`; the port
+/// takes it as `system_root`, which the platform supplies. An empty root
+/// disables the unexpansion. The prefix comparison is ordinal and
+/// case-insensitive, as `CompareStringOrdinal(.., TRUE)` is; it is limited to
+/// ASCII because a Windows directory is an ASCII path.
+///
+/// The `unexpand` test compares only the first `system_root` characters, so a
+/// title that merely begins with the root (a longer first component) still
+/// unexpands, matching upstream.
+pub fn translate_console_title(title: &str, unexpand: bool, substitute: bool, system_root: &str) -> String {
+    let mut translated = String::new();
+    let mut rest = title;
+
+    let prefix_length = system_root.chars().count();
+    if unexpand && prefix_length > 0 && title.chars().count() >= prefix_length {
+        let prefix: String = title.chars().take(prefix_length).collect();
+        if prefix.eq_ignore_ascii_case(system_root) {
+            translated.push_str("%SystemRoot%");
+            rest = &title[prefix.len()..];
+        }
+    }
+
+    if substitute {
+        translated.extend(rest.chars().map(|ch| if ch == '\\' { '_' } else { ch }));
+    } else {
+        translated.push_str(rest);
+    }
+
+    translated
 }
 
 impl ConsoleInformation {
@@ -134,6 +173,7 @@ impl ConsoleInformation {
             default_code_page: 0,
             default_output_code_page: 0,
             cooked_read: None,
+            system_root: String::new(),
             lock: RecursiveTicketLock::new(),
         }
     }
@@ -242,6 +282,17 @@ impl ConsoleInformation {
         &self.link_title
     }
 
+    /// Sets the Windows directory a title is unexpanded against.
+    pub fn set_system_root(&mut self, system_root: &str) {
+        self.system_root.clear();
+        self.system_root.push_str(system_root);
+    }
+
+    /// Returns the Windows directory a title is unexpanded against.
+    pub fn system_root(&self) -> &str {
+        &self.system_root
+    }
+
     /// Returns the input code page.
     pub const fn code_page(&self) -> u32 {
         self.code_page
@@ -288,8 +339,8 @@ impl ConsoleInformation {
     ///
     /// Upstream creates the input buffer and the screen buffers here; the port
     /// already owns its input buffer and leaves the output buffers to the
-    /// server's objects (ADR 012). `TranslateConsoleTitle` is not ported, so the
-    /// client's title also becomes the original title.
+    /// server's objects (ADR 012). The original title is the client's title with
+    /// the Windows directory unexpanded to `%SystemRoot%`.
     pub fn allocate_console(&mut self, title: &str, settings: &Settings) -> ConsoleInitialState {
         let flags = self.flags_mut();
         flags.set(ConsoleFlags::AUTO_POSITION, settings.auto_position());
@@ -303,7 +354,8 @@ impl ConsoleInformation {
         self.default_output_code_page = code_page;
 
         self.set_title(title);
-        self.set_original_title(title);
+        let original_title = translate_console_title(title, true, false, &self.system_root);
+        self.set_original_title(&original_title);
 
         ConsoleInitialState {
             screen_buffer_size: settings.screen_buffer_size(),
@@ -531,6 +583,86 @@ mod tests {
         assert_eq!(state.window_size, Size::new(120, 30));
         assert_eq!(state.cursor_size, 50);
         assert_eq!(state.popup_fill_attribute, 0x0007);
+    }
+
+    #[test]
+    fn a_title_unexpands_to_the_system_root_only_when_asked() {
+        let title = "c:\\windows\\system32\\cmd.exe";
+        let root = "c:\\windows";
+
+        assert_eq!(
+            translate_console_title(title, true, true, root),
+            "%SystemRoot%_system32_cmd.exe"
+        );
+        assert_eq!(
+            translate_console_title(title, true, false, root),
+            "%SystemRoot%\\system32\\cmd.exe"
+        );
+        assert_eq!(
+            translate_console_title(title, false, true, root),
+            "c:_windows_system32_cmd.exe"
+        );
+        assert_eq!(translate_console_title(title, false, false, root), title);
+    }
+
+    #[test]
+    fn a_title_outside_the_system_root_only_takes_substitution() {
+        let title = "x:\\file\\path";
+
+        assert_eq!(
+            translate_console_title(title, true, true, "c:\\windows"),
+            "x:_file_path"
+        );
+        assert_eq!(translate_console_title(title, true, false, "c:\\windows"), title);
+    }
+
+    #[test]
+    fn a_non_path_title_is_only_substituted() {
+        assert_eq!(
+            translate_console_title("foo\\bar", true, true, "c:\\windows"),
+            "foo_bar"
+        );
+        assert_eq!(
+            translate_console_title("foo\\bar", true, false, "c:\\windows"),
+            "foo\\bar"
+        );
+    }
+
+    #[test]
+    fn the_system_root_prefix_compare_is_case_insensitive() {
+        assert_eq!(
+            translate_console_title("C:\\WINDOWS\\system32", true, false, "c:\\windows"),
+            "%SystemRoot%\\system32"
+        );
+    }
+
+    #[test]
+    fn a_longer_first_component_still_unexpands() {
+        // Upstream compares only the first `system_root` characters.
+        assert_eq!(
+            translate_console_title("c:\\windowsx\\file", true, false, "c:\\windows"),
+            "%SystemRoot%x\\file"
+        );
+    }
+
+    #[test]
+    fn an_empty_system_root_disables_unexpansion() {
+        assert_eq!(
+            translate_console_title("c:\\windows\\cmd.exe", true, false, ""),
+            "c:\\windows\\cmd.exe"
+        );
+    }
+
+    #[test]
+    fn allocating_a_console_unexpands_the_original_title() {
+        let mut console = ConsoleInformation::new();
+        console.set_system_root("C:\\Windows");
+        let settings = Settings::new();
+
+        console.allocate_console("C:\\Windows\\System32\\cmd.exe", &settings);
+
+        assert_eq!(console.title(), "C:\\Windows\\System32\\cmd.exe");
+        assert_eq!(console.original_title(), "%SystemRoot%\\System32\\cmd.exe");
     }
 
     #[test]

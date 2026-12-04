@@ -173,6 +173,7 @@ pub fn create_console_connection(
     // This is the connection that creates the console, so it owns it.
     process.root_process = true;
 
+    console.set_system_root(&windows_directory());
     let state = console.allocate_console(title, settings);
 
     let input = ConsoleInputObject::create(Rc::new(RefCell::new(InputBuffer::new())));
@@ -196,6 +197,21 @@ pub fn create_console_connection(
         output,
         information: process.get_connection_information(device_comm),
     })
+}
+
+/// The Windows directory, as `GetWindowsDirectoryW` reports it, which the
+/// original title is unexpanded against.
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+fn windows_directory() -> String {
+    use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
+
+    // `MAX_PATH` characters is what upstream gives the call.
+    let mut buffer = [0u16; 260];
+    // SAFETY: `buffer` is a valid writable buffer of the length passed.
+    let length = unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    let length = usize::try_from(length).unwrap_or(0).min(buffer.len());
+    String::from_utf16_lossy(&buffer[..length])
 }
 
 /// The application name the connect message carries, as a string.

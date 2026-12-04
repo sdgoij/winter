@@ -1292,6 +1292,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
   the four code pages, and the title and original title synced from the
   settings, with `ConsoleInitialState` carrying the sizes the server's screen
   objects are created from
+- [x] `TranslateConsoleTitle` — `translate_console_title`: the ordinal,
+  case-insensitive `%SystemRoot%` unexpansion and the backslash-for-underscore
+  substitution; the Windows directory is supplied by the platform
+  (`GetWindowsDirectoryW`), so the routine stays portable and testable
 - [x] `TextAttribute::from_legacy_word` — the legacy colour nibbles transposed
   to the ANSI order, the default indices as the default colours, and the meta
   bits kept as upstream keeps them
