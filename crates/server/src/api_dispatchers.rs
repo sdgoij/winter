@@ -117,6 +117,27 @@ pub trait IApiRoutines {
 
     /// `GetConsoleLangIdImpl`.
     fn get_console_lang_id(&mut self) -> Result<u16, HResult>;
+
+    /// `SetConsoleInputCodePageImpl`.
+    fn set_console_input_code_page(&mut self, code_page: u32) -> HResult;
+
+    /// `SetConsoleOutputCodePageImpl`.
+    fn set_console_output_code_page(&mut self, code_page: u32) -> HResult;
+
+    /// `SetConsoleActiveScreenBufferImpl`.
+    fn set_console_active_screen_buffer(&mut self, screen: &ScreenInformation);
+
+    /// `FlushConsoleInputBuffer`.
+    fn flush_console_input_buffer(&mut self, input: &mut InputBuffer);
+
+    /// `GetConsoleCursorInfoImpl`. Reports the cursor size and visibility.
+    fn get_console_cursor_info(&mut self, screen: &ScreenInformation) -> (u32, bool);
+
+    /// `SetConsoleCursorInfoImpl`.
+    fn set_console_cursor_info(&mut self, screen: &mut ScreenInformation, cursor_size: u32, visible: bool) -> HResult;
+
+    /// `SetConsoleTextAttributeImpl`.
+    fn set_console_text_attribute(&mut self, screen: &mut ScreenInformation, attributes: u16) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -497,6 +518,137 @@ pub fn server_deprecated_api(_message: &ApiMessage) -> (HResult, bool) {
     (HResult::E_NOTIMPL, false)
 }
 
+/// `ServerSetConsoleCP`.
+pub fn server_set_console_cp(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.set_console_cp();
+    let status = if request.output != 0 {
+        routines.set_console_output_code_page(request.code_page)
+    } else {
+        routines.set_console_input_code_page(request.code_page)
+    };
+    (status, false)
+}
+
+/// `ServerFlushConsoleInputBuffer`.
+pub fn server_flush_console_input_buffer(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &mut *handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.input_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let mut input = object.buffer().borrow_mut();
+    routines.flush_console_input_buffer(&mut input);
+    (HResult::S_OK, false)
+}
+
+/// `ServerSetConsoleActiveScreenBuffer`.
+pub fn server_set_console_active_screen_buffer(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_flush_console_input_buffer`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let screen = object.screen().borrow();
+    routines.set_console_active_screen_buffer(&screen);
+    (HResult::S_OK, false)
+}
+
+/// `ServerGetConsoleCursorInfo`.
+pub fn server_get_console_cursor_info(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_flush_console_input_buffer`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    // Upstream resolves the screen buffer with write access even for this read.
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let (cursor_size, visible) = {
+        let screen = object.screen().borrow();
+        routines.get_console_cursor_info(&screen)
+    };
+    let body = message.get_cursor_info_mut();
+    body.cursor_size = cursor_size;
+    body.visible = u8::from(visible);
+    (HResult::S_OK, false)
+}
+
+/// `ServerSetConsoleCursorInfo`.
+pub fn server_set_console_cursor_info(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.set_cursor_info();
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_flush_console_input_buffer`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let mut screen = object.screen().borrow_mut();
+    (
+        routines.set_console_cursor_info(&mut screen, request.cursor_size, request.visible != 0),
+        false,
+    )
+}
+
+/// `ServerSetConsoleTextAttribute`.
+pub fn server_set_console_text_attribute(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let attributes = message.set_text_attribute().attributes;
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_flush_console_input_buffer`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let mut screen = object.screen().borrow_mut();
+    (routines.set_console_text_attribute(&mut screen, attributes), false)
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -555,6 +707,16 @@ mod tests {
         input_events: u32,
         lang_id: u16,
         lang_result: Option<HResult>,
+        set_input_cp: Option<u32>,
+        set_output_cp: Option<u32>,
+        set_cp_result: HResult,
+        active_buffer_calls: usize,
+        flush_calls: usize,
+        cursor: (u32, bool),
+        set_cursor: Option<(u32, bool)>,
+        set_cursor_result: HResult,
+        attribute: Option<u16>,
+        set_attribute_result: HResult,
     }
 
     impl RecordingRoutines {
@@ -672,6 +834,38 @@ mod tests {
                 Some(status) => Err(status),
                 None => Ok(self.lang_id),
             }
+        }
+
+        fn set_console_input_code_page(&mut self, code_page: u32) -> HResult {
+            self.set_input_cp = Some(code_page);
+            self.set_cp_result
+        }
+
+        fn set_console_output_code_page(&mut self, code_page: u32) -> HResult {
+            self.set_output_cp = Some(code_page);
+            self.set_cp_result
+        }
+
+        fn set_console_active_screen_buffer(&mut self, _: &ScreenInformation) {
+            self.active_buffer_calls += 1;
+        }
+
+        fn flush_console_input_buffer(&mut self, _: &mut InputBuffer) {
+            self.flush_calls += 1;
+        }
+
+        fn get_console_cursor_info(&mut self, _: &ScreenInformation) -> (u32, bool) {
+            self.cursor
+        }
+
+        fn set_console_cursor_info(&mut self, _: &mut ScreenInformation, bytes: u32, visible: bool) -> HResult {
+            self.set_cursor = Some((bytes, visible));
+            self.set_cursor_result
+        }
+
+        fn set_console_text_attribute(&mut self, _: &mut ScreenInformation, attributes: u16) -> HResult {
+            self.attribute = Some(attributes);
+            self.set_attribute_result
         }
     }
 
@@ -1120,6 +1314,92 @@ mod tests {
         assert_eq!(status, HResult::E_NOTIMPL);
         assert!(!pending);
     }
+
+    #[test]
+    fn set_cp_routes_by_output() {
+        let (_device, mut message) = input_message(0);
+        let mut routines = RecordingRoutines::default();
+
+        message.set_console_cp_mut().code_page = 65001;
+        let (status, _) = server_set_console_cp(&mut routines, &mut message);
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.set_input_cp, Some(65001));
+
+        message.set_console_cp_mut().output = 1;
+        message.set_console_cp_mut().code_page = 437;
+        let (status, _) = server_set_console_cp(&mut routines, &mut message);
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.set_output_cp, Some(437));
+
+        routines.set_cp_result = HResult::E_FAIL;
+        let (status, _) = server_set_console_cp(&mut routines, &mut message);
+        assert_eq!(status, HResult::E_FAIL);
+    }
+
+    #[test]
+    fn flushing_goes_to_the_input_object() {
+        let (_device, mut message) = input_message(0);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_flush_console_input_buffer(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.flush_calls, 1);
+    }
+
+    #[test]
+    fn activating_a_screen_buffer_goes_to_the_output_object() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_active_screen_buffer(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.active_buffer_calls, 1);
+    }
+
+    #[test]
+    fn cursor_info_is_reported() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        let mut routines = RecordingRoutines {
+            cursor: (25, true),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_cursor_info(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.get_cursor_info().cursor_size, 25);
+        assert_eq!(message.get_cursor_info().visible, 1);
+    }
+
+    #[test]
+    fn cursor_info_is_stored() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        {
+            let body = message.set_cursor_info_mut();
+            body.cursor_size = 10;
+            body.visible = 0;
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_cursor_info(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.set_cursor, Some((10, false)));
+    }
+
+    #[test]
+    fn the_text_attribute_is_stored() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        message.set_text_attribute_mut().attributes = 0x001f;
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_text_attribute(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.attribute, Some(0x001f));
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -1238,6 +1518,30 @@ mod read_tests {
 
         fn get_console_lang_id(&mut self) -> Result<u16, HResult> {
             Ok(0)
+        }
+
+        fn set_console_input_code_page(&mut self, _: u32) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_output_code_page(&mut self, _: u32) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_active_screen_buffer(&mut self, _: &ScreenInformation) {}
+
+        fn flush_console_input_buffer(&mut self, _: &mut InputBuffer) {}
+
+        fn get_console_cursor_info(&mut self, _: &ScreenInformation) -> (u32, bool) {
+            (0, false)
+        }
+
+        fn set_console_cursor_info(&mut self, _: &mut ScreenInformation, _: u32, _: bool) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_text_attribute(&mut self, _: &mut ScreenInformation, _: u16) -> HResult {
+            HResult::S_OK
         }
     }
 

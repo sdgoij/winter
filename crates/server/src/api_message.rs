@@ -36,7 +36,10 @@ use crate::console_abi::conmsgl1::{
     ConsoleGetConsoleInputMsg, ConsoleGetNumberOfInputEventsMsg, ConsoleGetcpMsg, ConsoleLangIdMsg, ConsoleModeMsg,
     ConsoleReadConsoleMsg, ConsoleWriteConsoleMsg,
 };
-use crate::console_abi::conmsgl2::{ConsoleCreateScreenBufferMsg, ConsoleMsgBodyL2};
+use crate::console_abi::conmsgl2::{
+    ConsoleCreateScreenBufferMsg, ConsoleGetCursorInfoMsg, ConsoleMsgBodyL2, ConsoleSetCursorInfoMsg,
+    ConsoleSetTextAttributeMsg, ConsoleSetcpMsg,
+};
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
 use crate::device_comm::IDeviceComm;
 use crate::object_handle::ConsoleHandleData;
@@ -301,6 +304,63 @@ impl ApiMessage {
     pub fn lang_id_mut(&mut self) -> &mut ConsoleLangIdMsg {
         // SAFETY: as `console_get_cp`.
         unsafe { &mut self.packet.payload.message.body.l1.get_console_lang_id }
+    }
+
+    /// The `SetConsoleCP` body.
+    #[allow(unsafe_code)]
+    pub fn set_console_cp(&self) -> ConsoleSetcpMsg {
+        // SAFETY: the header names the arm, and the packet is zeroed then filled
+        // by the driver.
+        unsafe { self.packet.payload.message.body.l2.set_console_cp }
+    }
+
+    /// The `SetConsoleCP` body, for the driver and for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_console_cp_mut(&mut self) -> &mut ConsoleSetcpMsg {
+        // SAFETY: as `set_console_cp`.
+        unsafe { &mut self.packet.payload.message.body.l2.set_console_cp }
+    }
+
+    /// The `GetConsoleCursorInfo` body.
+    #[allow(unsafe_code)]
+    pub fn get_cursor_info(&self) -> ConsoleGetCursorInfoMsg {
+        // SAFETY: as `set_console_cp`.
+        unsafe { self.packet.payload.message.body.l2.get_console_cursor_info }
+    }
+
+    /// The `GetConsoleCursorInfo` body, for amending the reply.
+    #[allow(unsafe_code)]
+    pub fn get_cursor_info_mut(&mut self) -> &mut ConsoleGetCursorInfoMsg {
+        // SAFETY: as `set_console_cp`.
+        unsafe { &mut self.packet.payload.message.body.l2.get_console_cursor_info }
+    }
+
+    /// The `SetConsoleCursorInfo` body.
+    #[allow(unsafe_code)]
+    pub fn set_cursor_info(&self) -> ConsoleSetCursorInfoMsg {
+        // SAFETY: as `set_console_cp`.
+        unsafe { self.packet.payload.message.body.l2.set_console_cursor_info }
+    }
+
+    /// The `SetConsoleCursorInfo` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_cursor_info_mut(&mut self) -> &mut ConsoleSetCursorInfoMsg {
+        // SAFETY: as `set_console_cp`.
+        unsafe { &mut self.packet.payload.message.body.l2.set_console_cursor_info }
+    }
+
+    /// The `SetConsoleTextAttribute` body.
+    #[allow(unsafe_code)]
+    pub fn set_text_attribute(&self) -> ConsoleSetTextAttributeMsg {
+        // SAFETY: as `set_console_cp`.
+        unsafe { self.packet.payload.message.body.l2.set_console_text_attribute }
+    }
+
+    /// The `SetConsoleTextAttribute` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_text_attribute_mut(&mut self) -> &mut ConsoleSetTextAttributeMsg {
+        // SAFETY: as `set_console_cp`.
+        unsafe { &mut self.packet.payload.message.body.l2.set_console_text_attribute }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.
