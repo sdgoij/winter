@@ -1241,10 +1241,12 @@ data first, so the layouts are pinned by tests before any FFI is written.
   modes, the DECSTBM/DECSLRM scroll margins and the `?1049` alternate buffer
   (a buffer swap whose switch `VtPaint` forwards to the terminal); it designates
   the G0-G3 character sets and applies the GL/GR and single shifts through
-  `adapter::TerminalOutput`; it answers DSR
+  `adapter::TerminalOutput`; it can answer DSR
   (CPR/DECXCPR and the status reports), DA1/DA2/DA3 and DECREQTPARM into a
   reply queue the IO loop empties into the client's input buffer, as upstream's
-  `ReturnResponse` does; DECRQSS answers SGR, DECSTBM, DECSLRM and DECSCA (the
+  `ReturnResponse` does, but the in-process host is a ConPTY and collects none
+  of them (ADR 099: `ReturnResponse` is a no-op in VtIo mode, the terminal
+  answers); DECRQSS answers SGR, DECSTBM, DECSLRM and DECSCA (the
   rest with the error form), and S8C1T/S7C1T switch the replies between 8-bit
   C1 controls and 7-bit escape sequences; unported families record through
   `unhandled`

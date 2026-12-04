@@ -110,10 +110,25 @@ impl ConsoleVt {
 
     /// Creates a parser whose responses are appended to `replies`.
     pub fn with_replies(replies: Replies) -> Self {
+        Self::build(replies, true)
+    }
+
+    /// Creates a parser for the console host, which does not answer requests.
+    ///
+    /// Upstream's `ConhostInternalGetSet::ReturnResponse` does nothing in VtIo
+    /// mode: a request such as a device-attributes or cursor-position report is
+    /// the connected terminal's to answer, and a host answer would arrive ahead
+    /// of the terminal's and break the ordering a client keys on.
+    pub fn with_replies_in_pty(replies: Replies) -> Self {
+        Self::build(replies, false)
+    }
+
+    fn build(replies: Replies, responds: bool) -> Self {
         Self {
-            machine: StateMachine::new(OutputStateMachineEngine::new(ConsoleVtDispatch::new(Arc::clone(
-                &replies,
-            )))),
+            machine: StateMachine::new(OutputStateMachineEngine::new(ConsoleVtDispatch::with_responses(
+                Arc::clone(&replies),
+                responds,
+            ))),
             replies,
         }
     }
@@ -153,6 +168,8 @@ pub struct ConsoleVtDispatch {
     screen: Option<Screen>,
     /// Responses (DSR/DA/DECRQSS) queued for the client's input stream.
     replies: Replies,
+    /// Whether this parser answers requests. The console host does not.
+    responds: bool,
     /// DECAWM: wrap when the line limit is reached.
     auto_wrap: bool,
     /// IRM: shift text right on insert.
@@ -187,9 +204,15 @@ pub struct ConsoleVtDispatch {
 impl ConsoleVtDispatch {
     /// Creates a dispatch with a terminal's initial modes: wrapping on.
     pub fn new(replies: Replies) -> Self {
+        Self::with_responses(replies, true)
+    }
+
+    /// Creates a dispatch that queues responses only when `responds` is set.
+    pub fn with_responses(replies: Replies, responds: bool) -> Self {
         Self {
             screen: None,
             replies,
+            responds,
             auto_wrap: true,
             insert_mode: false,
             origin_mode: false,
@@ -578,6 +601,9 @@ impl ConsoleVtDispatch {
 
     /// Queues one response for the client's input stream.
     fn push(&self, response: String) {
+        if !self.responds {
+            return;
+        }
         self.replies
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -592,7 +618,9 @@ impl ConsoleVtDispatch {
 
     /// Queues a `DCS` response, in `SendC1` form when that mode is set.
     fn respond_dcs(&self, body: &str) {
-        push_dcs(&self.replies, self.send_c1, body);
+        if self.responds {
+            push_dcs(&self.replies, self.send_c1, body);
+        }
     }
 
     /// The CPR body: the cursor's 1-based page coordinates, or the extended
@@ -1260,6 +1288,7 @@ impl ITermDispatch for ConsoleVtDispatch {
         let (left, right) = self.horizontal_margins(width);
         let replies = Arc::clone(&self.replies);
         let send_c1 = self.send_c1;
+        let responds = self.responds;
 
         let mut intermediates: Vec<char> = Vec::new();
         let mut has_parameter = false;
@@ -1284,7 +1313,9 @@ impl ITermDispatch for ConsoleVtDispatch {
                 } else {
                     "0$r".to_owned()
                 };
-                push_dcs(&replies, send_c1, &body);
+                if responds {
+                    push_dcs(&replies, send_c1, &body);
+                }
                 return false;
             }
 
@@ -1653,6 +1684,18 @@ mod tests {
         vt.process(Rc::clone(&screen), "\x1b G\x1b[3;4H\x1b[6n");
 
         assert_eq!(reply_list(&replies), vec!["\u{9b}3;4R".to_string()]);
+    }
+
+    #[test]
+    fn a_conpty_parser_leaves_requests_unanswered() {
+        let screen = screen(10, 3);
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let mut vt = ConsoleVt::with_replies_in_pty(Arc::clone(&replies));
+
+        // A DSR, a DA1 and a DECRQSS are all the terminal's to answer.
+        vt.process(Rc::clone(&screen), "\x1b[3;4H\x1b[6n\x1b[c\x1bP$qm\x1b\\");
+
+        assert!(reply_list(&replies).is_empty(), "a ConPTY host must not answer");
     }
 
     #[test]

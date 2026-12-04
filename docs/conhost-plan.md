@@ -156,7 +156,9 @@ order:
     form; the remaining families record through `unhandled`.
   - [x] replies: DSR (CPR/DECXCPR and the status reports), DA1/DA2/DA3 and
     DECREQTPARM are queued and the IO loop writes them into the client's input
-    buffer, as upstream's `ReturnResponse` does.
+    buffer, as upstream's `ReturnResponse` does. The in-process host is a
+    ConPTY, so its parser collects none of them (ADR 099): upstream's
+    `ReturnResponse` is a no-op in VtIo mode and the terminal answers instead.
   - [x] `OutputMode`'s bits corrected: `ENABLE_WRAP_AT_EOL_OUTPUT` is `0x2` and
     `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is `0x4`.
   - [x] `WriteCharsLegacy`'s classic rules: per-cell attributes, processed C0

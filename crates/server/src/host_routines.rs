@@ -112,7 +112,7 @@ impl HostRoutines {
             ctrl,
             images,
             passthrough: ImagePassthrough::new(),
-            vt: ConsoleVt::with_replies(Arc::clone(&replies)),
+            vt: ConsoleVt::with_replies_in_pty(Arc::clone(&replies)),
             replies,
             aliases: BTreeMap::new(),
             state: None,
@@ -2328,7 +2328,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vt_cursor_report_is_queued_for_the_client() {
+    fn a_vt_cursor_report_is_left_for_the_terminal_to_answer() {
         let mut host = HostRoutines::new();
         let screen = Rc::new(RefCell::new(screen()));
         screen
@@ -2339,9 +2339,15 @@ mod tests {
         let mut read = 0;
         let _ = host.write_console_w(&screen, &text, &mut read);
 
-        assert_eq!(
-            &*host.replies().lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
-            &["\x1b[3;4R".to_string()]
+        // The in-process host is a ConPTY: upstream's `ReturnResponse` is a
+        // no-op there, because the terminal answers and the client keys on the
+        // order of the terminal's replies.
+        assert!(
+            host.replies()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_empty(),
+            "the host must not answer a DSR itself"
         );
     }
 
