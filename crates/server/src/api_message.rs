@@ -45,8 +45,10 @@ use crate::console_abi::conmsgl2::{
     ConsoleWriteConsoleOutputMsg, ConsoleWriteConsoleOutputStringMsg,
 };
 use crate::console_abi::conmsgl3::{
-    ConsoleAddAliasMsg, ConsoleCurrentFontMsg, ConsoleGetAliasExesLengthMsg, ConsoleGetAliasExesMsg,
-    ConsoleGetAliasMsg, ConsoleGetAliasesLengthMsg, ConsoleGetAliasesMsg, ConsoleGetFontSizeMsg, ConsoleMsgBodyL3,
+    ConsoleAddAliasMsg, ConsoleCurrentFontMsg, ConsoleExpungeCommandHistoryMsg, ConsoleGetAliasExesLengthMsg,
+    ConsoleGetAliasExesMsg, ConsoleGetAliasMsg, ConsoleGetAliasesLengthMsg, ConsoleGetAliasesMsg,
+    ConsoleGetCommandHistoryLengthMsg, ConsoleGetCommandHistoryMsg, ConsoleGetFontSizeMsg, ConsoleMsgBodyL3,
+    ConsoleSetNumberOfCommandsMsg,
 };
 use crate::device_comm::IDeviceComm;
 use crate::object_handle::ConsoleHandleData;
@@ -730,6 +732,62 @@ impl ApiMessage {
     pub fn get_console_alias_exes_mut(&mut self) -> &mut ConsoleGetAliasExesMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l3.get_console_alias_exes_w }
+    }
+
+    /// The `ExpungeConsoleCommandHistory` body.
+    #[allow(unsafe_code)]
+    pub fn expunge_console_command_history(&self) -> ConsoleExpungeCommandHistoryMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.expunge_console_command_history_w }
+    }
+
+    /// The `ExpungeConsoleCommandHistory` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn expunge_console_command_history_mut(&mut self) -> &mut ConsoleExpungeCommandHistoryMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.expunge_console_command_history_w }
+    }
+
+    /// The `SetConsoleNumberOfCommands` body.
+    #[allow(unsafe_code)]
+    pub fn set_console_number_of_commands(&self) -> ConsoleSetNumberOfCommandsMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.set_console_number_of_commands_w }
+    }
+
+    /// The `SetConsoleNumberOfCommands` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_console_number_of_commands_mut(&mut self) -> &mut ConsoleSetNumberOfCommandsMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.set_console_number_of_commands_w }
+    }
+
+    /// The `GetConsoleCommandHistoryLength` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_command_history_length(&self) -> ConsoleGetCommandHistoryLengthMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_command_history_length_w }
+    }
+
+    /// The `GetConsoleCommandHistoryLength` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_command_history_length_mut(&mut self) -> &mut ConsoleGetCommandHistoryLengthMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_command_history_length_w }
+    }
+
+    /// The `GetConsoleCommandHistory` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_command_history(&self) -> ConsoleGetCommandHistoryMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_command_history_w }
+    }
+
+    /// The `GetConsoleCommandHistory` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_command_history_mut(&mut self) -> &mut ConsoleGetCommandHistoryMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_command_history_w }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

@@ -474,6 +474,30 @@ pub trait IApiRoutines {
 
     /// `GetConsoleAliasExesWImpl`.
     fn get_console_alias_exes_w(&mut self, aliases: &mut [u16], written: &mut usize) -> HResult;
+
+    /// `ExpungeConsoleCommandHistoryAImpl`.
+    fn expunge_console_command_history_a(&mut self, exe_name: &[u8]) -> HResult;
+
+    /// `ExpungeConsoleCommandHistoryWImpl`.
+    fn expunge_console_command_history_w(&mut self, exe_name: &[u16]) -> HResult;
+
+    /// `SetConsoleNumberOfCommandsAImpl`.
+    fn set_console_number_of_commands_a(&mut self, exe_name: &[u8], commands: u32) -> HResult;
+
+    /// `SetConsoleNumberOfCommandsWImpl`.
+    fn set_console_number_of_commands_w(&mut self, exe_name: &[u16], commands: u32) -> HResult;
+
+    /// `GetConsoleCommandHistoryLengthAImpl`. Reports characters.
+    fn get_console_command_history_length_a(&mut self, exe_name: &[u8], length: &mut usize) -> HResult;
+
+    /// `GetConsoleCommandHistoryLengthWImpl`.
+    fn get_console_command_history_length_w(&mut self, exe_name: &[u16], length: &mut usize) -> HResult;
+
+    /// `GetConsoleCommandHistoryAImpl`.
+    fn get_console_command_history_a(&mut self, exe_name: &[u8], history: &mut [u8], written: &mut usize) -> HResult;
+
+    /// `GetConsoleCommandHistoryWImpl`.
+    fn get_console_command_history_w(&mut self, exe_name: &[u16], history: &mut [u16], written: &mut usize) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -2082,6 +2106,136 @@ pub fn server_get_console_alias_exes(routines: &mut dyn IApiRoutines, message: &
     (HResult::S_OK, false)
 }
 
+/// `ServerExpungeConsoleCommandHistory`.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_expunge_console_command_history(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let request = message.expunge_console_command_history();
+    let unicode = request.unicode != 0;
+
+    let status = {
+        let payload = match message.get_input_buffer() {
+            Ok(payload) => payload,
+            Err(status) => return (status, false),
+        };
+
+        if unicode {
+            routines.expunge_console_command_history_w(&decode_utf16(payload))
+        } else {
+            routines.expunge_console_command_history_a(payload)
+        }
+    };
+
+    (status, false)
+}
+
+/// `ServerSetConsoleNumberOfCommands`.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_set_console_number_of_commands(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let request = message.set_console_number_of_commands();
+    let unicode = request.unicode != 0;
+    let commands = request.num_commands;
+
+    let status = {
+        let payload = match message.get_input_buffer() {
+            Ok(payload) => payload,
+            Err(status) => return (status, false),
+        };
+
+        if unicode {
+            routines.set_console_number_of_commands_w(&decode_utf16(payload), commands)
+        } else {
+            routines.set_console_number_of_commands_a(payload, commands)
+        }
+    };
+
+    (status, false)
+}
+
+/// `ServerGetConsoleCommandHistoryLength`.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_command_history_length(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let request = message.get_console_command_history_length();
+    let unicode = request.unicode != 0;
+    let mut length = 0usize;
+
+    let status = {
+        let payload = match message.get_input_buffer() {
+            Ok(payload) => payload,
+            Err(status) => return (status, false),
+        };
+
+        if unicode {
+            routines.get_console_command_history_length_w(&decode_utf16(payload), &mut length)
+        } else {
+            routines.get_console_command_history_length_a(payload, &mut length)
+        }
+    };
+
+    if !status.is_success() {
+        return (status, false);
+    }
+
+    let bytes = if unicode { length.saturating_mul(2) } else { length };
+    message.get_console_command_history_length_mut().command_history_length = u32::try_from(bytes).unwrap_or(u32::MAX);
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerGetConsoleCommandHistory`.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_command_history(
+    routines: &mut dyn IApiRoutines,
+    message: &mut ApiMessage,
+) -> (HResult, bool) {
+    let request = message.get_console_command_history();
+    let unicode = request.unicode != 0;
+    let capacity = match message.get_output_buffer() {
+        Ok(buffer) => buffer.len(),
+        Err(status) => return (status, false),
+    };
+
+    let mut written = 0usize;
+    let status = {
+        let payload = match message.get_input_buffer() {
+            Ok(payload) => payload,
+            Err(status) => return (status, false),
+        };
+        let exe = payload.to_vec();
+
+        if unicode {
+            let mut target = vec![0u16; capacity / 2];
+            let status = routines.get_console_command_history_w(&decode_utf16(&exe), &mut target, &mut written);
+            write_units(message, &target, written);
+            status
+        } else {
+            let target = match message.get_output_buffer() {
+                Ok(target) => target,
+                Err(status) => return (status, false),
+            };
+            routines.get_console_command_history_a(&exe, target, &mut written)
+        }
+    };
+
+    if !status.is_success() {
+        return (status, false);
+    }
+
+    let bytes = if unicode { written.saturating_mul(2) } else { written };
+    message.get_console_command_history_mut().command_buffer_length = u32::try_from(bytes).unwrap_or(u32::MAX);
+    message.set_reply_information(bytes);
+
+    (HResult::S_OK, false)
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -2218,6 +2372,11 @@ mod tests {
         added_alias_a: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
         alias_query_a: Option<(Vec<u8>, Vec<u8>)>,
         alias_query_w: Option<(Vec<u16>, Vec<u16>)>,
+        history_calls: Vec<&'static str>,
+        history_exe: Option<Vec<u8>>,
+        history_count: Option<u32>,
+        history_length: usize,
+        history_status: HResult,
     }
 
     impl RecordingRoutines {
@@ -2798,6 +2957,54 @@ mod tests {
             self.alias_calls.push("alias_exes_w");
             *written = self.fill_alias_units(aliases);
             self.alias_status
+        }
+
+        fn expunge_console_command_history_a(&mut self, exe_name: &[u8]) -> HResult {
+            self.history_calls.push("expunge_a");
+            self.history_exe = Some(exe_name.to_vec());
+            self.history_status
+        }
+
+        fn expunge_console_command_history_w(&mut self, _: &[u16]) -> HResult {
+            self.history_calls.push("expunge_w");
+            self.history_status
+        }
+
+        fn set_console_number_of_commands_a(&mut self, exe_name: &[u8], commands: u32) -> HResult {
+            self.history_calls.push("set_a");
+            self.history_exe = Some(exe_name.to_vec());
+            self.history_count = Some(commands);
+            self.history_status
+        }
+
+        fn set_console_number_of_commands_w(&mut self, _: &[u16], commands: u32) -> HResult {
+            self.history_calls.push("set_w");
+            self.history_count = Some(commands);
+            self.history_status
+        }
+
+        fn get_console_command_history_length_a(&mut self, _: &[u8], length: &mut usize) -> HResult {
+            self.history_calls.push("length_a");
+            *length = self.history_length;
+            self.history_status
+        }
+
+        fn get_console_command_history_length_w(&mut self, _: &[u16], length: &mut usize) -> HResult {
+            self.history_calls.push("length_w");
+            *length = self.history_length;
+            self.history_status
+        }
+
+        fn get_console_command_history_a(&mut self, _: &[u8], history: &mut [u8], written: &mut usize) -> HResult {
+            self.history_calls.push("history_a");
+            *written = self.fill_alias_bytes(history);
+            self.history_status
+        }
+
+        fn get_console_command_history_w(&mut self, _: &[u16], history: &mut [u16], written: &mut usize) -> HResult {
+            self.history_calls.push("history_w");
+            *written = self.fill_alias_units(history);
+            self.history_status
         }
     }
 
@@ -4630,6 +4837,161 @@ mod tests {
 
     #[cfg(all(windows, feature = "conhost"))]
     #[test]
+    fn expunging_history_names_the_executable() {
+        let (_device, mut message) = message_with_payload(b"cmd.exe", 0);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_expunge_console_command_history(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.history_calls, vec!["expunge_a"]);
+        assert_eq!(routines.history_exe, Some(b"cmd.exe".to_vec()));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn setting_the_history_count_forwards_it() {
+        let payload = utf16_bytes(&"cmd".encode_utf16().collect::<Vec<_>>());
+        let (_device, mut message) = message_with_payload(&payload, 0);
+        {
+            let body = message.set_console_number_of_commands_mut();
+            body.unicode = 1;
+            body.num_commands = 50;
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_number_of_commands(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.history_calls, vec!["set_w"]);
+        assert_eq!(routines.history_count, Some(50));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_history_length_is_in_bytes() {
+        let (_device, mut message) = message_with_payload(b"", 0);
+        message.get_console_command_history_length_mut().unicode = 1;
+        let mut routines = RecordingRoutines {
+            history_length: 5,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_command_history_length(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.history_calls, vec!["length_w"]);
+        assert_eq!(message.get_console_command_history_length().command_history_length, 10);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn getting_the_history_writes_it() {
+        let (_device, mut message) = message_with_payload(b"cmd.exe", 20);
+        let mut routines = RecordingRoutines {
+            alias_bytes: b"dir\r\n".to_vec(),
+            alias_written: 5,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_command_history(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.history_calls, vec!["history_a"]);
+        assert_eq!(message.get_console_command_history().command_buffer_length, 5);
+        assert_eq!(message.complete.io_status.information, 5);
+        assert_eq!(&message.output_buffer().unwrap()[..5], b"dir\r\n");
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_wide_history_is_written_as_units() {
+        let payload = utf16_bytes(&"cmd".encode_utf16().collect::<Vec<_>>());
+        let (_device, mut message) = message_with_payload(&payload, 20);
+        message.get_console_command_history_mut().unicode = 1;
+        let mut routines = RecordingRoutines {
+            alias_units: "dir".encode_utf16().collect(),
+            alias_written: 3,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_command_history(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.history_calls, vec!["history_w"]);
+        assert_eq!(message.get_console_command_history().command_buffer_length, 6);
+        assert_eq!(
+            &message.output_buffer().unwrap()[..6],
+            &utf16_bytes(&"dir".encode_utf16().collect::<Vec<_>>())
+        );
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_user_io_reaches_the_named_routine_through_the_table() {
+        use crate::api_sorter::ApiRoutines as SorterRoutines;
+        use crate::api_table::ApiTable;
+        use crate::console_abi::condrv::CONSOLE_IO_USER_DEFINED;
+        use crate::console_abi::conmsgl1::{ConsoleApiNumberL1, ConsoleGetcpMsg, ConsoleMsgHeader};
+        use crate::io_dispatchers::IoDispatchers;
+        use crate::io_sorter::{IoReply, IoRoutines, IoSorter};
+
+        struct ForwardingIo;
+        impl IoRoutines for ForwardingIo {
+            fn console_dispatch_request<'message>(
+                &self,
+                api: &mut dyn SorterRoutines,
+                message: &'message mut ApiMessage,
+            ) -> IoReply<'message> {
+                IoDispatchers::console_dispatch_request(api, message)
+            }
+
+            fn console_handle_connection_request<'message>(
+                &self,
+                message: &'message mut ApiMessage,
+            ) -> IoReply<'message> {
+                Some(message)
+            }
+
+            fn console_client_disconnect_routine<'message>(
+                &self,
+                message: &'message mut ApiMessage,
+            ) -> IoReply<'message> {
+                Some(message)
+            }
+
+            fn console_create_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
+                Some(message)
+            }
+
+            fn console_close_object<'message>(&self, message: &'message mut ApiMessage) -> IoReply<'message> {
+                Some(message)
+            }
+        }
+
+        let device = Rc::new(TestDevice::default());
+        let mut message = ApiMessage::new(device);
+        message.packet.descriptor.function = CONSOLE_IO_USER_DEFINED;
+        message.packet.descriptor.input_size =
+            core::mem::size_of::<ConsoleMsgHeader>() as u32 + core::mem::size_of::<ConsoleGetcpMsg>() as u32;
+        message.header_mut().api_number = ConsoleApiNumberL1::GET_CP.0;
+        message.header_mut().api_descriptor_size = core::mem::size_of::<ConsoleGetcpMsg>() as u32;
+
+        let mut routines = RecordingRoutines {
+            input_code_page: 65001,
+            ..RecordingRoutines::default()
+        };
+        let mut api = ApiTable::new(&mut routines);
+
+        let reply = IoSorter::service_io_operation(&mut api, &ForwardingIo, &mut message);
+
+        assert!(reply.is_some());
+        assert_eq!(message.console_get_cp().code_page, 65001);
+        assert_eq!(message.reply_status(), NtStatus::SUCCESS);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
     fn the_table_calls_the_named_routine() {
         use crate::api_sorter::ApiSorter;
         use crate::api_table::ApiTable;
@@ -5090,6 +5452,38 @@ mod read_tests {
         }
 
         fn get_console_alias_exes_w(&mut self, _: &mut [u16], _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn expunge_console_command_history_a(&mut self, _: &[u8]) -> HResult {
+            HResult::S_OK
+        }
+
+        fn expunge_console_command_history_w(&mut self, _: &[u16]) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_number_of_commands_a(&mut self, _: &[u8], _: u32) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_number_of_commands_w(&mut self, _: &[u16], _: u32) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_command_history_length_a(&mut self, _: &[u8], _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_command_history_length_w(&mut self, _: &[u16], _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_command_history_a(&mut self, _: &[u8], _: &mut [u8], _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_command_history_w(&mut self, _: &[u16], _: &mut [u16], _: &mut usize) -> HResult {
             HResult::S_OK
         }
     }

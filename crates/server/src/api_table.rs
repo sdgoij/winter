@@ -107,6 +107,20 @@ impl ApiRoutines for ApiTable<'_> {
             ServerGetConsoleAliases => dispatchers::server_get_console_aliases(self.routines, message),
             #[cfg(all(windows, feature = "conhost"))]
             ServerGetConsoleAliasExes => dispatchers::server_get_console_alias_exes(self.routines, message),
+            #[cfg(all(windows, feature = "conhost"))]
+            ServerExpungeConsoleCommandHistory => {
+                dispatchers::server_expunge_console_command_history(self.routines, message)
+            }
+            #[cfg(all(windows, feature = "conhost"))]
+            ServerSetConsoleNumberOfCommands => {
+                dispatchers::server_set_console_number_of_commands(self.routines, message)
+            }
+            #[cfg(all(windows, feature = "conhost"))]
+            ServerGetConsoleCommandHistoryLength => {
+                dispatchers::server_get_console_command_history_length(self.routines, message)
+            }
+            #[cfg(all(windows, feature = "conhost"))]
+            ServerGetConsoleCommandHistory => dispatchers::server_get_console_command_history(self.routines, message),
 
             _ => (HResult::E_NOTIMPL, false),
         }

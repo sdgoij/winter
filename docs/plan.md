@@ -1252,9 +1252,14 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `GetConsoleAliases`/`Length` and `GetConsoleAliasExes`/`Length`, with the
   payload's split and alignment checks and the alias client's
   `STATUS_BUFFER_TOO_SMALL` mapping
+- [x] layer 3's command-history routines — `ExpungeConsoleCommandHistory`,
+  `SetConsoleNumberOfCommands`, `GetConsoleCommandHistoryLength` and
+  `GetConsoleCommandHistory`, over the host's ported `CommandHistoryList`
 - [x] `crates/server/src/api_table.rs` — `ApiTable`, the sorter's entries bound
-  to their `server_*` routines, so a validated request reaches its dispatcher
-- [ ] the rest of layer 3, `IoDispatchers`' connect/disconnect, and
+  to their `server_*` routines, so a validated request reaches its dispatcher;
+  a user-defined IO now travels sorter → table → routine end to end
+- [ ] the rest of layer 3 (display mode, process list, window and selection
+  info, `Get`/`SetConsoleHistory`), `IoDispatchers`' connect/disconnect, and
   `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction
