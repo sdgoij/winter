@@ -490,6 +490,12 @@ pub(super) struct Shell {
     /// Whether the first focus request already succeeded, so a tab click is not
     /// immediately undone by the next tick.
     focus_attempted: bool,
+    /// Whether `tick` still owes the pane a focus request.
+    ///
+    /// A tab change replaces the pane subtree, and a request made while the
+    /// message is handled can name the element that is about to be swapped out,
+    /// so the request is repeated for a short window after the change.
+    focus_until: Option<Instant>,
     /// The key press whose character has not arrived yet.
     ///
     /// A WinUI press is raised as `KeyDown` and then `CharacterReceived`; a
@@ -845,6 +851,7 @@ impl Component for Shell {
             trace_at: Instant::now(),
             focused: false,
             focus_attempted: false,
+            focus_until: None,
             last_mouse_cell: None,
             press: None,
             press_pane: None,
@@ -1614,6 +1621,7 @@ impl Component for Shell {
                 self.focused = focused;
                 if focused {
                     self.restore_focus_until = None;
+                    self.focus_attempted = true;
                 } else if self.restore_focus_until.is_some_and(|until| Instant::now() <= until) {
                     // XAML gave the keyboard to the window after the terminal
                     // consumed a space; it belongs to the pane.
@@ -1829,9 +1837,29 @@ impl Shell {
             self.blink_at = now;
         }
 
-        // One attempt is enough: after that, the pane takes focus on a click and
-        // a tab selection asks for it back, so this cannot fight the strip.
-        if !self.focused && !self.focus_attempted {
+        // A tab change rebuilds the pane subtree; keep asking for the keyboard
+        // for a short window so the transient focus loss while the new pane
+        // mounts does not leave the terminal deaf.
+        if let Some(until) = self.focus_until {
+            if Instant::now() <= until {
+                let field_owns = self.menu_open
+                    || self.commands.open
+                    || self.panel_focus
+                    || self
+                        .tabs
+                        .active()
+                        .and_then(|tab| tab.focused_pane())
+                        .is_some_and(|pane| pane.find.open);
+                if !field_owns {
+                    let _ = self.focus.request_focus();
+                }
+            } else {
+                self.focus_until = None;
+            }
+        } else if !self.focused && !self.focus_attempted {
+            // One attempt is enough: after that, the pane takes focus on a click
+            // and a tab selection asks for it back, so this cannot fight the
+            // strip.
             self.focused = self.focus.request_focus();
             self.focus_attempted = self.focused;
         }
@@ -2446,7 +2474,7 @@ impl Shell {
         });
         let index = self.tabs.index();
         self.resize_tab(index);
-        let _ = self.focus.request_focus();
+        self.refocus_pane();
         self.report_extension(extensions::Event::TabOpened { index });
     }
 
@@ -2484,7 +2512,7 @@ impl Shell {
 
         let index = self.tabs.index();
         self.resize_tab(index);
-        let _ = self.focus.request_focus();
+        self.refocus_pane();
         self.report_extension(extensions::Event::PaneSplit {
             tab: index,
             pane: id.0.to_string(),
@@ -2506,7 +2534,7 @@ impl Shell {
         if self.tabs.len() == 1 || !self.tabs.close(index) {
             return false;
         }
-        let _ = self.focus.request_focus();
+        self.refocus_pane();
         self.report_extension(extensions::Event::TabClosed { index });
         true
     }
@@ -2522,9 +2550,18 @@ impl Shell {
         let changed = tab.focused != target;
         tab.focused = target;
         if changed {
-            let _ = self.focus.request_focus();
+            self.refocus_pane();
         }
         true
+    }
+
+    /// Asks for the keyboard once the pane has been (re)mounted.
+    ///
+    /// A tab change replaces the pane subtree, and a request made while the
+    /// message is handled can name the element that is about to be swapped out,
+    /// so `tick` retries it after the new view exists.
+    fn refocus_pane(&mut self) {
+        self.focus_until = Some(Instant::now() + Duration::from_millis(300));
     }
 
     /// Removes a pane, closing the tab when it was its only one.
@@ -2726,7 +2763,7 @@ impl Shell {
             return;
         };
         if self.tabs.select(index) {
-            let _ = self.focus.request_focus();
+            self.refocus_pane();
         }
     }
 
@@ -2739,7 +2776,7 @@ impl Shell {
         if !self.tabs.close(index) {
             let _ = context.close_window();
         } else {
-            let _ = self.focus.request_focus();
+            self.refocus_pane();
             self.report_extension(extensions::Event::TabClosed { index });
         }
     }
@@ -2942,11 +2979,11 @@ impl Shell {
             settings::Action::CloseTab => return self.close_focused_pane(),
             settings::Action::NextTab => {
                 self.tabs.step(1);
-                let _ = self.focus.request_focus();
+                self.refocus_pane();
             }
             settings::Action::PrevTab => {
                 self.tabs.step(-1);
-                let _ = self.focus.request_focus();
+                self.refocus_pane();
             }
             settings::Action::SplitHorizontal => self.split_pane(Axis::Horizontal),
             settings::Action::SplitVertical => self.split_pane(Axis::Vertical),
@@ -3307,7 +3344,7 @@ impl Shell {
             terminal: self.template.clone(),
             title: host,
         });
-        let _ = self.focus.request_focus();
+        self.refocus_pane();
     }
 
     /// Scrolls the focused viewport by `rows`; positive is towards the history.
