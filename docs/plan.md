@@ -1303,9 +1303,12 @@ data first, so the layouts are pinned by tests before any FFI is written.
   from `ConsoleInitialState`, the two handles allocated on the process, the
   application's history allocated, and the `CdConnectionInformation` the reply
   carries
-- [ ] the `IoDispatchers` connect wireup (message →
-  `console_initialize_connect_info` → `create_console_connection` → the reply),
-  the handoff and the accessibility notifier — and `Entrypoints`
+- [x] `IoDispatchers::ConsoleHandleConnectionRequest` — the connect message read
+  into the settings pipeline, the console created, and the
+  `CD_CONNECTION_INFORMATION` written into the reply through
+  `ConnectionContext` (the processes, driver, providers, launch arguments and
+  console the upstream routine reaches through the globals)
+- [ ] the handoff and the accessibility notifier, and `Entrypoints`
   (`ConsoleCreateIoThreadLegacy`) — what remains
 
 ### Cross-Platform PTY Abstraction

@@ -17,15 +17,31 @@ use types::{HResult, NtStatus};
 
 use crate::api_message::ApiMessage;
 use crate::api_sorter::{ApiRoutines, ApiSorter};
+#[cfg(all(windows, feature = "conhost"))]
+use crate::console_abi::condrv::CdConnectionInformation;
 use crate::console_abi::condrv::{
     CD_IO_OBJECT_TYPE_CURRENT_INPUT, CD_IO_OBJECT_TYPE_CURRENT_OUTPUT, CD_IO_OBJECT_TYPE_GENERIC,
     CD_IO_OBJECT_TYPE_NEW_OUTPUT,
 };
+#[cfg(all(windows, feature = "conhost"))]
+use crate::console_connection::{ConsoleApiConnectInfo, console_initialize_connect_info, create_console_connection};
 use crate::console_object::{ClientObject, ConsoleInputObject, ConsoleOutputObject, ScreenBufferFactory};
+#[cfg(all(windows, feature = "conhost"))]
+use crate::device_comm::IDeviceComm;
 use crate::io_sorter::IoReply;
 use crate::object_handle::{ConsoleHandleData, GENERIC_READ, GENERIC_WRITE};
 #[cfg(all(windows, feature = "conhost"))]
 use crate::process_handle::ConsoleProcessHandle;
+#[cfg(all(windows, feature = "conhost"))]
+use crate::process_list::ConsoleProcessList;
+#[cfg(all(windows, feature = "conhost"))]
+use host::console_arguments::ConsoleArguments;
+#[cfg(all(windows, feature = "conhost"))]
+use host::console_information::ConsoleInformation;
+#[cfg(all(windows, feature = "conhost"))]
+use host::console_setup::{SettingsSource, set_up_console_settings};
+#[cfg(all(windows, feature = "conhost"))]
+use host::settings::Settings;
 
 /// `IoDispatchers`.
 pub struct IoDispatchers;
@@ -154,6 +170,116 @@ pub fn console_client_disconnect_routine<'message>(
 
     let _ = routines.remove_console(process);
 
+    message.set_reply_status(NtStatus::SUCCESS);
+    message
+}
+
+/// The console state `ConsoleHandleConnectionRequest` reaches upstream through
+/// the globals: the attached processes, the driver, the settings providers and
+/// the console itself.
+#[cfg(all(windows, feature = "conhost"))]
+pub struct ConnectionContext<'a> {
+    /// The console's attached processes.
+    pub processes: &'a mut ConsoleProcessList<ClientObject>,
+    /// The driver endpoint the connection information is exchanged through.
+    pub device_comm: &'a dyn IDeviceComm,
+    /// The registry and shortcut providers.
+    pub settings_source: &'a mut dyn SettingsSource,
+    /// The host's launch arguments.
+    pub launch: &'a ConsoleArguments,
+    /// Whether the host runs on a desktop.
+    pub on_desktop: bool,
+    /// The console being created.
+    pub console: &'a mut ConsoleInformation,
+}
+
+/// `ConsoleHandleConnectionRequest`. Reads the connect message, runs the
+/// settings pipeline, creates the console and writes the connection information
+/// into the reply.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn console_handle_connection_request<'message>(
+    context: &mut ConnectionContext<'_>,
+    message: &'message mut ApiMessage,
+) -> &'message mut ApiMessage {
+    let info = match console_initialize_connect_info(message) {
+        Ok(info) => info,
+        Err(status) => {
+            message.set_reply_status(status);
+            return message;
+        }
+    };
+
+    let mut title = decode_title(&info);
+    let mut settings = Settings::new();
+    set_up_console_settings(
+        &mut settings,
+        &info.console_info,
+        context.launch,
+        context.on_desktop,
+        context.launch.in_conpty_mode(),
+        context.settings_source,
+        &mut title,
+    );
+
+    let process_id = u32::try_from(message.packet.descriptor.process).unwrap_or(u32::MAX);
+    let thread_id = u32::try_from(message.packet.descriptor.object).unwrap_or(u32::MAX);
+
+    let connection = match create_console_connection(
+        context.processes,
+        context.device_comm,
+        &info,
+        process_id,
+        thread_id,
+        &title,
+        &settings,
+        context.console,
+    ) {
+        Ok(connection) => connection,
+        Err(status) => {
+            message.set_reply_status(status);
+            return message;
+        }
+    };
+
+    write_connection_information(message, &connection.information)
+}
+
+/// The title the connect message carries, as a string.
+#[cfg(all(windows, feature = "conhost"))]
+fn decode_title(info: &ConsoleApiConnectInfo) -> String {
+    let units = (usize::try_from(info.title_length).unwrap_or(usize::MAX) / 2).min(info.title.len());
+    String::from_utf16_lossy(&info.title[..units])
+}
+
+/// Writes the connection information into the reply. Upstream hands the same
+/// bytes to `CompleteIo` from the stack; the port's completion carries the
+/// message's output buffer.
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+fn write_connection_information<'message>(
+    message: &'message mut ApiMessage,
+    information: &CdConnectionInformation,
+) -> &'message mut ApiMessage {
+    let size = core::mem::size_of::<CdConnectionInformation>();
+    let buffer = match message.get_output_buffer() {
+        Ok(buffer) => buffer,
+        Err(status) => {
+            message.set_reply_status(NtStatus::from_hresult(status));
+            return message;
+        }
+    };
+    if buffer.len() < size {
+        message.set_reply_status(NtStatus::BUFFER_TOO_SMALL);
+        return message;
+    }
+
+    // SAFETY: `CdConnectionInformation` is `repr(C)` and holds only pointer-sized
+    // integers, so every byte of it is initialized.
+    let bytes =
+        unsafe { core::slice::from_raw_parts((information as *const CdConnectionInformation).cast::<u8>(), size) };
+    buffer[..size].copy_from_slice(bytes);
+
+    message.set_reply_information(size);
     message.set_reply_status(NtStatus::SUCCESS);
     message
 }
@@ -483,5 +609,149 @@ mod tests {
 
         assert_eq!(host.removed, None);
         assert_eq!(message.reply_status(), NtStatus::from_hresult(HResult::E_HANDLE));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    use crate::console_abi::conmsgl1::{ConsoleServerMsg, Coord, MAX_PATH};
+
+    #[cfg(all(windows, feature = "conhost"))]
+    use core::mem::size_of;
+
+    #[cfg(all(windows, feature = "conhost"))]
+    struct NoSettings;
+
+    #[cfg(all(windows, feature = "conhost"))]
+    impl SettingsSource for NoSettings {
+        fn globals(&mut self) -> host::registry::ConsoleSettings {
+            host::registry::ConsoleSettings::default()
+        }
+
+        fn defaults(&mut self) -> host::registry::ConsoleSettings {
+            host::registry::ConsoleSettings::default()
+        }
+
+        fn link(&mut self, _: &str, _: u32) -> Option<host::console_setup::LinkSettings> {
+            None
+        }
+
+        fn for_title(&mut self, _: &str) -> host::registry::ConsoleSettings {
+            host::registry::ConsoleSettings::default()
+        }
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[allow(unsafe_code)]
+    fn connection_payload() -> Vec<u8> {
+        let mut title = [0u16; MAX_PATH + 1];
+        for (slot, unit) in title.iter_mut().zip("Title".encode_utf16()) {
+            *slot = unit;
+        }
+        let mut application_name = [0u16; 128];
+        for (slot, unit) in application_name.iter_mut().zip("cmd".encode_utf16()) {
+            *slot = unit;
+        }
+
+        let data = ConsoleServerMsg {
+            icon_id: 0,
+            hot_key: 0,
+            startup_flags: 0,
+            fill_attribute: 0x0007,
+            show_window: 1,
+            screen_buffer_size: Coord { x: 80, y: 25 },
+            window_size: Coord { x: 80, y: 25 },
+            window_origin: Coord { x: 0, y: 0 },
+            process_group_id: 7,
+            console_app: 1,
+            window_visible: 1,
+            title_length: 10,
+            title,
+            application_name_length: 6,
+            application_name,
+            current_directory_length: 0,
+            current_directory: [0u16; MAX_PATH + 1],
+        };
+
+        // SAFETY: `ConsoleServerMsg` is plain old data, fully initialized above.
+        unsafe {
+            core::slice::from_raw_parts(
+                (&data as *const ConsoleServerMsg).cast::<u8>(),
+                size_of::<ConsoleServerMsg>(),
+            )
+            .to_vec()
+        }
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_connect_request_creates_the_console_and_replies_with_the_handles() {
+        let device = Rc::new(TestDevice {
+            payload: connection_payload(),
+            ..TestDevice::default()
+        });
+        let mut message = ApiMessage::new(device.clone());
+        message.packet.descriptor.input_size = size_of::<ConsoleServerMsg>() as u32;
+        message.packet.descriptor.output_size = size_of::<CdConnectionInformation>() as u32;
+        message.packet.descriptor.process = 44;
+        message.packet.descriptor.object = 1;
+
+        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let mut console = ConsoleInformation::new();
+        let mut source = NoSettings;
+        let launch = ConsoleArguments::new("", 0, 0);
+        let mut context = ConnectionContext {
+            processes: &mut processes,
+            device_comm: device.as_ref(),
+            settings_source: &mut source,
+            launch: &launch,
+            on_desktop: false,
+            console: &mut console,
+        };
+
+        let _ = console_handle_connection_request(&mut context, &mut message);
+
+        assert_eq!(message.reply_status(), NtStatus::SUCCESS);
+        assert_eq!(
+            message.complete.io_status.information,
+            size_of::<CdConnectionInformation>()
+        );
+        let bytes = message.output_buffer().expect("the reply is written");
+        let handle = |offset: usize| usize::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+        assert_ne!(handle(0), 0, "the process handle");
+        assert_ne!(handle(8), 0, "the input handle");
+        assert_ne!(handle(16), 0, "the output handle");
+
+        assert!(processes.find_process_in_list(44).is_some());
+        assert_eq!(console.title(), "Title");
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_reply_that_cannot_hold_the_connection_information_is_too_small() {
+        let device = Rc::new(TestDevice {
+            payload: connection_payload(),
+            ..TestDevice::default()
+        });
+        let mut message = ApiMessage::new(device.clone());
+        message.packet.descriptor.input_size = size_of::<ConsoleServerMsg>() as u32;
+        message.packet.descriptor.output_size = 8;
+        message.packet.descriptor.process = 44;
+        message.packet.descriptor.object = 1;
+
+        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let mut console = ConsoleInformation::new();
+        let mut source = NoSettings;
+        let launch = ConsoleArguments::new("", 0, 0);
+        let mut context = ConnectionContext {
+            processes: &mut processes,
+            device_comm: device.as_ref(),
+            settings_source: &mut source,
+            launch: &launch,
+            on_desktop: false,
+            console: &mut console,
+        };
+
+        let _ = console_handle_connection_request(&mut context, &mut message);
+
+        assert_eq!(message.reply_status(), NtStatus::BUFFER_TOO_SMALL);
     }
 }
