@@ -44,10 +44,50 @@ is the *sending* side; it does not receive a session.
 | # | Decision | Rejected alternative | Why |
 |---|---|---|---|
 | D1 | The M1 front end is a **Win32 window inside `winter-conhost`**, painting `ScreenInformation` through the renderer's software backend and blitting the frame to the window. | VT bridge to Winter's terminal | Needs `VtEngine`, which is not ported (Fact A). |
-| D2 | A real client is acquired by registering `winter-conhost` as the **delegation console** (`IConsoleHandoff` COM local server, `-Embedding` mode). | Replacing `conhost.exe`; a custom `CreatePseudoConsole` host | Neither is supported (Fact B). |
+| D2 | A real client is acquired by registering `winter-conhost` as the **delegation console** (`IConsoleHandoff` COM local server, `-Embedding` mode). Dev-only, per-user, reversible; never applied by the build or installer. | Replacing `conhost.exe`; a custom `CreatePseudoConsole` host | Neither is supported (Fact B). |
 | D3 | M1 draws its own window and **skips the `DelegationTerminal` handoff**. | Hand the pty to Winter's WinUI shell | Winter is a terminal, not a console window; the handoff would need a second product surface. Deferred. |
 | D4 | `IApiRoutines` is implemented in-process over `ConsoleInformation`, `ScreenInformation` and `InputBuffer`, one routine per test. | A separate host process/ABI | The port's server and host already share these types. |
 | D5 | `winter-conhost` stops being labelled a scaffold. Until Phase 4 it is a **test harness** (`--self-test`), not a shippable host, and stays out of `dist`. | Shipping it early | It cannot serve a real client before Phase 4. |
+
+## Blast radius — what Phase 4 registration does and does not do
+
+Registration writes two values under `HKCU\Console\%%Startup`
+(`DelegationConsole`, `DelegationTerminal`). It is the same mechanism as the
+"Default terminal application" setting in Windows Terminal.
+
+It changes:
+
+- the **current user's** default for **new** console sessions started while the
+  values are set;
+- nothing else.
+
+It does not:
+
+- touch the kernel, `condrv.sys`, or any driver;
+- replace `conhost.exe`/`OpenConsole.exe` on disk;
+- affect other users, existing sessions, services, or non-console programs;
+- need administrator rights (`HKEY_CURRENT_USER` is per-user);
+- persist if the values are cleared or `DelegationConsole` is pointed back at
+  `{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}` (the stock host).
+
+It must never be applied by the build, the installer or the app. It is a
+developer script you run and unrun on a test machine (or a throwaway user/VM).
+
+## The no-registration path
+
+Everything except a real `cmd.exe` can be built and demonstrated without
+changing `HKCU`:
+
+| Want | Mechanism | Changes the machine? |
+|---|---|---|
+| Prove the API routines | `session_harness` scripted messages (Phases 0–1) | no |
+| Type into our window | **loopback client**: a built-in echo shell that speaks the `CONSOLE_API_MSG` ABI to `ConsoleIo` over an in-process `IDeviceComm`; the window's keyboard feeds `WriteConsoleInput` and `WriteConsole` output is painted | no |
+| Run a real `cmd.exe` | the delegation console (Phase 4) | per-user default for new consoles, reversible |
+
+The loopback client is the honest "console you can type in" that needs no system
+change: it exercises connect, create, read, write, modes and the wait queue end
+to end, with a trivial client instead of `cmd.exe`. It is also the cheapest way
+to find bugs before involving the driver.
 
 ## Inventory — what already exists
 
@@ -148,8 +188,11 @@ method at a time, each with a harness test. Order is chosen so `cmd.exe` starts.
   `KeyEventRecord` → `write_console_input_w`. Minimal map first (printable keys,
   Enter, Backspace, Tab, arrows, `Ctrl+C`), then the full table.
 - [ ] Cursor paint and blink; a caret rectangle for the accessibility adapter.
-- **Exit:** a `--self-test` window renders a scripted buffer, and typing into it
-  appends to the input buffer (visible in a debug read).
+- [ ] `--loopback`: a built-in echo client speaking the `CONSOLE_API_MSG` ABI to
+  `ConsoleIo` over an in-process device, so the window accepts typing with **no**
+  COM registration and no `HKCU` change.
+- **Exit:** the `--loopback` window shows a prompt, echoes typed characters and
+  runs `some` built-in commands; a scripted buffer also renders.
 
 ### Phase 4 — Receiving handoff and registration (the real `cmd.exe`)
 
@@ -207,7 +250,10 @@ method at a time, each with a harness test. Order is chosen so `cmd.exe` starts.
 ## Milestones
 
 - **M0** — scripted session types "hello" through the harness (Phases 0–2).
-- **M1** — `cmd.exe` in our window: prompt, `dir`, `Ctrl+C`, `exit` (Phases 3–4).
+- **M0.5** — type into our window with the loopback client (Phases 0–3); **no
+  system change**.
+- **M1** — `cmd.exe` in our window: prompt, `dir`, `Ctrl+C`, `exit` (Phase 4;
+  needs the dev-only, reversible delegation switch).
 - **M2** — selection, scrollback, copy/paste, accessibility, fonts, DPI, resize.
 
 ## Open questions (decide before they block)
