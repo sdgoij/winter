@@ -77,6 +77,8 @@
 //! (ADR 016). ADR 097 brings the console host's own modules in behind a
 //! `conhost` feature; each of those carries its own `#[allow(unsafe_code)]`.
 
+#[cfg_attr(not(all(windows, feature = "conhost")), allow(dead_code))]
+mod codepage;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod condrv_device_comm;

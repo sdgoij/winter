@@ -39,6 +39,7 @@ use crate::api_dispatchers::{
     ConsoleApiResult, ConsoleFontInfoEx, ConsoleHistoryInfo, ConsoleScreenBufferInfoEx, IApiRoutines,
 };
 use crate::api_message::ApiMessage;
+use crate::codepage;
 use crate::console_abi::wincon::{CharInfo, ConsoleSelectionInfo};
 use crate::ctrl_event::CtrlEvents;
 use crate::input_record_wire;
@@ -53,8 +54,6 @@ const READ_VIEWPORT_HEIGHT: i32 = 24;
 /// The host's console API routines.
 #[derive(Debug)]
 pub struct HostRoutines {
-    input_code_page: u32,
-    output_code_page: u32,
     attributes: u16,
     cursor_size: u32,
     cursor_visible: bool,
@@ -102,8 +101,6 @@ impl HostRoutines {
     ) -> Self {
         let replies = Arc::new(Mutex::new(Vec::new()));
         Self {
-            input_code_page: 0,
-            output_code_page: 0,
             attributes: 0x0007,
             cursor_size: 25,
             cursor_visible: true,
@@ -121,6 +118,16 @@ impl HostRoutines {
     /// the client's input buffer.
     pub fn replies(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.replies)
+    }
+
+    /// The console's input code page.
+    fn input_code_page(&self) -> u32 {
+        self.console.borrow().code_page()
+    }
+
+    /// The console's output code page.
+    fn output_code_page(&self) -> u32 {
+        self.console.borrow().output_code_page()
     }
 
     /// Splits image sequences out of `text`, queueing them for the terminal and
@@ -212,20 +219,22 @@ impl HostRoutines {
         HResult::S_OK
     }
 
-    /// Writes an alias target into a byte buffer, returning the bytes written.
+    /// Writes an alias target into a byte buffer in the input code page,
+    /// returning the bytes written.
     fn write_alias_target_a(&self, target: Option<String>, buffer: &mut [u8], written: &mut usize) -> HResult {
         *written = 0;
         let Some(target) = target else {
             *written = buffer.len();
             return HResult::from_win32(ERROR_GEN_FAILURE);
         };
-        let needed = target.len() + 1;
+        let bytes = codepage::encode(self.input_code_page(), &target);
+        let needed = bytes.len() + 1;
         if buffer.len() < needed {
             *written = buffer.len();
             return HResult::from_win32(ERROR_INSUFFICIENT_BUFFER);
         }
-        buffer[..target.len()].copy_from_slice(target.as_bytes());
-        buffer[target.len()] = 0;
+        buffer[..bytes.len()].copy_from_slice(&bytes);
+        buffer[bytes.len()] = 0;
         *written = needed;
         HResult::S_OK
     }
@@ -653,6 +662,7 @@ fn read_console_output_cells(
     cells: &mut [CharInfo],
     region: Viewport,
     read: &mut Viewport,
+    code_page: Option<u32>,
 ) -> HResult {
     let buffer = screen.text_buffer();
     let width = buffer.screen_width();
@@ -689,12 +699,87 @@ fn read_console_output_cells(
         for column in 0..columns {
             let x = left + column as i32;
             let cell = row.get_cell(x);
-            let character = cell.chars().encode_utf16().next().unwrap_or(0);
-            cells[base + column] = CharInfo::new(character, cell.get_attributes().to_legacy_word());
+            let attributes = cell.get_attributes().to_legacy_word();
+            cells[base + column] = match code_page {
+                Some(code_page) => {
+                    // A narrow cell carries the first encoded byte; a glyph the
+                    // code page cannot represent becomes a question mark, and a
+                    // blank cell is a space.
+                    let text = cell.chars();
+                    let text = if text.is_empty() { " " } else { text };
+                    let byte = codepage::encode(code_page, text).first().copied().unwrap_or(b'?');
+                    let mut info = CharInfo::new(0, attributes);
+                    info.set_ascii(byte);
+                    info
+                }
+                None => {
+                    let character = cell.chars().encode_utf16().next().unwrap_or(0);
+                    CharInfo::new(character, attributes)
+                }
+            };
         }
     }
 
     *read = Viewport::from_origin_size(Point::new(left, top), Size::new(columns as i32, rows as i32));
+    HResult::S_OK
+}
+
+/// Writes a rectangle of `CHAR_INFO` cells, row by row. A narrow cell is
+/// decoded from its single byte with `code_page`; a wide cell carries UTF-16.
+fn write_console_output_cells(
+    screen: &mut ScreenInformation,
+    cells: &[CharInfo],
+    region: Viewport,
+    written: &mut Viewport,
+    code_page: Option<u32>,
+) -> HResult {
+    let width = screen.text_buffer().screen_width();
+    let height = screen.text_buffer().screen_height();
+
+    let stride = region.width().max(0) as usize;
+    let left = region.left().max(0);
+    let top = region.top().max(0);
+    let right = region.right_inclusive().min(width - 1);
+    let bottom = region.bottom_inclusive().min(height - 1);
+
+    if stride == 0 || right < left || bottom < top {
+        *written = Viewport::from_origin_size(region.origin(), Size::new(0, 0));
+        return HResult::S_OK;
+    }
+
+    let columns = (right - left + 1) as usize;
+    let rows = (bottom - top + 1) as usize;
+    let offset_x = (left - region.left()).max(0) as usize;
+    let offset_y = (top - region.top()).max(0) as usize;
+    let start = offset_y.saturating_mul(stride).saturating_add(offset_x);
+    let required = start
+        .saturating_add(rows.saturating_sub(1).saturating_mul(stride))
+        .saturating_add(columns);
+    if cells.len() < required {
+        *written = Viewport::from_origin_size(region.origin(), Size::new(0, 0));
+        return HResult::E_INVALIDARG;
+    }
+
+    for (row_index, y) in (top..=bottom).enumerate() {
+        let base = start + row_index * stride;
+        let mut segment = Vec::with_capacity(columns);
+        for column in 0..columns {
+            let info = cells[base + column];
+            let text = match code_page {
+                Some(code_page) => codepage::decode(code_page, &[(info.character() & 0x00ff) as u8]),
+                None => String::from_utf16_lossy(&[info.character()]),
+            };
+            let character = text.chars().next().unwrap_or(' ');
+            let mut cell = OutputCell::from_char(character);
+            cell.set_attributes(TextAttribute::from_legacy_word(info.attributes));
+            segment.push(cell);
+        }
+        if let Some(row) = screen.text_buffer_mut().get_row_at_screen_line_mut(y) {
+            row.write_cells(left, &segment, false);
+        }
+    }
+
+    *written = Viewport::from_origin_size(Point::new(left, top), Size::new(columns as i32, rows as i32));
     HResult::S_OK
 }
 
@@ -877,9 +962,9 @@ impl ConsoleRead {
 
 /// Writes `text` into the reply payload and returns its byte length.
 ///
-/// A narrow read uses one byte per character until the output code page is
-/// applied, which is where `ReadConsoleA` and `WriteConsoleA` share the gap.
-fn write_read_text(message: &mut ApiMessage, text: &str, unicode: bool) -> usize {
+/// A narrow read encodes with the input code page, as `InputBuffer::Consume`
+/// does for `ReadConsoleA`.
+fn write_read_text(message: &mut ApiMessage, text: &str, unicode: bool, code_page: u32) -> usize {
     let Ok(buffer) = message.get_output_buffer() else {
         return 0;
     };
@@ -895,13 +980,18 @@ fn write_read_text(message: &mut ApiMessage, text: &str, unicode: bool) -> usize
         }
         bytes
     } else {
+        // `InputBuffer::Consume` encodes one character at a time and never splits
+        // it across calls; the same rule keeps the byte count honest for a
+        // multibyte code page.
         let mut bytes = 0;
         for character in text.chars() {
-            if bytes >= buffer.len() {
+            let mut scratch = [0u8; 4];
+            let encoded = codepage::encode(code_page, character.encode_utf8(&mut scratch));
+            if encoded.is_empty() || bytes + encoded.len() > buffer.len() {
                 break;
             }
-            buffer[bytes] = u8::try_from(u32::from(character)).unwrap_or(b'?');
-            bytes += 1;
+            buffer[bytes..bytes + encoded.len()].copy_from_slice(&encoded);
+            bytes += encoded.len();
         }
         bytes
     }
@@ -911,6 +1001,8 @@ fn write_read_text(message: &mut ApiMessage, text: &str, unicode: bool) -> usize
 struct ConsoleReadWait {
     input: Rc<RefCell<InputBuffer>>,
     read: ConsoleRead,
+    /// The input code page a narrow (`A`) reply is encoded with.
+    code_page: u32,
 }
 
 impl IWaitRoutine for ConsoleReadWait {
@@ -935,7 +1027,7 @@ impl IWaitRoutine for ConsoleReadWait {
         match outcome {
             Some(outcome) => {
                 *control_key_state = outcome.control_key_state;
-                *num_bytes = write_read_text(message, &outcome.text, is_unicode);
+                *num_bytes = write_read_text(message, &outcome.text, is_unicode, self.code_page);
                 Some(NtStatus::SUCCESS)
             }
             // A dying process still has to be answered, with no characters.
@@ -971,7 +1063,7 @@ impl IApiRoutines for HostRoutines {
         text: &[u8],
         characters_read: &mut usize,
     ) -> ConsoleApiResult {
-        let decoded: String = text.iter().map(|byte| char::from(*byte)).collect();
+        let decoded = codepage::decode(self.output_code_page(), text);
         self.write_console(screen, &decoded);
         *characters_read = text.len();
         ConsoleApiResult::Done
@@ -994,6 +1086,7 @@ impl IApiRoutines for HostRoutines {
         control_key_state: &mut u32,
         bytes_written: &mut usize,
     ) -> ConsoleApiResult {
+        let code_page = self.input_code_page();
         let capacity = match message.get_output_buffer() {
             Ok(buffer) => buffer.len() / if unicode { 2 } else { 1 },
             Err(status) => return ConsoleApiResult::Failed(status),
@@ -1030,7 +1123,7 @@ impl IApiRoutines for HostRoutines {
         };
         if let Some(outcome) = outcome {
             *control_key_state = outcome.control_key_state;
-            *bytes_written = write_read_text(message, &outcome.text, unicode);
+            *bytes_written = write_read_text(message, &outcome.text, unicode, code_page);
             if let Some(pending) = outcome.pending_input {
                 read_handle.save_multiline_pending_input(&pending);
             }
@@ -1041,6 +1134,7 @@ impl IApiRoutines for HostRoutines {
         let waiter = ConsoleReadWait {
             input: Rc::clone(input),
             read,
+            code_page,
         };
         let status = ConsoleWaitBlock::create_wait(message, Box::new(waiter));
         if status == HResult::S_OK {
@@ -1097,11 +1191,11 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn get_console_input_code_page(&mut self) -> u32 {
-        self.input_code_page
+        self.input_code_page()
     }
 
     fn get_console_output_code_page(&mut self) -> u32 {
-        self.output_code_page
+        self.output_code_page()
     }
 
     fn get_console_output_mode(&mut self, screen: &ScreenInformation) -> OutputMode {
@@ -1129,12 +1223,16 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn set_console_input_code_page(&mut self, code_page: u32) -> HResult {
-        self.input_code_page = code_page;
+        let mut console = self.console.borrow_mut();
+        console.set_code_page(code_page);
+        console.set_default_code_page(code_page);
         HResult::S_OK
     }
 
     fn set_console_output_code_page(&mut self, code_page: u32) -> HResult {
-        self.output_code_page = code_page;
+        let mut console = self.console.borrow_mut();
+        console.set_output_code_page(code_page);
+        console.set_default_output_code_page(code_page);
         HResult::S_OK
     }
 
@@ -1257,13 +1355,13 @@ impl IApiRoutines for HostRoutines {
         position: (i16, i16),
         written: &mut usize,
     ) -> HResult {
-        let (read, _) = fill_console(
-            screen,
-            FillMode::FillCharacter,
-            &[u16::from(character)],
-            length,
-            position,
-        );
+        let code_page = self.output_code_page();
+        let wide: Vec<u16> = codepage::decode(code_page, &[character]).encode_utf16().collect();
+        if wide.is_empty() {
+            *written = 0;
+            return HResult::S_OK;
+        }
+        let (read, _) = fill_console(screen, FillMode::FillCharacter, &wide, length, position);
         *written = read;
         HResult::S_OK
     }
@@ -1310,7 +1408,12 @@ impl IApiRoutines for HostRoutines {
         fill_character: u8,
         fill_attribute: u16,
     ) -> HResult {
-        scroll_region(screen, source, target, clip, u16::from(fill_character), fill_attribute);
+        let code_page = self.output_code_page();
+        let fill_character = codepage::decode(code_page, &[fill_character])
+            .encode_utf16()
+            .next()
+            .unwrap_or(0);
+        scroll_region(screen, source, target, clip, fill_character, fill_attribute);
         HResult::S_OK
     }
 
@@ -1380,10 +1483,14 @@ impl IApiRoutines for HostRoutines {
         buffer: &mut [u8],
         written: &mut usize,
     ) -> HResult {
+        let code_page = self.output_code_page();
         let characters = read_output_characters(screen, position, buffer.len());
         if characters.len() <= buffer.len() {
             for (slot, character) in buffer.iter_mut().zip(&characters) {
-                *slot = u8::try_from(u32::from(*character)).unwrap_or(b'?');
+                *slot = codepage::encode(code_page, &character.to_string())
+                    .first()
+                    .copied()
+                    .unwrap_or(b'?');
             }
             *written = characters.len();
         } else {
@@ -1399,9 +1506,13 @@ impl IApiRoutines for HostRoutines {
         position: (i16, i16),
         used: &mut usize,
     ) -> HResult {
-        let wide: Vec<u16> = text.iter().map(|byte| u16::from(*byte)).collect();
+        let code_page = self.output_code_page();
+        let wide_text = codepage::decode(code_page, text);
+        let wide: Vec<u16> = wide_text.encode_utf16().collect();
         let (read, _) = fill_console(screen, FillMode::WriteCharacter, &wide, wide.len(), position);
-        *used = read;
+        // The narrow API reports the bytes consumed, not the code units written.
+        let consumed = String::from_utf16_lossy(&wide[..read.min(wide.len())]);
+        *used = codepage::encode(code_page, &consumed).len();
         HResult::S_OK
     }
 
@@ -1436,7 +1547,8 @@ impl IApiRoutines for HostRoutines {
         region: Viewport,
         written: &mut Viewport,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        let code_page = self.output_code_page();
+        write_console_output_cells(screen, buffer, region, written, Some(code_page))
     }
 
     fn write_console_output_w(
@@ -1446,7 +1558,7 @@ impl IApiRoutines for HostRoutines {
         region: Viewport,
         written: &mut Viewport,
     ) -> HResult {
-        HResult::E_NOTIMPL
+        write_console_output_cells(screen, buffer, region, written, None)
     }
 
     fn read_console_output_a(
@@ -1456,7 +1568,8 @@ impl IApiRoutines for HostRoutines {
         region: Viewport,
         read: &mut Viewport,
     ) -> HResult {
-        read_console_output_cells(screen, buffer, region, read)
+        let code_page = self.output_code_page();
+        read_console_output_cells(screen, buffer, region, read, Some(code_page))
     }
 
     fn read_console_output_w(
@@ -1466,7 +1579,7 @@ impl IApiRoutines for HostRoutines {
         region: Viewport,
         read: &mut Viewport,
     ) -> HResult {
-        read_console_output_cells(screen, buffer, region, read)
+        read_console_output_cells(screen, buffer, region, read, None)
     }
 
     fn get_console_title_w(
@@ -1497,13 +1610,14 @@ impl IApiRoutines for HostRoutines {
         needed: &mut usize,
         original: bool,
     ) -> HResult {
+        let code_page = self.output_code_page();
         let console = self.console.borrow();
         let title = if original {
             console.original_title()
         } else {
             console.title()
         };
-        let bytes = title.as_bytes();
+        let bytes = codepage::encode(code_page, title);
         *needed = bytes.len();
         let count = bytes.len().min(buffer.len());
         buffer[..count].copy_from_slice(&bytes[..count]);
@@ -1518,7 +1632,8 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn set_console_title_a(&mut self, title: &[u8]) -> HResult {
-        let title = narrow_string(title);
+        let code_page = self.output_code_page();
+        let title = narrow_string(title, code_page);
         self.console.borrow_mut().set_title(&title);
         HResult::S_OK
     }
@@ -1545,7 +1660,12 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn add_console_alias_a(&mut self, source: &[u8], target: &[u8], exe_name: &[u8]) -> HResult {
-        self.add_alias(narrow_string(source), narrow_string(target), narrow_string(exe_name))
+        let code_page = self.input_code_page();
+        self.add_alias(
+            narrow_string(source, code_page),
+            narrow_string(target, code_page),
+            narrow_string(exe_name, code_page),
+        )
     }
 
     fn add_console_alias_w(&mut self, source: &[u16], target: &[u16], exe_name: &[u16]) -> HResult {
@@ -1559,7 +1679,8 @@ impl IApiRoutines for HostRoutines {
         written: &mut usize,
         exe_name: &[u8],
     ) -> HResult {
-        let value = self.alias_target(&narrow_string(source), &narrow_string(exe_name));
+        let code_page = self.input_code_page();
+        let value = self.alias_target(&narrow_string(source, code_page), &narrow_string(exe_name, code_page));
         self.write_alias_target_a(value, target, written)
     }
 
@@ -1575,8 +1696,9 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn get_console_aliases_length_a(&mut self, exe_name: &[u8], length: &mut usize) -> HResult {
-        let entries = self.alias_list(&narrow_string(exe_name));
-        *length = nul_terminated_bytes(entries.iter().map(String::as_str)).len();
+        let code_page = self.input_code_page();
+        let entries = self.alias_list(&narrow_string(exe_name, code_page));
+        *length = nul_terminated_bytes(entries.iter().map(String::as_str), code_page).len();
         HResult::S_OK
     }
 
@@ -1587,7 +1709,8 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn get_console_alias_exes_length_a(&mut self, length: &mut usize) -> HResult {
-        *length = nul_terminated_bytes(self.aliases.keys().map(String::as_str)).len();
+        let code_page = self.input_code_page();
+        *length = nul_terminated_bytes(self.aliases.keys().map(String::as_str), code_page).len();
         HResult::S_OK
     }
 
@@ -1597,8 +1720,9 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn get_console_aliases_a(&mut self, exe_name: &[u8], aliases: &mut [u8], written: &mut usize) -> HResult {
-        let entries = self.alias_list(&narrow_string(exe_name));
-        let blob = nul_terminated_bytes(entries.iter().map(String::as_str));
+        let code_page = self.input_code_page();
+        let entries = self.alias_list(&narrow_string(exe_name, code_page));
+        let blob = nul_terminated_bytes(entries.iter().map(String::as_str), code_page);
         copy_byte_blob(&blob, aliases, written)
     }
 
@@ -1609,7 +1733,8 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn get_console_alias_exes_a(&mut self, aliases: &mut [u8], written: &mut usize) -> HResult {
-        let blob = nul_terminated_bytes(self.aliases.keys().map(String::as_str));
+        let code_page = self.input_code_page();
+        let blob = nul_terminated_bytes(self.aliases.keys().map(String::as_str), code_page);
         copy_byte_blob(&blob, aliases, written)
     }
 
@@ -1619,7 +1744,8 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn expunge_console_command_history_a(&mut self, exe_name: &[u8]) -> HResult {
-        self.empty_history(&narrow_string(exe_name));
+        let code_page = self.input_code_page();
+        self.empty_history(&narrow_string(exe_name, code_page));
         HResult::S_OK
     }
 
@@ -1629,7 +1755,8 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn set_console_number_of_commands_a(&mut self, exe_name: &[u8], commands: u32) -> HResult {
-        self.realloc_history(&narrow_string(exe_name), commands);
+        let code_page = self.input_code_page();
+        self.realloc_history(&narrow_string(exe_name, code_page), commands);
         HResult::S_OK
     }
 
@@ -1639,8 +1766,9 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn get_console_command_history_length_a(&mut self, exe_name: &[u8], length: &mut usize) -> HResult {
-        let entries = self.history_entries(&narrow_string(exe_name));
-        *length = nul_terminated_bytes(entries.iter().map(String::as_str)).len();
+        let code_page = self.input_code_page();
+        let entries = self.history_entries(&narrow_string(exe_name, code_page));
+        *length = nul_terminated_bytes(entries.iter().map(String::as_str), code_page).len();
         HResult::S_OK
     }
 
@@ -1651,8 +1779,9 @@ impl IApiRoutines for HostRoutines {
     }
 
     fn get_console_command_history_a(&mut self, exe_name: &[u8], history: &mut [u8], written: &mut usize) -> HResult {
-        let entries = self.history_entries(&narrow_string(exe_name));
-        let blob = nul_terminated_bytes(entries.iter().map(String::as_str));
+        let code_page = self.input_code_page();
+        let entries = self.history_entries(&narrow_string(exe_name, code_page));
+        let blob = nul_terminated_bytes(entries.iter().map(String::as_str), code_page);
         copy_byte_blob(&blob, history, written)
     }
 
@@ -1741,10 +1870,10 @@ fn wide_string(text: &[u16]) -> String {
     String::from_utf16_lossy(&text[..end])
 }
 
-/// Decodes a narrow API string, stopping at the first NUL.
-fn narrow_string(text: &[u8]) -> String {
+/// Decodes a narrow API string in `code_page`, stopping at the first NUL.
+fn narrow_string(text: &[u8], code_page: u32) -> String {
     let end = text.iter().position(|&byte| byte == 0).unwrap_or(text.len());
-    text[..end].iter().map(|byte| char::from(*byte)).collect()
+    codepage::decode(code_page, &text[..end])
 }
 
 /// Copies `text` into a wide buffer, returning the units written.
@@ -1770,11 +1899,11 @@ fn nul_terminated_wide<'a>(entries: impl IntoIterator<Item = &'a str>) -> Vec<u1
     blob
 }
 
-/// The NUL-terminated byte blob a list API returns.
-fn nul_terminated_bytes<'a>(entries: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
+/// The NUL-terminated byte blob a list API returns, encoded in `code_page`.
+fn nul_terminated_bytes<'a>(entries: impl IntoIterator<Item = &'a str>, code_page: u32) -> Vec<u8> {
     let mut blob = Vec::new();
     for entry in entries {
-        blob.extend_from_slice(entry.as_bytes());
+        blob.extend_from_slice(&codepage::encode(code_page, entry));
         blob.push(0);
     }
     blob
@@ -2182,6 +2311,7 @@ mod tests {
         let mut wait = ConsoleReadWait {
             input: Rc::clone(&input),
             read: ConsoleRead::Cooked(CookedReadData::new(InputMode::new_console(), 24, 0, "", None)),
+            code_page: 65001,
         };
 
         let mut bytes = 0;
@@ -2672,5 +2802,47 @@ mod tests {
             host.set_console_window_info(&mut screen, true, outside),
             HResult::E_INVALIDARG
         );
+    }
+
+    #[test]
+    fn narrow_paths_decode_with_the_console_code_page() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let mut host = HostRoutines::new();
+        assert_eq!(host.set_console_output_code_page(65001), HResult::S_OK);
+        assert_eq!(host.set_console_input_code_page(65001), HResult::S_OK);
+
+        // UTF-8 "hé" is three bytes but two characters, so a Latin-1 byte map
+        // would leave a stray 'Ã' on the screen.
+        let screen = Rc::new(RefCell::new(screen()));
+        let bytes = "hé".as_bytes();
+        let mut read = 0;
+        assert_eq!(host.write_console_a(&screen, bytes, &mut read), ConsoleApiResult::Done);
+        assert_eq!(read, bytes.len());
+        {
+            let screen = screen.borrow();
+            assert_eq!(screen.text_buffer().get_text_data_at(0, 0), Some("h"));
+            assert_eq!(screen.text_buffer().get_text_data_at(0, 1), Some("é"));
+        }
+
+        // A narrow alias with a non-Latin-1 target round-trips through UTF-8.
+        let target = "dír";
+        assert_eq!(
+            host.add_console_alias_a(b"d", target.as_bytes(), b"cmd.exe"),
+            HResult::S_OK
+        );
+        let mut length = 0;
+        assert_eq!(
+            host.get_console_aliases_length_a(b"cmd.exe", &mut length),
+            HResult::S_OK
+        );
+        let mut list = vec![0u8; length];
+        let mut written = 0;
+        assert_eq!(
+            host.get_console_aliases_a(b"cmd.exe", &mut list, &mut written),
+            HResult::S_OK
+        );
+        assert_eq!(&list[..written], format!("d={target}\0").as_bytes());
     }
 }

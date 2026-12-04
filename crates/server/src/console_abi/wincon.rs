@@ -51,6 +51,11 @@ impl CharInfo {
         // integers, so reading the wide one is defined.
         unsafe { self.character.unicode_char }
     }
+
+    /// Writes the narrow character, for a client that asked for `A` cells.
+    pub fn set_ascii(&mut self, character: u8) {
+        self.character = CharInfoChar { ascii_char: character };
+    }
 }
 
 /// `POINT`.
