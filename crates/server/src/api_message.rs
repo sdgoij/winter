@@ -47,8 +47,8 @@ use crate::console_abi::conmsgl2::{
 use crate::console_abi::conmsgl3::{
     ConsoleAddAliasMsg, ConsoleCurrentFontMsg, ConsoleExpungeCommandHistoryMsg, ConsoleGetAliasExesLengthMsg,
     ConsoleGetAliasExesMsg, ConsoleGetAliasMsg, ConsoleGetAliasesLengthMsg, ConsoleGetAliasesMsg,
-    ConsoleGetCommandHistoryLengthMsg, ConsoleGetCommandHistoryMsg, ConsoleGetFontSizeMsg, ConsoleMsgBodyL3,
-    ConsoleSetNumberOfCommandsMsg,
+    ConsoleGetCommandHistoryLengthMsg, ConsoleGetCommandHistoryMsg, ConsoleGetDisplayModeMsg, ConsoleGetFontSizeMsg,
+    ConsoleHistoryMsg, ConsoleMsgBodyL3, ConsoleSetDisplayModeMsg, ConsoleSetNumberOfCommandsMsg,
 };
 use crate::device_comm::IDeviceComm;
 use crate::object_handle::ConsoleHandleData;
@@ -788,6 +788,62 @@ impl ApiMessage {
     pub fn get_console_command_history_mut(&mut self) -> &mut ConsoleGetCommandHistoryMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l3.get_console_command_history_w }
+    }
+
+    /// The `SetConsoleDisplayMode` body.
+    #[allow(unsafe_code)]
+    pub fn set_console_display_mode(&self) -> ConsoleSetDisplayModeMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.set_console_display_mode }
+    }
+
+    /// The `SetConsoleDisplayMode` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_console_display_mode_mut(&mut self) -> &mut ConsoleSetDisplayModeMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.set_console_display_mode }
+    }
+
+    /// The `GetConsoleDisplayMode` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_display_mode(&self) -> ConsoleGetDisplayModeMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_display_mode }
+    }
+
+    /// The `GetConsoleDisplayMode` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_display_mode_mut(&mut self) -> &mut ConsoleGetDisplayModeMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_display_mode }
+    }
+
+    /// The `GetConsoleHistory` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_history(&self) -> ConsoleHistoryMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_history }
+    }
+
+    /// The `GetConsoleHistory` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_history_mut(&mut self) -> &mut ConsoleHistoryMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_history }
+    }
+
+    /// The `SetConsoleHistory` body.
+    #[allow(unsafe_code)]
+    pub fn set_console_history(&self) -> ConsoleHistoryMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.set_console_history }
+    }
+
+    /// The `SetConsoleHistory` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_console_history_mut(&mut self) -> &mut ConsoleHistoryMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.set_console_history }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

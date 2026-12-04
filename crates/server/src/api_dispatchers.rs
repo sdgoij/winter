@@ -84,6 +84,24 @@ pub struct ConsoleFontInfoEx {
     pub face_name: [u16; LF_FACESIZE],
 }
 
+/// `CONSOLE_HISTORY_INFO`, as the host hands it over.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConsoleHistoryInfo {
+    /// `cbSize`.
+    pub cb_size: u32,
+    /// `HistoryBufferSize`.
+    pub history_buffer_size: u32,
+    /// `NumberOfHistoryBuffers`.
+    pub number_of_history_buffers: u32,
+    /// `dwFlags`.
+    pub flags: u32,
+}
+
+impl ConsoleHistoryInfo {
+    /// The `cbSize` upstream sends.
+    pub const SIZE: u32 = 16;
+}
+
 /// The host routines the dispatchers call, upstream's `IApiRoutines`.
 ///
 /// This is the console API's host side, distinct from
@@ -498,6 +516,23 @@ pub trait IApiRoutines {
 
     /// `GetConsoleCommandHistoryWImpl`.
     fn get_console_command_history_w(&mut self, exe_name: &[u16], history: &mut [u16], written: &mut usize) -> HResult;
+
+    /// `GetConsoleDisplayModeImpl`. The console's global mode flags.
+    fn get_console_display_mode(&mut self) -> u32;
+
+    /// `SetConsoleDisplayModeImpl`. Sets `flags` and reports the buffer size.
+    fn set_console_display_mode(
+        &mut self,
+        screen: &mut ScreenInformation,
+        flags: u32,
+        size: &mut (i16, i16),
+    ) -> HResult;
+
+    /// `GetConsoleHistoryInfoImpl`. Fills the history settings.
+    fn get_console_history_info(&mut self, info: &mut ConsoleHistoryInfo);
+
+    /// `SetConsoleHistoryInfoImpl`.
+    fn set_console_history_info(&mut self, info: &ConsoleHistoryInfo) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -2236,6 +2271,79 @@ pub fn server_get_console_command_history(
     (HResult::S_OK, false)
 }
 
+/// `ServerSetConsoleDisplayMode`. Sets the display mode through the screen
+/// buffer's write access and reports the buffer size the host chose.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_set_console_display_mode(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.set_console_display_mode();
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let mut size = (request.screen_buffer_dimensions.x, request.screen_buffer_dimensions.y);
+    let status = {
+        let mut screen = object.screen().borrow_mut();
+        routines.set_console_display_mode(&mut screen, request.dw_flags, &mut size)
+    };
+
+    message.set_console_display_mode_mut().screen_buffer_dimensions = Coord { x: size.0, y: size.1 };
+
+    (status, false)
+}
+
+/// `ServerGetConsoleDisplayMode`. Upstream never checked a handle for this one;
+/// it reports the console's global flags.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_display_mode(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let flags = routines.get_console_display_mode();
+    message.get_console_display_mode_mut().mode_flags = flags;
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerGetConsoleHistory`. Fills the reply from the host's history settings.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_history(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let mut info = ConsoleHistoryInfo {
+        cb_size: ConsoleHistoryInfo::SIZE,
+        ..ConsoleHistoryInfo::default()
+    };
+    routines.get_console_history_info(&mut info);
+
+    let body = message.get_console_history_mut();
+    body.history_buffer_size = info.history_buffer_size;
+    body.number_of_history_buffers = info.number_of_history_buffers;
+    body.dw_flags = info.flags;
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerSetConsoleHistory`. Builds the history settings the host stores.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_set_console_history(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.set_console_history();
+    let info = ConsoleHistoryInfo {
+        cb_size: ConsoleHistoryInfo::SIZE,
+        history_buffer_size: request.history_buffer_size,
+        number_of_history_buffers: request.number_of_history_buffers,
+        flags: request.dw_flags,
+    };
+
+    (routines.set_console_history_info(&info), false)
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -2377,6 +2485,13 @@ mod tests {
         history_count: Option<u32>,
         history_length: usize,
         history_status: HResult,
+        display_mode: u32,
+        display_flags: Option<u32>,
+        display_size: (i16, i16),
+        display_status: HResult,
+        history_info: ConsoleHistoryInfo,
+        history_set: Option<ConsoleHistoryInfo>,
+        history_set_status: HResult,
     }
 
     impl RecordingRoutines {
@@ -3005,6 +3120,30 @@ mod tests {
             self.history_calls.push("history_w");
             *written = self.fill_alias_units(history);
             self.history_status
+        }
+
+        fn get_console_display_mode(&mut self) -> u32 {
+            self.display_mode
+        }
+
+        fn set_console_display_mode(
+            &mut self,
+            _: &mut ScreenInformation,
+            flags: u32,
+            size: &mut (i16, i16),
+        ) -> HResult {
+            self.display_flags = Some(flags);
+            *size = self.display_size;
+            self.display_status
+        }
+
+        fn get_console_history_info(&mut self, info: &mut ConsoleHistoryInfo) {
+            *info = self.history_info;
+        }
+
+        fn set_console_history_info(&mut self, info: &ConsoleHistoryInfo) -> HResult {
+            self.history_set = Some(*info);
+            self.history_set_status
         }
     }
 
@@ -4928,6 +5067,106 @@ mod tests {
 
     #[cfg(all(windows, feature = "conhost"))]
     #[test]
+    fn setting_the_display_mode_reports_the_buffer() {
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, std::process::id(), &[]);
+        {
+            let body = message.set_console_display_mode_mut();
+            body.dw_flags = 1;
+            body.screen_buffer_dimensions = Coord { x: 1, y: 2 };
+        }
+        let mut routines = RecordingRoutines {
+            display_size: (120, 40),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_set_console_display_mode(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.display_flags, Some(1));
+        assert_eq!(
+            message.set_console_display_mode().screen_buffer_dimensions,
+            Coord { x: 120, y: 40 }
+        );
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_display_mode_write_without_write_access_is_denied() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_display_mode(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+        assert_eq!(routines.display_flags, None);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_display_mode_is_reported() {
+        let (_device, mut message) = message_with_payload(&[], 0);
+        let mut routines = RecordingRoutines {
+            display_mode: 3,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_display_mode(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.get_console_display_mode().mode_flags, 3);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_history_settings_are_reported() {
+        let (_device, mut message) = message_with_payload(&[], 0);
+        let mut routines = RecordingRoutines {
+            history_info: ConsoleHistoryInfo {
+                cb_size: ConsoleHistoryInfo::SIZE,
+                history_buffer_size: 50,
+                number_of_history_buffers: 4,
+                flags: 2,
+            },
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_history(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        let body = message.get_console_history();
+        assert_eq!(body.history_buffer_size, 50);
+        assert_eq!(body.number_of_history_buffers, 4);
+        assert_eq!(body.dw_flags, 2);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_history_settings_are_stored() {
+        let (_device, mut message) = message_with_payload(&[], 0);
+        {
+            let body = message.set_console_history_mut();
+            body.history_buffer_size = 50;
+            body.number_of_history_buffers = 4;
+            body.dw_flags = 2;
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_history(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(
+            routines.history_set,
+            Some(ConsoleHistoryInfo {
+                cb_size: ConsoleHistoryInfo::SIZE,
+                history_buffer_size: 50,
+                number_of_history_buffers: 4,
+                flags: 2,
+            })
+        );
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
     fn a_user_io_reaches_the_named_routine_through_the_table() {
         use crate::api_sorter::ApiRoutines as SorterRoutines;
         use crate::api_table::ApiTable;
@@ -5484,6 +5723,20 @@ mod read_tests {
         }
 
         fn get_console_command_history_w(&mut self, _: &[u16], _: &mut [u16], _: &mut usize) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_display_mode(&mut self) -> u32 {
+            0
+        }
+
+        fn set_console_display_mode(&mut self, _: &mut ScreenInformation, _: u32, _: &mut (i16, i16)) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_history_info(&mut self, _: &mut ConsoleHistoryInfo) {}
+
+        fn set_console_history_info(&mut self, _: &ConsoleHistoryInfo) -> HResult {
             HResult::S_OK
         }
     }
