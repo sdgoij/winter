@@ -1224,7 +1224,9 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `ServerGetConsoleInput` — the read flags, the reply capacity and the
   `INPUT_RECORD` reply through the wire codec; `ntcon.h`'s read flags are ported
   as `console_abi::ntcon`
-- [ ] the rest of the API dispatchers, `IoDispatchers`' connect/disconnect, and
+- [x] the rest of layer 1 — `GetConsoleCP`, `GetConsoleMode`/`SetConsoleMode`,
+  `GetNumberOfConsoleInputEvents`, `GetConsoleLangId` and the deprecated entry
+- [ ] the layer-2/3 dispatchers, `IoDispatchers`' connect/disconnect, and
   `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction

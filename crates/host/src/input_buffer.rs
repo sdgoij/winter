@@ -48,6 +48,16 @@ impl InputMode {
     pub const fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
     }
+
+    /// Returns the raw `ENABLE_*` bits, as the console API carries them.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Returns a mode from the raw `ENABLE_*` bits.
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
 }
 
 impl Default for InputMode {
@@ -242,6 +252,14 @@ impl InputBuffer {
 mod tests {
     use super::*;
     use types::{FocusEventRecord, KeyEventRecord, MouseEventRecord, WindowSizeEventRecord};
+
+    #[test]
+    fn the_input_mode_round_trips_through_its_bits() {
+        let mode = InputMode::LINE.with(InputMode::VIRTUAL_TERMINAL);
+
+        assert_eq!(InputMode::from_bits(mode.bits()), mode);
+        assert_eq!(mode.bits(), 0x21);
+    }
 
     fn keys(buffer: &InputBuffer) -> Vec<char> {
         buffer

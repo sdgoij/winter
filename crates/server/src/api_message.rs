@@ -32,7 +32,10 @@ use crate::console_abi::condrv::{
 };
 use crate::console_abi::conmsgl1::ConsoleMsgBodyL1;
 use crate::console_abi::conmsgl1::ConsoleMsgHeader;
-use crate::console_abi::conmsgl1::{ConsoleGetConsoleInputMsg, ConsoleReadConsoleMsg, ConsoleWriteConsoleMsg};
+use crate::console_abi::conmsgl1::{
+    ConsoleGetConsoleInputMsg, ConsoleGetNumberOfInputEventsMsg, ConsoleGetcpMsg, ConsoleLangIdMsg, ConsoleModeMsg,
+    ConsoleReadConsoleMsg, ConsoleWriteConsoleMsg,
+};
 use crate::console_abi::conmsgl2::{ConsoleCreateScreenBufferMsg, ConsoleMsgBodyL2};
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
 use crate::device_comm::IDeviceComm;
@@ -241,6 +244,63 @@ impl ApiMessage {
     pub fn write_console_mut(&mut self) -> &mut ConsoleWriteConsoleMsg {
         // SAFETY: as `get_console_input`.
         unsafe { &mut self.packet.payload.message.body.l1.write_console }
+    }
+
+    /// The `GetConsoleCP` body.
+    #[allow(unsafe_code)]
+    pub fn console_get_cp(&self) -> ConsoleGetcpMsg {
+        // SAFETY: the header names the arm, and the packet is zeroed then filled
+        // by the driver.
+        unsafe { self.packet.payload.message.body.l1.get_console_cp }
+    }
+
+    /// The `GetConsoleCP` body, for amending the reply.
+    #[allow(unsafe_code)]
+    pub fn console_get_cp_mut(&mut self) -> &mut ConsoleGetcpMsg {
+        // SAFETY: as `console_get_cp`.
+        unsafe { &mut self.packet.payload.message.body.l1.get_console_cp }
+    }
+
+    /// The `GetConsoleMode` / `SetConsoleMode` body.
+    #[allow(unsafe_code)]
+    pub fn console_mode(&self) -> ConsoleModeMsg {
+        // SAFETY: as `console_get_cp`.
+        unsafe { self.packet.payload.message.body.l1.get_console_mode }
+    }
+
+    /// The `GetConsoleMode` / `SetConsoleMode` body, for amending the reply.
+    #[allow(unsafe_code)]
+    pub fn console_mode_mut(&mut self) -> &mut ConsoleModeMsg {
+        // SAFETY: as `console_get_cp`.
+        unsafe { &mut self.packet.payload.message.body.l1.get_console_mode }
+    }
+
+    /// The `GetNumberOfConsoleInputEvents` body.
+    #[allow(unsafe_code)]
+    pub fn number_of_input_events(&self) -> ConsoleGetNumberOfInputEventsMsg {
+        // SAFETY: as `console_get_cp`.
+        unsafe { self.packet.payload.message.body.l1.get_number_of_input_events }
+    }
+
+    /// The `GetNumberOfConsoleInputEvents` body, for amending the reply.
+    #[allow(unsafe_code)]
+    pub fn number_of_input_events_mut(&mut self) -> &mut ConsoleGetNumberOfInputEventsMsg {
+        // SAFETY: as `console_get_cp`.
+        unsafe { &mut self.packet.payload.message.body.l1.get_number_of_input_events }
+    }
+
+    /// The `GetConsoleLangId` body.
+    #[allow(unsafe_code)]
+    pub fn lang_id(&self) -> ConsoleLangIdMsg {
+        // SAFETY: as `console_get_cp`.
+        unsafe { self.packet.payload.message.body.l1.get_console_lang_id }
+    }
+
+    /// The `GetConsoleLangId` body, for amending the reply.
+    #[allow(unsafe_code)]
+    pub fn lang_id_mut(&mut self) -> &mut ConsoleLangIdMsg {
+        // SAFETY: as `console_get_cp`.
+        unsafe { &mut self.packet.payload.message.body.l1.get_console_lang_id }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

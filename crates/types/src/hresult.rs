@@ -34,6 +34,8 @@ impl HResult {
     pub const E_INVALIDARG: Self = Self(0x8007_0057u32 as i32);
     /// `E_ACCESSDENIED`, an access a handle was not granted.
     pub const E_ACCESSDENIED: Self = Self(0x8007_0005u32 as i32);
+    /// `E_NOTIMPL`, an operation this build does not implement.
+    pub const E_NOTIMPL: Self = Self(0x8000_4001u32 as i32);
 
     /// Whether the result reports success, upstream's `SUCCEEDED`.
     pub const fn is_success(self) -> bool {

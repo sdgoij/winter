@@ -14,7 +14,7 @@ use core::ffi::c_void;
 
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
-use host::screen_info::ScreenInformation;
+use host::screen_info::{OutputMode, ScreenInformation};
 use types::{HResult, InputRecord};
 
 use crate::api_message::ApiMessage;
@@ -96,6 +96,27 @@ pub trait IApiRoutines {
         wait_allowed: bool,
         message: &mut ApiMessage,
     ) -> ConsoleApiResult;
+
+    /// `GetConsoleInputCodePageImpl`.
+    fn get_console_input_code_page(&mut self) -> u32;
+
+    /// `GetConsoleOutputCodePageImpl`.
+    fn get_console_output_code_page(&mut self) -> u32;
+
+    /// `GetConsoleOutputModeImpl`.
+    fn get_console_output_mode(&mut self, screen: &ScreenInformation) -> OutputMode;
+
+    /// `SetConsoleInputModeImpl`.
+    fn set_console_input_mode(&mut self, input: &mut InputBuffer, mode: InputMode) -> HResult;
+
+    /// `SetConsoleOutputModeImpl`.
+    fn set_console_output_mode(&mut self, screen: &mut ScreenInformation, mode: OutputMode) -> HResult;
+
+    /// `GetNumberOfConsoleInputEventsImpl`.
+    fn number_of_console_input_events(&mut self, input: &InputBuffer) -> u32;
+
+    /// `GetConsoleLangIdImpl`.
+    fn get_console_lang_id(&mut self) -> Result<u16, HResult>;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -344,6 +365,138 @@ pub fn server_get_console_input(routines: &mut dyn IApiRoutines, message: &mut A
     }
 }
 
+/// `ServerGetConsoleCP`. Asks the host for the input or output code page.
+pub fn server_get_console_cp(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let output = message.console_get_cp().output != 0;
+    let code_page = if output {
+        routines.get_console_output_code_page()
+    } else {
+        routines.get_console_input_code_page()
+    };
+    message.console_get_cp_mut().code_page = code_page;
+    (HResult::S_OK, false)
+}
+
+/// `ServerGetConsoleMode`. Reads the mode from whichever object the handle names.
+pub fn server_get_console_mode(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    let mode = if handle.is_input() {
+        if !handle.allows(GENERIC_READ) {
+            return (HResult::E_ACCESSDENIED, false);
+        }
+        let object = match handle.input_object() {
+            Ok(object) => object,
+            Err(status) => return (status, false),
+        };
+        let mode = {
+            let input = object.buffer().borrow();
+            routines.get_console_input_mode(&input)
+        };
+        mode.bits()
+    } else {
+        if !handle.allows(GENERIC_READ) {
+            return (HResult::E_ACCESSDENIED, false);
+        }
+        let object = match handle.output_object() {
+            Ok(object) => object,
+            Err(status) => return (status, false),
+        };
+        let mode = {
+            let screen = object.screen().borrow();
+            routines.get_console_output_mode(&screen)
+        };
+        mode.bits()
+    };
+
+    message.console_mode_mut().mode = mode;
+    (HResult::S_OK, false)
+}
+
+/// `ServerSetConsoleMode`. Stores the mode on whichever object the handle names.
+pub fn server_set_console_mode(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let mode = message.console_mode().mode;
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_get_console_mode`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if handle.is_input() {
+        if !handle.allows(GENERIC_WRITE) {
+            return (HResult::E_ACCESSDENIED, false);
+        }
+        let object = match handle.input_object() {
+            Ok(object) => object,
+            Err(status) => return (status, false),
+        };
+        let mut input = object.buffer().borrow_mut();
+        (
+            routines.set_console_input_mode(&mut input, InputMode::from_bits(mode)),
+            false,
+        )
+    } else {
+        if !handle.allows(GENERIC_WRITE) {
+            return (HResult::E_ACCESSDENIED, false);
+        }
+        let object = match handle.output_object() {
+            Ok(object) => object,
+            Err(status) => return (status, false),
+        };
+        let mut screen = object.screen().borrow_mut();
+        (
+            routines.set_console_output_mode(&mut screen, OutputMode::from_bits_retain(mode)),
+            false,
+        )
+    }
+}
+
+/// `ServerGetNumberOfInputEvents`. Reports how many records are ready.
+pub fn server_get_number_of_input_events(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_get_console_mode`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_READ) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.input_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let ready = {
+        let input = object.buffer().borrow();
+        routines.number_of_console_input_events(&input)
+    };
+    message.number_of_input_events_mut().ready_events = ready;
+    (HResult::S_OK, false)
+}
+
+/// `ServerGetConsoleLangId`.
+pub fn server_get_console_lang_id(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    match routines.get_console_lang_id() {
+        Ok(lang_id) => {
+            message.lang_id_mut().lang_id = lang_id;
+            (HResult::S_OK, false)
+        }
+        Err(status) => (status, false),
+    }
+}
+
+/// `ServerDeprecatedApi`. A retired request reports it is not implemented.
+pub fn server_deprecated_api(_message: &ApiMessage) -> (HResult, bool) {
+    (HResult::E_NOTIMPL, false)
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -392,6 +545,16 @@ mod tests {
         input_unicode: bool,
         input_result: Option<ConsoleApiResult>,
         input_calls: usize,
+        input_code_page: u32,
+        output_code_page: u32,
+        output_mode: u32,
+        set_input_mode: Option<InputMode>,
+        set_output_mode: Option<u32>,
+        set_input_result: HResult,
+        set_output_result: HResult,
+        input_events: u32,
+        lang_id: u16,
+        lang_result: Option<HResult>,
     }
 
     impl RecordingRoutines {
@@ -476,6 +639,39 @@ mod tests {
             events.extend(self.queued[..count].iter().copied());
 
             self.input_result.unwrap_or(ConsoleApiResult::Done)
+        }
+
+        fn get_console_input_code_page(&mut self) -> u32 {
+            self.input_code_page
+        }
+
+        fn get_console_output_code_page(&mut self) -> u32 {
+            self.output_code_page
+        }
+
+        fn get_console_output_mode(&mut self, _: &ScreenInformation) -> OutputMode {
+            OutputMode::from_bits_retain(self.output_mode)
+        }
+
+        fn set_console_input_mode(&mut self, _: &mut InputBuffer, mode: InputMode) -> HResult {
+            self.set_input_mode = Some(mode);
+            self.set_input_result
+        }
+
+        fn set_console_output_mode(&mut self, _: &mut ScreenInformation, mode: OutputMode) -> HResult {
+            self.set_output_mode = Some(mode.bits());
+            self.set_output_result
+        }
+
+        fn number_of_console_input_events(&mut self, _: &InputBuffer) -> u32 {
+            self.input_events
+        }
+
+        fn get_console_lang_id(&mut self) -> Result<u16, HResult> {
+            match self.lang_result {
+                Some(status) => Err(status),
+                None => Ok(self.lang_id),
+            }
         }
     }
 
@@ -643,7 +839,7 @@ mod tests {
         let device = Rc::new(TestDevice::default());
         let input = ConsoleInputObject::create(Rc::new(RefCell::new(InputBuffer::new())));
         let Ok(handle) = input.allocate_io_handle(
-            crate::object_handle::GENERIC_READ,
+            crate::object_handle::GENERIC_READ | GENERIC_WRITE,
             crate::object_handle::FILE_SHARE_READ,
         ) else {
             panic!("the object has no other handles");
@@ -654,6 +850,27 @@ mod tests {
         let mut message = ApiMessage::new(device.clone());
         message.packet.descriptor.object = id;
         message.packet.descriptor.output_size = output_size;
+        (device, message)
+    }
+
+    fn output_message(access: u32) -> (Rc<TestDevice>, ApiMessage) {
+        let device = Rc::new(TestDevice::default());
+        let output = ConsoleOutputObject::create(Rc::new(RefCell::new(ScreenInformation::new(
+            80,
+            25,
+            0,
+            TextAttribute::default(),
+            TextAttribute::default(),
+        ))));
+        let Ok(handle) = output.allocate_io_handle(access, 0) else {
+            panic!("the object has no other handles");
+        };
+        let raw = handle.into_raw();
+        let id = device.put_handle(raw.cast());
+
+        let mut message = ApiMessage::new(device.clone());
+        message.packet.descriptor.object = id;
+        message.packet.descriptor.output_size = 40;
         (device, message)
     }
 
@@ -777,6 +994,132 @@ mod tests {
         assert_eq!(status, HResult::E_ACCESSDENIED);
         assert!(!pending);
     }
+
+    #[test]
+    fn the_code_pages_come_from_the_host() {
+        let (_device, mut message) = input_message(0);
+        let mut routines = RecordingRoutines {
+            input_code_page: 437,
+            output_code_page: 65001,
+            ..RecordingRoutines::default()
+        };
+
+        let _ = server_get_console_cp(&mut routines, &mut message);
+        assert_eq!(message.console_get_cp().code_page, 437);
+
+        message.console_get_cp_mut().output = 1;
+        let _ = server_get_console_cp(&mut routines, &mut message);
+        assert_eq!(message.console_get_cp().code_page, 65001);
+    }
+
+    #[test]
+    fn the_input_mode_is_reported() {
+        let (_device, mut message) = input_message(0);
+        let mut routines = RecordingRoutines {
+            input_mode: InputMode::LINE.with(InputMode::ECHO),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_mode(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(
+            message.console_mode().mode,
+            InputMode::LINE.with(InputMode::ECHO).bits()
+        );
+    }
+
+    #[test]
+    fn the_output_mode_is_reported() {
+        let (_device, mut message) = output_message(crate::object_handle::GENERIC_READ);
+        let mut routines = RecordingRoutines {
+            output_mode: OutputMode::PROCESSED_OUTPUT.bits(),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_mode(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.console_mode().mode, OutputMode::PROCESSED_OUTPUT.bits());
+    }
+
+    #[test]
+    fn the_input_mode_is_stored() {
+        let (_device, mut message) = input_message(0);
+        message.console_mode_mut().mode = 0x31;
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_mode(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.set_input_mode, Some(InputMode::from_bits(0x31)));
+    }
+
+    #[test]
+    fn the_output_mode_is_stored() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        message.console_mode_mut().mode = 0x0005;
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_mode(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.set_output_mode, Some(0x0005));
+    }
+
+    #[test]
+    fn a_failed_mode_set_is_reported() {
+        let (_device, mut message) = input_message(0);
+        let mut routines = RecordingRoutines {
+            set_input_result: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_set_console_mode(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+    }
+
+    #[test]
+    fn the_event_count_comes_from_the_host() {
+        let (_device, mut message) = input_message(0);
+        let mut routines = RecordingRoutines {
+            input_events: 5,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_number_of_input_events(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.number_of_input_events().ready_events, 5);
+    }
+
+    #[test]
+    fn the_language_id_comes_from_the_host() {
+        let (_device, mut message) = input_message(0);
+        let mut routines = RecordingRoutines {
+            lang_id: 0x0409,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_lang_id(&mut routines, &mut message);
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.lang_id().lang_id, 0x0409);
+
+        routines.lang_result = Some(HResult::E_FAIL);
+        let (status, _) = server_get_console_lang_id(&mut routines, &mut message);
+        assert_eq!(status, HResult::E_FAIL);
+    }
+
+    #[test]
+    fn a_deprecated_request_is_not_implemented() {
+        let (_device, message) = input_message(0);
+
+        let (status, pending) = server_deprecated_api(&message);
+
+        assert_eq!(status, HResult::E_NOTIMPL);
+        assert!(!pending);
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -867,6 +1210,34 @@ mod read_tests {
             _: &mut ApiMessage,
         ) -> ConsoleApiResult {
             ConsoleApiResult::Done
+        }
+
+        fn get_console_input_code_page(&mut self) -> u32 {
+            0
+        }
+
+        fn get_console_output_code_page(&mut self) -> u32 {
+            0
+        }
+
+        fn get_console_output_mode(&mut self, _: &ScreenInformation) -> OutputMode {
+            OutputMode::empty()
+        }
+
+        fn set_console_input_mode(&mut self, _: &mut InputBuffer, _: InputMode) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_output_mode(&mut self, _: &mut ScreenInformation, _: OutputMode) -> HResult {
+            HResult::S_OK
+        }
+
+        fn number_of_console_input_events(&mut self, _: &InputBuffer) -> u32 {
+            0
+        }
+
+        fn get_console_lang_id(&mut self) -> Result<u16, HResult> {
+            Ok(0)
         }
     }
 
