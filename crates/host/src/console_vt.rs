@@ -30,7 +30,7 @@ use term::OutputStateMachineEngine;
 use types::{CharacterAttributes, TextAttribute, TextColor, UnderlineStyle};
 use vt::StateMachine;
 
-use crate::screen_info::ScreenInformation;
+use crate::screen_info::{MouseEncoding, MouseTracking, ScreenInformation, TerminalModes};
 
 /// The screen a write targets.
 type Screen = Rc<RefCell<ScreenInformation>>;
@@ -179,6 +179,9 @@ pub struct ConsoleVtDispatch {
     term_output: TerminalOutput,
     /// The main screen, set aside while `?1049` has the alternate buffer up.
     alternate: Option<Alternate>,
+    /// The kitty keyboard protocol flags and their push stack.
+    kitty_flags: u8,
+    kitty_stack: Vec<u8>,
     /// How many callbacks reached an unported family.
     unhandled: usize,
 }
@@ -202,6 +205,8 @@ impl ConsoleVtDispatch {
             saved_cursor: None,
             term_output: TerminalOutput::new(false),
             alternate: None,
+            kitty_flags: 0,
+            kitty_stack: Vec::new(),
             unhandled: 0,
         }
     }
@@ -459,8 +464,52 @@ impl ConsoleVtDispatch {
                 self.with_screen(|screen| screen.text_buffer_mut().cursor_mut().set_visible(enabled));
             }
             ModeParams::AlternateScreenBuffer => self.set_alternate(enabled),
+            ModeParams::BracketedPasteMode => self.set_terminal_mode(|modes| modes.bracketed_paste = enabled),
+            ModeParams::FocusEventMode => self.set_terminal_mode(|modes| modes.focus_events = enabled),
+            ModeParams::Win32InputMode => self.set_terminal_mode(|modes| modes.win32_input = enabled),
+            ModeParams::SynchronizedOutput => self.set_terminal_mode(|modes| modes.synchronized_output = enabled),
+            ModeParams::AlternateScroll => self.set_terminal_mode(|modes| modes.alternate_scroll = enabled),
+            ModeParams::Vt200MouseMode => self.set_mouse_tracking(MouseTracking::Vt200, enabled),
+            ModeParams::ButtonEventMouseMode => self.set_mouse_tracking(MouseTracking::Button, enabled),
+            ModeParams::AnyEventMouseMode => self.set_mouse_tracking(MouseTracking::Any, enabled),
+            ModeParams::Utf8ExtendedMode => self.set_mouse_encoding(MouseEncoding::Utf8, enabled),
+            ModeParams::SgrExtendedMode => self.set_mouse_encoding(MouseEncoding::Sgr, enabled),
             _ => {}
         }
+    }
+
+    /// Records a terminal-facing mode on the attached screen.
+    fn set_terminal_mode(&self, change: impl FnOnce(&mut TerminalModes)) {
+        self.with_screen(|screen| change(screen.terminal_modes_mut()));
+    }
+
+    /// Enables or disables one mouse-tracking mode. The three modes are mutually
+    /// exclusive, so enabling one replaces whatever was active.
+    fn set_mouse_tracking(&self, tracking: MouseTracking, enabled: bool) {
+        self.set_terminal_mode(|modes| {
+            if enabled {
+                modes.mouse_tracking = tracking;
+            } else if modes.mouse_tracking == tracking {
+                modes.mouse_tracking = MouseTracking::None;
+            }
+        });
+    }
+
+    /// Enables or disables one mouse-encoding mode.
+    fn set_mouse_encoding(&self, encoding: MouseEncoding, enabled: bool) {
+        self.set_terminal_mode(|modes| {
+            if enabled {
+                modes.mouse_encoding = encoding;
+            } else if modes.mouse_encoding == encoding {
+                modes.mouse_encoding = MouseEncoding::Default;
+            }
+        });
+    }
+
+    /// Publishes the kitty keyboard flags so the painter can forward them.
+    fn sync_kitty_flags(&self) {
+        let flags = self.kitty_flags;
+        self.set_terminal_mode(|modes| modes.kitty_flags = flags);
     }
 
     fn reset_modes(&mut self) {
@@ -1078,6 +1127,38 @@ impl ITermDispatch for ConsoleVtDispatch {
         self.apply_mode(*param, false);
     }
 
+    fn set_kitty_keyboard_protocol(&mut self, flags: VTParameter, mode: VTParameter) {
+        let flags = flags.value_or(0).clamp(0, 255) as u8;
+        match mode.value_or(1) {
+            1 => self.kitty_flags = flags,
+            2 => self.kitty_flags |= flags,
+            3 => self.kitty_flags &= !flags,
+            _ => {}
+        }
+        self.sync_kitty_flags();
+    }
+
+    fn query_kitty_keyboard_protocol(&mut self) {
+        self.respond_csi(&format!("?{}u", self.kitty_flags));
+    }
+
+    fn push_kitty_keyboard_protocol(&mut self, flags: VTParameter) {
+        self.kitty_stack.push(self.kitty_flags);
+        self.kitty_flags = flags.value_or(0).clamp(0, 255) as u8;
+        self.sync_kitty_flags();
+    }
+
+    fn pop_kitty_keyboard_protocol(&mut self, count: VTParameter) {
+        let count = count.value_or(1).max(1) as usize;
+        for _ in 0..count {
+            let Some(flags) = self.kitty_stack.pop() else {
+                break;
+            };
+            self.kitty_flags = flags;
+        }
+        self.sync_kitty_flags();
+    }
+
     fn designate_94_charset(&mut self, gset_number: i32, charset: VTID) {
         self.term_output
             .designate_94_charset(gset_number.max(0) as usize, charset);
@@ -1293,6 +1374,47 @@ mod tests {
         assert_eq!(row.get_cell(0).chars(), "e\u{0301}");
         assert_eq!(row.get_cell(1).chars(), "x");
         assert_eq!(borrow.text_buffer().cursor().position(), (0, 2));
+    }
+
+    #[test]
+    fn program_modes_are_recorded_for_the_terminal() {
+        use crate::screen_info::{MouseEncoding, MouseTracking};
+
+        let screen = screen(10, 3);
+
+        run(
+            &screen,
+            "\x1b[?2004h\x1b[?1004h\x1b[?9001h\x1b[?1000h\x1b[?1006h\x1b[?2026h",
+        );
+
+        let modes = screen.borrow().terminal_modes();
+        assert!(modes.bracketed_paste);
+        assert!(modes.focus_events);
+        assert!(modes.win32_input);
+        assert!(modes.synchronized_output);
+        assert_eq!(modes.mouse_tracking, MouseTracking::Vt200);
+        assert_eq!(modes.mouse_encoding, MouseEncoding::Sgr);
+
+        run(&screen, "\x1b[?2004l\x1b[?1000l");
+        let modes = screen.borrow().terminal_modes();
+        assert!(!modes.bracketed_paste);
+        assert_eq!(modes.mouse_tracking, MouseTracking::None);
+    }
+
+    #[test]
+    fn kitty_keyboard_flags_are_recorded_and_stacked() {
+        let screen = screen(10, 3);
+        // The stack lives on the parser, so one session serves every step.
+        let mut vt = ConsoleVt::new();
+
+        vt.process(Rc::clone(&screen), "\x1b[=3u");
+        assert_eq!(screen.borrow().terminal_modes().kitty_flags, 3);
+
+        vt.process(Rc::clone(&screen), "\x1b[>5u");
+        assert_eq!(screen.borrow().terminal_modes().kitty_flags, 5);
+
+        vt.process(Rc::clone(&screen), "\x1b[<u");
+        assert_eq!(screen.borrow().terminal_modes().kitty_flags, 3);
     }
 
     #[test]

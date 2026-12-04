@@ -18,7 +18,7 @@ use host::input_buffer::{InputBuffer, InputMode};
 use host::screen_info::ScreenInformation;
 use types::dispatch_types::{VTInt, WindowManipulationType};
 use types::virtual_key::VK_ESCAPE;
-use types::{DeviceAttributes, InputRecord};
+use types::{DeviceAttributes, FocusEventRecord, InputRecord};
 use utils::Point;
 
 use crate::ctrl_event::{self, CtrlEvents};
@@ -195,9 +195,12 @@ impl IInteractDispatch for ConsoleInteractDispatch {
         let _ = screen.borrow_mut().set_cursor_position(Point::new(x, y));
     }
 
-    fn focus_changed(&self, _focused: bool) {
-        // A pty has no window focus of its own; the connected terminal reports
-        // focus to the client through the input buffer, not the console.
+    fn focus_changed(&self, focused: bool) {
+        // The connected terminal only sends `CSI I`/`CSI O` when the program
+        // enabled mode 1004, so this needs no mode check of its own. Upstream
+        // also updates the console's focus flag and each process's focus state;
+        // only the input record is observable to a client here.
+        self.append(std::iter::once(InputRecord::Focus(FocusEventRecord { focused })));
     }
 
     fn set_device_attributes(&self, _attributes: DeviceAttributes) {
@@ -253,6 +256,25 @@ mod tests {
         dispatch.write_input(&[InputRecord::Key(KeyEventRecord::pressed('a'))]);
 
         assert_eq!(state.borrow().input.as_ref().unwrap().borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_focus_change_becomes_a_focus_record() {
+        let state = state();
+        let dispatch = ConsoleInteractDispatch::new(Rc::clone(&state));
+
+        dispatch.focus_changed(true);
+        dispatch.focus_changed(false);
+
+        let input = state.borrow().input.clone().expect("input");
+        let records = input.borrow().peek(2);
+        assert_eq!(
+            records,
+            vec![
+                InputRecord::Focus(FocusEventRecord { focused: true }),
+                InputRecord::Focus(FocusEventRecord { focused: false }),
+            ]
+        );
     }
 
     #[test]

@@ -259,9 +259,9 @@ order:
 
 ### Phase 5 — Parity
 
-- [ ] Colours/attributes, wide/ambiguous cells, combining marks.
+- [x] Wide/ambiguous cells and combining marks (colours and attributes still open).
 - [ ] Scrollback/resize reflow, alt buffer, cursor sync (ADR 096).
-- [ ] Modes: bracketed paste, mouse, focus, win32-input-mode, kitty protocol.
+- [x] Modes: bracketed paste, mouse, focus, win32-input-mode, kitty protocol.
 - [ ] Image forwarding for sixel/kitty; `IApiRoutines` tail.
 
 ## Test strategy

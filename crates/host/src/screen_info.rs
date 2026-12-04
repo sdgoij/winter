@@ -35,6 +35,58 @@ bitflags! {
     }
 }
 
+/// Which mouse reports the terminal should send, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseTracking {
+    /// Mode 1000 off: no mouse reports.
+    #[default]
+    None,
+    /// Mode 1000: report presses and releases.
+    Vt200,
+    /// Mode 1002: also report drags while a button is held.
+    Button,
+    /// Mode 1003: report every pointer move.
+    Any,
+}
+
+/// How the terminal should encode a mouse report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseEncoding {
+    /// The legacy X10 encoding.
+    #[default]
+    Default,
+    /// Mode 1005: UTF-8 coordinates.
+    Utf8,
+    /// Mode 1006: SGR coordinates.
+    Sgr,
+}
+
+/// The modes a program asked the connected terminal to honour.
+///
+/// The console's VT parser records them on the screen; the painter compares
+/// them with what it last sent and forwards the changes, so the terminal wraps
+/// pastes, reports the mouse and focus, and encodes keys the way the program
+/// expects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TerminalModes {
+    /// Mode 2004: wrap pasted text in `CSI 200~`/`201~`.
+    pub bracketed_paste: bool,
+    /// Mode 1004: report focus in and out.
+    pub focus_events: bool,
+    /// Mode 9001: send Win32 input records.
+    pub win32_input: bool,
+    /// Mode 2026: hold back painting until the frame is done.
+    pub synchronized_output: bool,
+    /// Mode 1007: wheel turns become cursor keys on the alternate buffer.
+    pub alternate_scroll: bool,
+    /// Modes 1000/1002/1003: which pointer events to report.
+    pub mouse_tracking: MouseTracking,
+    /// Modes 1005/1006: how to encode a mouse report.
+    pub mouse_encoding: MouseEncoding,
+    /// The kitty keyboard protocol flags in effect.
+    pub kitty_flags: u8,
+}
+
 /// One screen: a buffer, a viewport, a cursor and the console's modes.
 #[derive(Debug)]
 pub struct ScreenInformation {
@@ -52,6 +104,8 @@ pub struct ScreenInformation {
     hwheel_delta: i16,
     terminal_scrolling: bool,
     conpty_cursor_position_may_be_wrong: bool,
+    /// The modes the program asked the connected terminal to honour.
+    terminal_modes: TerminalModes,
 }
 
 impl ScreenInformation {
@@ -79,6 +133,7 @@ impl ScreenInformation {
             hwheel_delta: 0,
             terminal_scrolling: false,
             conpty_cursor_position_may_be_wrong: false,
+            terminal_modes: TerminalModes::default(),
         };
         screen.update_bottom();
         screen
@@ -389,6 +444,16 @@ impl ScreenInformation {
     /// Replaces the console's output modes.
     pub const fn set_output_mode(&mut self, output_mode: OutputMode) {
         self.output_mode = output_mode;
+    }
+
+    /// Returns the modes the program asked the connected terminal for.
+    pub const fn terminal_modes(&self) -> TerminalModes {
+        self.terminal_modes
+    }
+
+    /// Returns the terminal modes mutably, so the VT parser can record a change.
+    pub const fn terminal_modes_mut(&mut self) -> &mut TerminalModes {
+        &mut self.terminal_modes
     }
 
     /// Returns the scroll wheel's scale.

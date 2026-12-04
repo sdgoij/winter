@@ -8,6 +8,8 @@ use std::fmt::Write;
 
 use utils::Point;
 
+use crate::screen_info::{MouseEncoding, MouseTracking};
+
 /// `FOREGROUND_INTENSITY`, the legacy attribute bit that selects a bright
 /// rendition sequence.
 const FOREGROUND_INTENSITY: u8 = 0x08;
@@ -260,6 +262,51 @@ impl VtSequences {
     /// `\x1b[?1004h`: ask the connected terminal for focus events.
     pub fn request_focus_event_mode(&mut self) {
         self.write("\x1b[?1004h");
+    }
+
+    /// `\x1b[?2004h`/`\x1b[?2004l`: bracketed paste.
+    pub fn set_bracketed_paste(&mut self, enabled: bool) {
+        self.write(if enabled { "\x1b[?2004h" } else { "\x1b[?2004l" });
+    }
+
+    /// `\x1b[?1004h`/`\x1b[?1004l`: focus reporting.
+    pub fn set_focus_event_mode(&mut self, enabled: bool) {
+        self.write(if enabled { "\x1b[?1004h" } else { "\x1b[?1004l" });
+    }
+
+    /// `\x1b[?9001h`/`\x1b[?9001l`: Win32 input records.
+    pub fn set_win32_input_mode(&mut self, enabled: bool) {
+        self.write(if enabled { "\x1b[?9001h" } else { "\x1b[?9001l" });
+    }
+
+    /// `\x1b[?2026h`/`\x1b[?2026l`: synchronized output.
+    pub fn set_synchronized_output(&mut self, enabled: bool) {
+        self.write(if enabled { "\x1b[?2026h" } else { "\x1b[?2026l" });
+    }
+
+    /// The mouse tracking and encoding modes.
+    ///
+    /// Tracking (1000/1002/1003) and encoding (1005/1006) are each one choice,
+    /// so the sequence clears all of them and then sets the active ones.
+    pub fn set_mouse_modes(&mut self, tracking: MouseTracking, encoding: MouseEncoding, alternate_scroll: bool) {
+        self.write("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l");
+        match tracking {
+            MouseTracking::None => {}
+            MouseTracking::Vt200 => self.write("\x1b[?1000h"),
+            MouseTracking::Button => self.write("\x1b[?1002h"),
+            MouseTracking::Any => self.write("\x1b[?1003h"),
+        }
+        match encoding {
+            MouseEncoding::Default => {}
+            MouseEncoding::Utf8 => self.write("\x1b[?1005h"),
+            MouseEncoding::Sgr => self.write("\x1b[?1006h"),
+        }
+        self.write(if alternate_scroll { "\x1b[?1007h" } else { "\x1b[?1007l" });
+    }
+
+    /// `\x1b[={flags}u`: set the kitty keyboard protocol flags.
+    pub fn set_kitty_keyboard(&mut self, flags: u8) {
+        self.write_formatted(format_args!("\x1b[={flags}u"));
     }
 
     /// `\x1b[?1049h`/`\x1b[?1049l`: switch to the alternate or main buffer.

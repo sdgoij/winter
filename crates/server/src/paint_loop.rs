@@ -14,7 +14,7 @@
 use std::io::Write;
 
 use buffer::Row;
-use host::screen_info::ScreenInformation;
+use host::screen_info::{ScreenInformation, TerminalModes};
 use host::vt_engine::{InvalidMap, VtEngine};
 use types::{TextAttribute, Viewport};
 use utils::{Point, Size};
@@ -87,6 +87,8 @@ pub struct VtPaint {
     last_cursor: Option<(i32, i32)>,
     /// The buffer mutation the last frame covered.
     last_mutation: Option<u64>,
+    /// The terminal modes the last frame sent.
+    last_modes: Option<TerminalModes>,
     /// The pty output pipe.
     output: Box<dyn Write>,
 }
@@ -104,6 +106,7 @@ impl VtPaint {
             last_key: None,
             last_cursor: None,
             last_mutation: None,
+            last_modes: None,
             output: Box::new(output),
         }
     }
@@ -181,6 +184,28 @@ impl VtPaint {
         self.engine.end_frame()
     }
 
+    /// Emits the terminal-mode changes since the last frame.
+    ///
+    /// The console tracks what the program asked the terminal to honour; this
+    /// forwards a change once, as the sequences a VT terminal understands.
+    fn render_modes(&mut self, screen: &ScreenInformation) -> Vec<u8> {
+        let modes = screen.terminal_modes();
+        if self.last_modes == Some(modes) {
+            return Vec::new();
+        }
+
+        let mut sequences = host::vt_sequences::VtSequences::new();
+        sequences.set_bracketed_paste(modes.bracketed_paste);
+        sequences.set_focus_event_mode(modes.focus_events);
+        sequences.set_win32_input_mode(modes.win32_input);
+        sequences.set_synchronized_output(modes.synchronized_output);
+        sequences.set_mouse_modes(modes.mouse_tracking, modes.mouse_encoding, modes.alternate_scroll);
+        sequences.set_kitty_keyboard(modes.kitty_flags);
+
+        self.last_modes = Some(modes);
+        sequences.as_bytes().to_vec()
+    }
+
     /// Paints one row's runs, letting only the last erase its trailing spaces.
     fn paint_row(engine: &mut VtEngine, snapshot: &RowSnapshot, row: i32) {
         let last = snapshot.runs.len().saturating_sub(1);
@@ -201,6 +226,12 @@ impl PaintSink for VtPaint {
             return;
         };
         let screen = output.screen().borrow();
+
+        let modes = self.render_modes(&screen);
+        if !modes.is_empty() {
+            // A closed pipe ends the session; the driver read will report it.
+            let _ = self.output.write_all(&modes);
+        }
 
         let frame = self.render(&screen);
         if !frame.is_empty() {
@@ -310,6 +341,35 @@ mod tests {
 
         assert!(!text.is_empty(), "the cursor still moved");
         assert!(!text.contains('h'), "no row was repainted: {text:?}");
+    }
+
+    #[test]
+    fn a_mode_change_is_forwarded_once() {
+        use host::screen_info::{MouseEncoding, MouseTracking};
+
+        let mut screen = ScreenInformation::new(10, 2, 0, TextAttribute::new(), TextAttribute::new());
+        let mut paint = VtPaint::new(std::io::sink());
+
+        // The first frame establishes the terminal's state.
+        let first = String::from_utf8(paint.render_modes(&screen)).expect("UTF-8");
+        assert!(first.contains("\x1b[?2004l"), "the initial state is sent: {first:?}");
+
+        {
+            let modes = screen.terminal_modes_mut();
+            modes.bracketed_paste = true;
+            modes.focus_events = true;
+            modes.mouse_tracking = MouseTracking::Button;
+            modes.mouse_encoding = MouseEncoding::Sgr;
+            modes.kitty_flags = 5;
+        }
+        let changed = String::from_utf8(paint.render_modes(&screen)).expect("UTF-8");
+        assert!(changed.contains("\x1b[?2004h"), "bracketed paste: {changed:?}");
+        assert!(changed.contains("\x1b[?1004h"), "focus: {changed:?}");
+        assert!(changed.contains("\x1b[?1002h"), "mouse tracking: {changed:?}");
+        assert!(changed.contains("\x1b[?1006h"), "mouse encoding: {changed:?}");
+        assert!(changed.contains("\x1b[=5u"), "kitty flags: {changed:?}");
+
+        assert!(paint.render_modes(&screen).is_empty(), "an unchanged frame is silent");
     }
 
     #[test]
