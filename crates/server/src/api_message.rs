@@ -37,9 +37,9 @@ use crate::console_abi::conmsgl1::{
     ConsoleReadConsoleMsg, ConsoleWriteConsoleMsg,
 };
 use crate::console_abi::conmsgl2::{
-    ConsoleCreateScreenBufferMsg, ConsoleGetCursorInfoMsg, ConsoleGetLargestWindowSizeMsg, ConsoleMsgBodyL2,
-    ConsoleScreenBufferInfoMsg, ConsoleSetCursorInfoMsg, ConsoleSetCursorPositionMsg, ConsoleSetScreenBufferSizeMsg,
-    ConsoleSetTextAttributeMsg, ConsoleSetcpMsg,
+    ConsoleCreateScreenBufferMsg, ConsoleFillConsoleOutputMsg, ConsoleGetCursorInfoMsg, ConsoleGetLargestWindowSizeMsg,
+    ConsoleMsgBodyL2, ConsoleScreenBufferInfoMsg, ConsoleSetCursorInfoMsg, ConsoleSetCursorPositionMsg,
+    ConsoleSetScreenBufferSizeMsg, ConsoleSetTextAttributeMsg, ConsoleSetWindowInfoMsg, ConsoleSetcpMsg,
 };
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
 use crate::device_comm::IDeviceComm;
@@ -420,6 +420,34 @@ impl ApiMessage {
     pub fn largest_window_size_mut(&mut self) -> &mut ConsoleGetLargestWindowSizeMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l2.get_largest_console_window_size }
+    }
+
+    /// The `FillConsoleOutput` body.
+    #[allow(unsafe_code)]
+    pub fn fill_console_output(&self) -> ConsoleFillConsoleOutputMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.fill_console_output }
+    }
+
+    /// The `FillConsoleOutput` body, for amending the reply.
+    #[allow(unsafe_code)]
+    pub fn fill_console_output_mut(&mut self) -> &mut ConsoleFillConsoleOutputMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.fill_console_output }
+    }
+
+    /// The `SetConsoleWindowInfo` body.
+    #[allow(unsafe_code)]
+    pub fn set_window_info(&self) -> ConsoleSetWindowInfoMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.set_console_window_info }
+    }
+
+    /// The `SetConsoleWindowInfo` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn set_window_info_mut(&mut self) -> &mut ConsoleSetWindowInfoMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.set_console_window_info }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

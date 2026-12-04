@@ -15,10 +15,13 @@ use core::ffi::c_void;
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
 use host::screen_info::{OutputMode, ScreenInformation};
-use types::{HResult, InputRecord};
+use types::{HResult, InputRecord, Viewport};
+use utils::{Point, Size};
 
 use crate::api_message::ApiMessage;
 use crate::console_abi::conmsgl1::Coord;
+#[cfg(all(windows, feature = "conhost"))]
+use crate::console_abi::conmsgl2::{CONSOLE_ASCII, CONSOLE_ATTRIBUTE, CONSOLE_FALSE_UNICODE, CONSOLE_REAL_UNICODE};
 use crate::console_abi::ntcon::{CONSOLE_READ_NOREMOVE, CONSOLE_READ_NOWAIT, CONSOLE_READ_VALID};
 use crate::console_object::ClientObject;
 use crate::input_record_wire;
@@ -180,6 +183,44 @@ pub trait IApiRoutines {
 
     /// `GetLargestConsoleWindowSizeImpl`.
     fn get_largest_console_window_size(&mut self, screen: &ScreenInformation) -> (i16, i16);
+
+    /// `FillConsoleOutputAttributeImpl`. Reports how many cells it wrote.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_console_output_attribute(
+        &mut self,
+        screen: &mut ScreenInformation,
+        attribute: u16,
+        length: usize,
+        position: (i16, i16),
+        written: &mut usize,
+        powershell: bool,
+    ) -> HResult;
+
+    /// `FillConsoleOutputCharacterWImpl`. Reports how many cells it wrote.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_console_output_character_w(
+        &mut self,
+        screen: &mut ScreenInformation,
+        character: u16,
+        length: usize,
+        position: (i16, i16),
+        written: &mut usize,
+        powershell: bool,
+    ) -> HResult;
+
+    /// `FillConsoleOutputCharacterAImpl`. Reports how many cells it wrote.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_console_output_character_a(
+        &mut self,
+        screen: &mut ScreenInformation,
+        character: u8,
+        length: usize,
+        position: (i16, i16),
+        written: &mut usize,
+    ) -> HResult;
+
+    /// `SetConsoleWindowInfoImpl`.
+    fn set_console_window_info(&mut self, screen: &mut ScreenInformation, absolute: bool, window: Viewport) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -873,6 +914,104 @@ pub fn server_get_largest_console_window_size(
     (HResult::S_OK, false)
 }
 
+/// `ServerFillConsoleOutput`.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_fill_console_output(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.fill_console_output();
+    let fill = request.length as usize;
+    message.fill_console_output_mut().length = 0;
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let Some(process) = message.get_process_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver holds the process pointer until the client disconnects.
+    let powershell = unsafe { (*process.as_ptr()).get_shim_policy().is_powershell_exe() };
+
+    let position = (request.write_coord.x, request.write_coord.y);
+    let mut written = 0usize;
+    let status = match request.element_type {
+        CONSOLE_ATTRIBUTE => {
+            let mut screen = object.screen().borrow_mut();
+            routines.fill_console_output_attribute(
+                &mut screen,
+                request.element,
+                fill,
+                position,
+                &mut written,
+                powershell,
+            )
+        }
+        CONSOLE_REAL_UNICODE | CONSOLE_FALSE_UNICODE => {
+            let mut screen = object.screen().borrow_mut();
+            routines.fill_console_output_character_w(
+                &mut screen,
+                request.element,
+                fill,
+                position,
+                &mut written,
+                powershell,
+            )
+        }
+        CONSOLE_ASCII => {
+            let mut screen = object.screen().borrow_mut();
+            routines.fill_console_output_character_a(&mut screen, request.element as u8, fill, position, &mut written)
+        }
+        _ => return (HResult::E_INVALIDARG, false),
+    };
+
+    message.fill_console_output_mut().length = u32::try_from(written).unwrap_or(u32::MAX);
+    (status, false)
+}
+
+/// `ServerSetConsoleWindowInfo`.
+pub fn server_set_console_window_info(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.set_window_info();
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: as `server_set_console_cursor_position`.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let rect = request.window;
+    let window = Viewport::from_origin_size(
+        Point::new(i32::from(rect.left), i32::from(rect.top)),
+        Size::new(
+            i32::from(rect.right) - i32::from(rect.left) + 1,
+            i32::from(rect.bottom) - i32::from(rect.top) + 1,
+        ),
+    );
+
+    let mut screen = object.screen().borrow_mut();
+    (
+        routines.set_console_window_info(&mut screen, request.absolute != 0, window),
+        false,
+    )
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -898,6 +1037,8 @@ mod tests {
     use crate::console_object::{ConsoleInputObject, ConsoleOutputObject};
     use crate::device_comm::IDeviceComm;
     use crate::object_handle::GENERIC_WRITE;
+    #[cfg(all(windows, feature = "conhost"))]
+    use crate::process_handle::ConsoleProcessHandle;
     use crate::test_device::TestDevice;
 
     #[derive(Default)]
@@ -946,6 +1087,13 @@ mod tests {
         set_screen_size: Option<(i16, i16)>,
         set_cursor_position: Option<(i16, i16)>,
         largest_window: (i16, i16),
+        filled_attribute: Option<(u16, usize, (i16, i16), bool)>,
+        filled_wide: Option<(u16, usize, (i16, i16), bool)>,
+        filled_narrow: Option<(u8, usize, (i16, i16))>,
+        fill_written: usize,
+        fill_status: HResult,
+        window_info: Option<(bool, Viewport)>,
+        window_status: HResult,
     }
 
     impl RecordingRoutines {
@@ -1122,6 +1270,52 @@ mod tests {
 
         fn get_largest_console_window_size(&mut self, _: &ScreenInformation) -> (i16, i16) {
             self.largest_window
+        }
+
+        fn fill_console_output_attribute(
+            &mut self,
+            _: &mut ScreenInformation,
+            attribute: u16,
+            length: usize,
+            position: (i16, i16),
+            written: &mut usize,
+            powershell: bool,
+        ) -> HResult {
+            self.filled_attribute = Some((attribute, length, position, powershell));
+            *written = self.fill_written;
+            self.fill_status
+        }
+
+        fn fill_console_output_character_w(
+            &mut self,
+            _: &mut ScreenInformation,
+            character: u16,
+            length: usize,
+            position: (i16, i16),
+            written: &mut usize,
+            powershell: bool,
+        ) -> HResult {
+            self.filled_wide = Some((character, length, position, powershell));
+            *written = self.fill_written;
+            self.fill_status
+        }
+
+        fn fill_console_output_character_a(
+            &mut self,
+            _: &mut ScreenInformation,
+            character: u8,
+            length: usize,
+            position: (i16, i16),
+            written: &mut usize,
+        ) -> HResult {
+            self.filled_narrow = Some((character, length, position));
+            *written = self.fill_written;
+            self.fill_status
+        }
+
+        fn set_console_window_info(&mut self, _: &mut ScreenInformation, absolute: bool, window: Viewport) -> HResult {
+            self.window_info = Some((absolute, window));
+            self.window_status
         }
     }
 
@@ -1321,6 +1515,14 @@ mod tests {
         let mut message = ApiMessage::new(device.clone());
         message.packet.descriptor.object = id;
         message.packet.descriptor.output_size = 40;
+
+        #[cfg(all(windows, feature = "conhost"))]
+        {
+            let process: ConsoleProcessHandle<ClientObject> = ConsoleProcessHandle::new(u32::MAX, 1, 1);
+            let process_pointer = Box::into_raw(Box::new(process));
+            message.packet.descriptor.process = device.put_handle(process_pointer.cast());
+        }
+
         (device, message)
     }
 
@@ -1765,6 +1967,138 @@ mod tests {
             (120, 50)
         );
     }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn fill_console_output_writes_attributes() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        {
+            let body = message.fill_console_output_mut();
+            body.element_type = crate::console_abi::conmsgl2::CONSOLE_ATTRIBUTE;
+            body.element = 0x001f;
+            body.write_coord = Coord { x: 2, y: 3 };
+            body.length = 10;
+        }
+        let mut routines = RecordingRoutines {
+            fill_written: 7,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_fill_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.fill_console_output().length, 7);
+        assert_eq!(routines.filled_attribute, Some((0x001f, 10, (2, 3), false)));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn fill_console_output_writes_wide_characters() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        {
+            let body = message.fill_console_output_mut();
+            body.element_type = crate::console_abi::conmsgl2::CONSOLE_REAL_UNICODE;
+            body.element = u32::from('A') as u16;
+            body.length = 4;
+        }
+        let mut routines = RecordingRoutines {
+            fill_written: 4,
+            ..RecordingRoutines::default()
+        };
+
+        let _ = server_fill_console_output(&mut routines, &mut message);
+
+        assert_eq!(routines.filled_wide, Some((u32::from('A') as u16, 4, (0, 0), false)));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn fill_console_output_writes_narrow_characters() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        {
+            let body = message.fill_console_output_mut();
+            body.element_type = crate::console_abi::conmsgl2::CONSOLE_ASCII;
+            body.element = u32::from('A') as u16;
+            body.length = 4;
+        }
+        let mut routines = RecordingRoutines {
+            fill_written: 4,
+            ..RecordingRoutines::default()
+        };
+
+        let _ = server_fill_console_output(&mut routines, &mut message);
+
+        assert_eq!(routines.filled_narrow, Some((b'A', 4, (0, 0))));
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn an_unknown_fill_type_is_invalid() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        message.fill_console_output_mut().element_type = 0;
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_fill_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_INVALIDARG);
+        assert!(routines.filled_attribute.is_none());
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_partial_fill_reports_its_count_and_error() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        message.fill_console_output_mut().element_type = crate::console_abi::conmsgl2::CONSOLE_ATTRIBUTE;
+        let mut routines = RecordingRoutines {
+            fill_written: 3,
+            fill_status: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_fill_console_output(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+        assert_eq!(message.fill_console_output().length, 3);
+    }
+
+    #[test]
+    fn the_window_info_is_stored() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        {
+            let body = message.set_window_info_mut();
+            body.absolute = 1;
+            body.window = crate::console_abi::wincon::SmallRect {
+                left: 1,
+                top: 2,
+                right: 80,
+                bottom: 26,
+            };
+        }
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_set_console_window_info(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        let Some((absolute, window)) = routines.window_info else {
+            panic!("the host routine was called");
+        };
+        assert!(absolute);
+        assert_eq!(window.origin(), Point::new(1, 2));
+        assert_eq!(window.size(), Size::new(80, 25));
+    }
+
+    #[test]
+    fn a_failed_window_info_is_reported() {
+        let (_device, mut message) = output_message(GENERIC_WRITE);
+        let mut routines = RecordingRoutines {
+            window_status: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_set_console_window_info(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -1931,6 +2265,45 @@ mod read_tests {
 
         fn get_largest_console_window_size(&mut self, _: &ScreenInformation) -> (i16, i16) {
             (0, 0)
+        }
+
+        fn fill_console_output_attribute(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: u16,
+            _: usize,
+            _: (i16, i16),
+            _: &mut usize,
+            _: bool,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn fill_console_output_character_w(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: u16,
+            _: usize,
+            _: (i16, i16),
+            _: &mut usize,
+            _: bool,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn fill_console_output_character_a(
+            &mut self,
+            _: &mut ScreenInformation,
+            _: u8,
+            _: usize,
+            _: (i16, i16),
+            _: &mut usize,
+        ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn set_console_window_info(&mut self, _: &mut ScreenInformation, _: bool, _: Viewport) -> HResult {
+            HResult::S_OK
         }
     }
 
