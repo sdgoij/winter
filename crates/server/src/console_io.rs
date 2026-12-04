@@ -69,6 +69,8 @@ pub struct ConsoleIo<'a> {
     /// Image sequences the host split out of the written output, waiting to be
     /// forwarded verbatim to the terminal (ADR 055).
     pub images: Rc<RefCell<Vec<u8>>>,
+    /// Responses (DSR/DA) the VT parser queued for the client's input stream.
+    pub replies: Rc<RefCell<Vec<String>>>,
     /// The factory a `NEW_OUTPUT` create request goes through.
     pub screen_buffers: &'a mut dyn ScreenBufferFactory,
     /// The host routines a disconnect calls.
@@ -129,6 +131,27 @@ impl ConsoleIo<'_> {
                 input.wait_queue().borrow_mut().notify_waiters_with(true, reason);
             }
         }
+    }
+
+    /// Hands the VT parser's responses (DSR/DA) to the client's input stream.
+    ///
+    /// Upstream's `ReturnResponse` appends to the active input buffer; the
+    /// client reads them like any other input.
+    pub fn process_vt_replies(&mut self) {
+        if self.replies.borrow().is_empty() {
+            return;
+        }
+        let replies: Vec<String> = self.replies.borrow_mut().drain(..).collect();
+        let Some(input) = self.current_input.as_ref() else {
+            return;
+        };
+        {
+            let mut buffer = input.buffer().borrow_mut();
+            for reply in &replies {
+                buffer.write_text(reply);
+            }
+        }
+        input.wait_queue().borrow_mut().notify_waiters(false);
     }
 }
 
@@ -277,6 +300,7 @@ mod tests {
             current_output: None,
             ctrl: CtrlEvents::create(),
             images: Rc::new(RefCell::new(Vec::new())),
+            replies: Rc::new(RefCell::new(Vec::new())),
             screen_buffers: &mut factory,
             io_host: &mut host,
             handoff: None,

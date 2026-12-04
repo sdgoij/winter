@@ -150,6 +150,9 @@ order:
     insert/delete, scrolling, SGR, the DECAWM/IRM/LNM/DECOM modes, DECSTBM scroll
     margins and the `?1049` alternate buffer are ported; the remaining families
     record through `unhandled`.
+  - [x] replies: DSR (CPR/DECXCPR and the status reports), DA1/DA2/DA3 and
+    DECREQTPARM are queued and the IO loop writes them into the client's input
+    buffer, as upstream's `ReturnResponse` does.
   - [x] `OutputMode`'s bits corrected: `ENABLE_WRAP_AT_EOL_OUTPUT` is `0x2` and
     `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is `0x4`.
   - [ ] `WriteCharsLegacy`'s remaining rules (per-cell attributes and the

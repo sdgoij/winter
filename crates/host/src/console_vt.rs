@@ -20,7 +20,9 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use adapter::dispatch_types::{EraseType, LineFeedType, ModeParams, VTParameters};
+use adapter::dispatch_types::{
+    EraseType, LineFeedType, ModeParams, ReportingPermission, StatusType, VTParameter, VTParameters,
+};
 use adapter::{AdaptDispatch, ITermDispatch};
 use buffer::{OutputCell, TextBuffer};
 use term::OutputStateMachineEngine;
@@ -89,14 +91,28 @@ struct Alternate {
 /// write, because the console can switch output buffers between calls.
 pub struct ConsoleVt {
     machine: StateMachine<OutputStateMachineEngine<ConsoleVtDispatch>>,
+    replies: Rc<RefCell<Vec<String>>>,
 }
 
 impl ConsoleVt {
     /// Creates a parser writing into whichever screen a later call attaches.
     pub fn new() -> Self {
+        Self::with_replies(Rc::new(RefCell::new(Vec::new())))
+    }
+
+    /// Creates a parser whose responses are appended to `replies`.
+    pub fn with_replies(replies: Rc<RefCell<Vec<String>>>) -> Self {
         Self {
-            machine: StateMachine::new(OutputStateMachineEngine::new(ConsoleVtDispatch::new())),
+            machine: StateMachine::new(OutputStateMachineEngine::new(ConsoleVtDispatch::new(Rc::clone(
+                &replies,
+            )))),
+            replies,
         }
+    }
+
+    /// The response queue the terminal owes the client.
+    pub fn replies(&self) -> Rc<RefCell<Vec<String>>> {
+        Rc::clone(&self.replies)
     }
 
     /// Parses `text` and applies it to `screen`.
@@ -130,6 +146,8 @@ impl fmt::Debug for ConsoleVt {
 /// screen's own state.
 pub struct ConsoleVtDispatch {
     screen: Option<Screen>,
+    /// Responses (DSR/DA/DECRQSS) queued for the client's input stream.
+    replies: Rc<RefCell<Vec<String>>>,
     /// DECAWM: wrap when the last column is filled.
     auto_wrap: bool,
     /// IRM: shift text right on insert.
@@ -152,9 +170,10 @@ pub struct ConsoleVtDispatch {
 
 impl ConsoleVtDispatch {
     /// Creates a dispatch with a terminal's initial modes: wrapping on.
-    pub fn new() -> Self {
+    pub fn new(replies: Rc<RefCell<Vec<String>>>) -> Self {
         Self {
             screen: None,
+            replies,
             auto_wrap: true,
             insert_mode: false,
             line_feed_newline: false,
@@ -310,6 +329,46 @@ impl ConsoleVtDispatch {
             }
         } else {
             screen.text_buffer_mut().cursor_mut().set_position(row, column);
+        }
+    }
+
+    /// Queues one response for the client's input stream.
+    fn respond(&self, response: String) {
+        self.replies.borrow_mut().push(response);
+    }
+
+    /// Queues a `CSI` response such as `CSI 3;4 R`.
+    fn respond_csi(&self, body: &str) {
+        self.respond(format!("\x1b[{body}"));
+    }
+
+    /// Queues a `DCS` response such as `DCS !|00000000 ST`.
+    fn respond_dcs(&self, body: &str) {
+        self.respond(format!("\x1bP{body}\x1b\\"));
+    }
+
+    /// The CPR body: the cursor's 1-based page coordinates, or the extended
+    /// form that also names the page.
+    fn cursor_report(&self, extended: bool) -> String {
+        let Some(screen) = self.screen() else {
+            return String::new();
+        };
+        let screen = screen.borrow();
+        let height = screen.text_buffer().screen_height();
+        let (row, column) = screen.text_buffer().cursor().position();
+        let (top, _) = self.vertical_margins(height);
+
+        let mut line = row + 1;
+        let column = column + 1;
+        if self.origin_mode {
+            // The report is relative to the top margin in origin mode.
+            line -= top;
+        }
+
+        if extended {
+            format!("?{line};{column};1R")
+        } else {
+            format!("{line};{column}R")
         }
     }
 
@@ -726,6 +785,56 @@ impl ITermDispatch for ConsoleVtDispatch {
         });
     }
 
+    fn device_status_report(&mut self, status_type: StatusType, _id: VTParameter) {
+        use StatusType::*;
+        match status_type {
+            OperatingStatus => self.respond_csi("0n"),
+            CursorPositionReport => {
+                let body = self.cursor_report(false);
+                self.respond_csi(&body);
+            }
+            ExtendedCursorPositionReport => {
+                let body = self.cursor_report(true);
+                self.respond_csi(&body);
+            }
+            PrinterStatus => self.respond_csi("?13n"),
+            UserDefinedKeys => self.respond_csi("?23n"),
+            KeyboardStatus => self.respond_csi("?27;0;0;5n"),
+            LocatorStatus => self.respond_csi("?53n"),
+            LocatorIdentity => self.respond_csi("?57;0n"),
+            DataIntegrity => self.respond_csi("?70n"),
+            MultipleSessionStatus => self.respond_csi("?83n"),
+            // The macro buffer is not modelled, so neither report has data.
+            MacroSpaceReport | MemoryChecksum => {}
+        }
+    }
+
+    fn device_attributes(&mut self) {
+        // A conformance level of 1 plus the extensions the console emulates:
+        // sixel, selective erase, soft fonts, 8-bit, horizontal scrolling,
+        // colour, Greek/Turkish sets, rectangular operations and macros.
+        self.respond_csi("?61;4;6;7;14;21;22;23;24;28;32;42c");
+    }
+
+    fn secondary_device_attributes(&mut self) {
+        self.respond_csi(">0;10;1c");
+    }
+
+    fn tertiary_device_attributes(&mut self) {
+        self.respond_dcs("!|00000000");
+    }
+
+    fn vt52_device_attributes(&mut self) {
+        self.respond("\x1b/Z".to_owned());
+    }
+
+    fn request_terminal_parameters(&mut self, permission: ReportingPermission) {
+        match permission {
+            ReportingPermission::Unsolicited => self.respond_csi("2;1;1;128;128;1;0x"),
+            ReportingPermission::Solicited => self.respond_csi("3;1;1;128;128;1;0x"),
+        }
+    }
+
     fn set_mode(&mut self, param: &ModeParams) {
         self.apply_mode(*param, true);
     }
@@ -757,7 +866,7 @@ impl ITermDispatch for ConsoleVtDispatch {
 
 impl Default for ConsoleVtDispatch {
     fn default() -> Self {
-        Self::new()
+        Self::new(Rc::new(RefCell::new(Vec::new())))
     }
 }
 
@@ -879,6 +988,42 @@ mod tests {
 
         run(&screen, "\x1b[1;1H\x1b[2P");
         assert_eq!(row_text(&screen, 0).trim_end(), "abcd");
+    }
+
+    #[test]
+    fn a_cursor_report_reaches_the_reply_queue() {
+        let screen = screen(10, 5);
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        let mut vt = ConsoleVt::with_replies(Rc::clone(&replies));
+
+        vt.process(Rc::clone(&screen), "\x1b[3;4H\x1b[6n");
+
+        assert_eq!(&*replies.borrow(), &["\x1b[3;4R".to_string()]);
+    }
+
+    #[test]
+    fn an_origin_relative_cursor_report_subtracts_the_margin() {
+        let screen = screen(10, 6);
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        let mut vt = ConsoleVt::with_replies(Rc::clone(&replies));
+
+        // Margins start at row 2, origin mode on, cursor on the margin.
+        vt.process(Rc::clone(&screen), "\x1b[2;5r\x1b[?6h\x1b[1;1H\x1b[6n");
+
+        assert_eq!(&*replies.borrow(), &["\x1b[1;1R".to_string()]);
+    }
+
+    #[test]
+    fn device_attributes_and_secondary_attributes_are_reported() {
+        let screen = screen(10, 2);
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        let mut vt = ConsoleVt::with_replies(Rc::clone(&replies));
+
+        vt.process(Rc::clone(&screen), "\x1b[c\x1b[>c");
+
+        let replies = replies.borrow();
+        assert!(replies[0].starts_with("\x1b[?61;"), "was {:?}", replies[0]);
+        assert_eq!(replies[1], "\x1b[>0;10;1c");
     }
 
     #[test]

@@ -1236,8 +1236,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
   applies print, C0, cursor movement, erasure, insertion/deletion, scrolling,
   SGR (through the adapter's shared graphics parser), the DECAWM/IRM/LNM/DECOM
   modes, the DECSTBM scroll margins and the `?1049` alternate buffer (a buffer
-  swap whose switch `VtPaint` forwards to the terminal); unported families
-  record through `unhandled`
+  swap whose switch `VtPaint` forwards to the terminal); it answers DSR
+  (CPR/DECXCPR and the status reports), DA1/DA2/DA3 and DECREQTPARM into a
+  reply queue the IO loop empties into the client's input buffer, as upstream's
+  `ReturnResponse` does; unported families record through `unhandled`
 - [x] `HostRoutines` shares one `Rc<RefCell<ConsoleInformation>>` with
   `ConsoleIo`, so a cooked read records into the console's own history
 - [x] `crates/host/src/vt_sequences.rs` — the VT output engine's primitive

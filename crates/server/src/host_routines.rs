@@ -67,6 +67,8 @@ pub struct HostRoutines {
     passthrough: ImagePassthrough,
     /// The VT output parser for `ENABLE_VIRTUAL_TERMINAL_PROCESSING` writes.
     vt: ConsoleVt,
+    /// Responses (DSR/DA) the parser owes the client's input stream.
+    replies: Rc<RefCell<Vec<String>>>,
 }
 
 impl Default for HostRoutines {
@@ -93,6 +95,7 @@ impl HostRoutines {
         ctrl: Rc<RefCell<CtrlEvents>>,
         images: Rc<RefCell<Vec<u8>>>,
     ) -> Self {
+        let replies = Rc::new(RefCell::new(Vec::new()));
         Self {
             input_code_page: 0,
             output_code_page: 0,
@@ -103,8 +106,15 @@ impl HostRoutines {
             ctrl,
             images,
             passthrough: ImagePassthrough::new(),
-            vt: ConsoleVt::new(),
+            vt: ConsoleVt::with_replies(Rc::clone(&replies)),
+            replies,
         }
+    }
+
+    /// The response queue the parser writes into; the IO loop empties it into
+    /// the client's input buffer.
+    pub fn replies(&self) -> Rc<RefCell<Vec<String>>> {
+        Rc::clone(&self.replies)
     }
 
     /// Splits image sequences out of `text`, queueing them for the terminal and
@@ -1316,6 +1326,21 @@ mod tests {
         assert_eq!(screen.attributes().get_foreground().get_index(), 1);
         assert_eq!(screen.text_buffer().get_text_data_at(0, 0), Some("h"));
         assert_eq!(read, text.len());
+    }
+
+    #[test]
+    fn a_vt_cursor_report_is_queued_for_the_client() {
+        let mut host = HostRoutines::new();
+        let screen = Rc::new(RefCell::new(screen()));
+        screen
+            .borrow_mut()
+            .set_output_mode(OutputMode::VIRTUAL_TERMINAL_PROCESSING);
+
+        let text: Vec<u16> = "\x1b[3;4H\x1b[6n".encode_utf16().collect();
+        let mut read = 0;
+        let _ = host.write_console_w(&screen, &text, &mut read);
+
+        assert_eq!(&*host.replies().borrow(), &["\x1b[3;4R".to_string()]);
     }
 
     #[test]

@@ -141,6 +141,8 @@ pub fn run(
         // `GenerateConsoleCtrlEvent` from a client is delivered here, before the
         // loop blocks for the next request.
         io.process_ctrl_events();
+        // A DSR/DA the parser answered goes into the client's input stream.
+        io.process_vt_replies();
 
         if let Some(success) = io.take_handoff() {
             return IoLoopExit::HandedOff(success);
@@ -299,6 +301,7 @@ mod tests {
             current_output: None,
             ctrl: CtrlEvents::create(),
             images: Rc::new(RefCell::new(Vec::new())),
+            replies: Rc::new(RefCell::new(Vec::new())),
             screen_buffers: &mut factory,
             io_host: &mut host,
             handoff: None,
