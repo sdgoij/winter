@@ -40,7 +40,7 @@ use crate::console_abi::conmsgl2::{
     ConsoleCreateScreenBufferMsg, ConsoleFillConsoleOutputMsg, ConsoleGetCursorInfoMsg, ConsoleGetLargestWindowSizeMsg,
     ConsoleMsgBodyL2, ConsoleScreenBufferInfoMsg, ConsoleScrollScreenBufferMsg, ConsoleSetCursorInfoMsg,
     ConsoleSetCursorPositionMsg, ConsoleSetScreenBufferSizeMsg, ConsoleSetTextAttributeMsg, ConsoleSetWindowInfoMsg,
-    ConsoleSetcpMsg,
+    ConsoleSetcpMsg, ConsoleWriteConsoleInputMsg,
 };
 use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
 use crate::device_comm::IDeviceComm;
@@ -501,6 +501,20 @@ impl ApiMessage {
                 .character
                 .ascii_char
         }
+    }
+
+    /// The `WriteConsoleInput` body.
+    #[allow(unsafe_code)]
+    pub fn write_console_input(&self) -> ConsoleWriteConsoleInputMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l2.write_console_input }
+    }
+
+    /// The `WriteConsoleInput` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn write_console_input_mut(&mut self) -> &mut ConsoleWriteConsoleInputMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l2.write_console_input }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

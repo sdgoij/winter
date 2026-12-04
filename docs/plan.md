@@ -1232,6 +1232,9 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `SetConsoleScreenBufferSize`, `SetConsoleCursorPosition`,
   `GetLargestConsoleWindowSize`, `FillConsoleOutput`,
   `SetConsoleWindowInfo` and `ScrollConsoleScreenBuffer`
+- [x] `ServerWriteConsoleInput` — the request's `INPUT_RECORD` payload through
+  the wire codec, the `CanWriteInputBuffer` policy, and the wide/narrow host
+  routines
 - [ ] the rest of layer 2 (read/write output, titles, Ctrl events),
   layer 3, `IoDispatchers`' connect/disconnect, and `Entrypoints` — what remains
 

@@ -247,6 +247,26 @@ pub trait IApiRoutines {
         fill_character: u8,
         fill_attribute: u16,
     ) -> HResult;
+
+    /// `WriteConsoleInputWImpl`. Adds `records` to the input buffer and reports
+    /// how many it accepted.
+    fn write_console_input_w(
+        &mut self,
+        input: &mut InputBuffer,
+        records: &[InputRecord],
+        written: &mut usize,
+        append: bool,
+    ) -> HResult;
+
+    /// `WriteConsoleInputAImpl`. The narrow records carry their byte in the
+    /// record's character field, as upstream's `INPUT_RECORD` union does.
+    fn write_console_input_a(
+        &mut self,
+        input: &mut InputBuffer,
+        records: &[InputRecord],
+        written: &mut usize,
+        append: bool,
+    ) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -1089,6 +1109,57 @@ pub fn server_scroll_console_screen_buffer(
     (status, false)
 }
 
+/// `ServerWriteConsoleInput`. Adds the request's `INPUT_RECORD`s to the input
+/// buffer and reports how many the host accepted.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_write_console_input(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.write_console_input();
+    message.write_console_input_mut().num_records = 0;
+
+    let Some(process) = message.get_process_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver holds the process pointer until the client disconnects.
+    if !unsafe { (*process.as_ptr()).get_policy() }.can_write_input_buffer() {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_WRITE) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.input_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let records = match message.get_input_buffer() {
+        Ok(payload) => input_record_wire::read_records(payload),
+        Err(status) => return (status, false),
+    };
+
+    let mut input = object.buffer().borrow_mut();
+    let mut written = 0usize;
+    let status = if request.unicode != 0 {
+        routines.write_console_input_w(&mut input, &records, &mut written, request.append != 0)
+    } else {
+        routines.write_console_input_a(&mut input, &records, &mut written, request.append != 0)
+    };
+    drop(input);
+
+    if status.is_success() {
+        message.write_console_input_mut().num_records = u32::try_from(written).unwrap_or(u32::MAX);
+    }
+
+    (status, false)
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -1177,6 +1248,10 @@ mod tests {
         scrolled_wide: Option<WideScroll>,
         scrolled_narrow: Option<NarrowScroll>,
         scroll_status: HResult,
+        written_input: Option<(Vec<InputRecord>, bool)>,
+        written_input_unicode: bool,
+        write_input_written: usize,
+        write_input_status: HResult,
     }
 
     impl RecordingRoutines {
@@ -1426,6 +1501,32 @@ mod tests {
         ) -> HResult {
             self.scrolled_narrow = Some((source, target, clip, fill_character, fill_attribute));
             self.scroll_status
+        }
+
+        fn write_console_input_w(
+            &mut self,
+            _: &mut InputBuffer,
+            records: &[InputRecord],
+            written: &mut usize,
+            append: bool,
+        ) -> HResult {
+            self.written_input = Some((records.to_vec(), append));
+            self.written_input_unicode = true;
+            *written = self.write_input_written;
+            self.write_input_status
+        }
+
+        fn write_console_input_a(
+            &mut self,
+            _: &mut InputBuffer,
+            records: &[InputRecord],
+            written: &mut usize,
+            append: bool,
+        ) -> HResult {
+            self.written_input = Some((records.to_vec(), append));
+            self.written_input_unicode = false;
+            *written = self.write_input_written;
+            self.write_input_status
         }
     }
 
@@ -2293,6 +2394,112 @@ mod tests {
 
         assert_eq!(status, HResult::E_FAIL);
     }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    fn input_write_message(payload: &[u8], access: u32, process_id: u32) -> (Rc<TestDevice>, ApiMessage) {
+        let device = Rc::new(TestDevice {
+            payload: payload.to_vec(),
+            ..TestDevice::default()
+        });
+        let input = ConsoleInputObject::create(Rc::new(RefCell::new(InputBuffer::new())));
+        let Ok(handle) = input.allocate_io_handle(access, 0) else {
+            panic!("the input object has no other handles");
+        };
+        let id = device.put_handle(handle.into_raw().cast());
+
+        let mut message = ApiMessage::new(device.clone());
+        message.packet.descriptor.object = id;
+        message.packet.descriptor.input_size = payload.len() as u32;
+
+        let process: ConsoleProcessHandle<ClientObject> = ConsoleProcessHandle::new(process_id, 1, 1);
+        let pointer = Box::into_raw(Box::new(process));
+        message.packet.descriptor.process = device.put_handle(pointer.cast());
+
+        (device, message)
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn writing_input_passes_the_records_and_the_append_flag() {
+        let records = [
+            InputRecord::Focus(types::FocusEventRecord { focused: true }),
+            InputRecord::WindowSize(types::WindowSizeEventRecord { size: (80, 25) }),
+        ];
+        let mut payload = vec![0u8; input_record_wire::INPUT_RECORD_SIZE * records.len()];
+        assert_eq!(input_record_wire::write_records(&records, &mut payload), records.len());
+        let (_device, mut message) = input_write_message(&payload, GENERIC_WRITE, std::process::id());
+        message.write_console_input_mut().unicode = 1;
+        message.write_console_input_mut().append = 1;
+        let mut routines = RecordingRoutines {
+            write_input_written: 2,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_write_console_input(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.write_console_input().num_records, 2);
+        let Some((passed, append)) = routines.written_input else {
+            panic!("the host routine was called");
+        };
+        assert_eq!(passed, records);
+        assert!(append);
+        assert!(routines.written_input_unicode);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_narrow_input_write_uses_the_narrow_routine() {
+        let (_device, mut message) = input_write_message(&[], GENERIC_WRITE, std::process::id());
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_write_console_input(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.written_input, Some((Vec::new(), false)));
+        assert!(!routines.written_input_unicode);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_failed_input_write_leaves_the_count_zero() {
+        let (_device, mut message) = input_write_message(&[], GENERIC_WRITE, std::process::id());
+        let mut routines = RecordingRoutines {
+            write_input_written: 1,
+            write_input_status: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_write_console_input(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+        assert_eq!(message.write_console_input().num_records, 0);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn an_input_write_without_write_access_is_denied() {
+        let (_device, mut message) = input_write_message(&[], GENERIC_READ, std::process::id());
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_write_console_input(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+        assert!(routines.written_input.is_none());
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn an_input_write_from_a_blocked_process_is_denied() {
+        // A process id that cannot be opened yields the blocking policy.
+        let (_device, mut message) = input_write_message(&[], GENERIC_WRITE, u32::MAX);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_write_console_input(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+        assert!(routines.written_input.is_none());
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -2522,6 +2729,14 @@ mod read_tests {
             _: u8,
             _: u16,
         ) -> HResult {
+            HResult::S_OK
+        }
+
+        fn write_console_input_w(&mut self, _: &mut InputBuffer, _: &[InputRecord], _: &mut usize, _: bool) -> HResult {
+            HResult::S_OK
+        }
+
+        fn write_console_input_a(&mut self, _: &mut InputBuffer, _: &[InputRecord], _: &mut usize, _: bool) -> HResult {
             HResult::S_OK
         }
     }
