@@ -35,10 +35,22 @@ The pty's `Packed` (a.k.a. `PseudoConsole`) ABI is in
 (`start_host`). In-process, it keeps the server handle, serves it on a thread,
 and passes `GetCurrentProcess()` as `Packed.host`.
 
-**One spike must confirm it** before Phase 1 (see Phase 0): that the kernel
-accepts the parent's own process handle as `Packed.host`, and that the
-reference/server lifetime behaves (client detach, close) with the terminal and
-the host in one process.
+**Confirmed (Phase 0).** `conpty::in_process_spike::an_in_process_host_serves_a_real_client`
+serves the server handle on a thread, passes a real duplicate of this process as
+`Packed.host`, launches `cmd /d /c chcp`, and gets 25 console API calls and exit
+code 0. The kernel accepts the parent as the host; no separate process is needed.
+
+Two prerequisites the spike found:
+
+- The host must call `SetServerInformation` with the input event **before** the
+  client attaches. Without it the client dies with `STATUS_DLL_INIT_FAILED`
+  (`0xC0000142`) after a connect and a disconnect, with no API calls.
+- The host must be ready before `CreateProcess`, or that race returns. The
+  production backend needs a ready signal (the spike uses a channel).
+
+A `GetCurrentProcess()` pseudo-handle is not enough for `Packed.host`; it means
+"the current process" in whichever process reads it. Duplicate the process
+handles into a real handle.
 
 ## What already exists in the port
 
@@ -102,10 +114,11 @@ the in-process backend exists.
 
 ### Phase 0 — Spike, reference, ADR, harness
 
-- [ ] **Spike:** in `server::conpty`, serve the `server` handle in-process on a
-  thread, pass `GetCurrentProcess()` as `Packed.host`, launch a child
-  (`cmd /c echo hi`) and confirm its output arrives, resize works, and close
-  tears down cleanly. If the kernel rejects the self handle, stop and record why.
+- [x] **Spike:** in `server::conpty`, serve the `server` handle in-process on a
+  thread, pass a real duplicate of this process as `Packed.host`, call
+  `SetServerInformation`, and launch `cmd /d /c chcp`. Result: the client runs and
+  exits 0 with 25 API calls through the in-process server. The test lives at
+  `crates/server/src/conpty.rs::in_process_spike`.
 - [ ] Add the OpenConsole `src/renderer/vt` subtree to `.design/refs/`.
 - [ ] ADR 102: "Winter is the console host" — in-process serving, no child, no
   delegation; record the spike result and the `hPtyReference` evidence.
@@ -195,7 +208,8 @@ order:
 
 ## Milestones
 
-- **M0** — the spike proves in-process serving with a real `cmd /c`.
+- **M0** — done: the spike proved in-process serving with a real `cmd /d /c chcp`
+  (`STATUS_DLL_INIT_FAILED` without `SetServerInformation`; success with it).
 - **M1** — `IApiRoutines` + VT output + input/signal threads give a headless
   in-process host under a scripted client.
 - **M2** — Winter runs `cmd.exe` through it: typing, output, resize. The

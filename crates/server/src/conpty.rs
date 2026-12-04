@@ -1127,3 +1127,251 @@ $s.Flush()
         assert_eq!(win32_input_records(b"\x1b_G;OK\x1b\\").as_slice(), b"\x1b[0;0;27;1;0;1_\x1b[0;0;95;1;0;1_\x1b[0;0;71;1;0;1_\x1b[0;0;59;1;0;1_\x1b[0;0;79;1;0;1_\x1b[0;0;75;1;0;1_\x1b[0;0;27;1;0;1_\x1b[0;0;92;1;0;1_".as_slice());
     }
 }
+
+/// Phase 0 spike: does the kernel accept an in-process console host?
+///
+/// `winconpty.h` says the kernel uses the `\Reference` handle and that the owner
+/// of the `\Device\ConDrv\Server` handle is the host; `hConPtyProcess` is only the
+/// caller's bookkeeping. This test proves it: Winter's process opens the server,
+/// serves it on a thread, passes `GetCurrentProcess()` as `Packed.host`, and a
+/// real `cmd /c` talks to it.
+///
+/// It does not emit VT yet (no `VtIo`), so it asserts the client's API calls
+/// reached the in-process server, not that output was painted.
+#[cfg(all(test, feature = "conhost"))]
+mod in_process_spike {
+    use super::*;
+
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use host::console_arguments::ConsoleArguments;
+    use host::console_information::ConsoleInformation;
+    use host::console_setup::{LinkSettings, SettingsSource};
+    use host::delegation_config::DelegationPair;
+    use host::registry::ConsoleSettings;
+    use types::{HResult, NtStatus};
+
+    use crate::api_message::ApiMessage;
+    use crate::api_sorter::{ApiRoutines, ConsoleApiRoutine};
+    use crate::condrv_device_comm::ConDrvDeviceComm;
+    use crate::console_abi::condrv::CdCreateObjectInformation;
+    use crate::console_abi::conmsgl2::ConsoleCreateScreenBufferMsg;
+    use crate::console_io::ConsoleIo;
+    use crate::console_loop::run;
+    use crate::console_object::{ClientObject, ConsoleOutputObject, ScreenBufferFactory};
+    use crate::device_comm::IDeviceComm;
+    use crate::io_dispatchers::IoHostRoutines;
+    use crate::process_handle::ConsoleProcessHandle;
+    use crate::process_list::ConsoleProcessList;
+
+    fn shell() -> OsString {
+        std::env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe"))
+    }
+
+    struct NoSettings;
+    impl SettingsSource for NoSettings {
+        fn globals(&mut self) -> ConsoleSettings {
+            ConsoleSettings::default()
+        }
+        fn defaults(&mut self) -> ConsoleSettings {
+            ConsoleSettings::default()
+        }
+        fn link(&mut self, _: &str, _: u32) -> Option<LinkSettings> {
+            None
+        }
+        fn for_title(&mut self, _: &str) -> ConsoleSettings {
+            ConsoleSettings::default()
+        }
+    }
+
+    struct NoFactory;
+    impl ScreenBufferFactory for NoFactory {
+        fn create_screen_buffer(
+            &mut self,
+            _: &mut ApiMessage,
+            _: &CdCreateObjectInformation,
+            _: &ConsoleCreateScreenBufferMsg,
+        ) -> Result<Rc<ConsoleOutputObject>, NtStatus> {
+            Err(NtStatus::UNSUCCESSFUL)
+        }
+    }
+
+    struct NoIoHost;
+    impl IoHostRoutines for NoIoHost {
+        fn remove_console(&mut self, _: &ConsoleProcessHandle<ClientObject>) -> HResult {
+            HResult::S_OK
+        }
+    }
+
+    /// Records the API routine the client asks for; the host logic is not the
+    /// spike.
+    struct SpyApi {
+        calls: Arc<Mutex<Vec<ConsoleApiRoutine>>>,
+    }
+
+    impl ApiRoutines for SpyApi {
+        fn call(&mut self, routine: ConsoleApiRoutine, _: &mut ApiMessage) -> (HResult, bool) {
+            self.calls.lock().expect("spy lock").push(routine);
+            (HResult::E_NOTIMPL, false)
+        }
+    }
+
+    /// A console handle moved to the host thread. `HANDLE` is `*mut c_void`,
+    /// which is not `Send`; the handle is only used by the thread that owns it.
+    struct SendHandle(HANDLE);
+    // SAFETY: the handle is uniquely owned by the thread it is moved into.
+    unsafe impl Send for SendHandle {}
+
+    fn serve_host(server: SendHandle, spy: Arc<Mutex<Vec<ConsoleApiRoutine>>>, ready: std::sync::mpsc::Sender<()>) {
+        // SAFETY: the handle was opened by this process and is moved here once.
+        let server = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(server.0) };
+        let Ok(comm) = ConDrvDeviceComm::new(server) else {
+            return;
+        };
+        let device: Rc<dyn IDeviceComm> = Rc::new(comm);
+
+        // The driver needs the event that wakes a blocked read.
+        // SAFETY: no attributes, no name, initially unsignaled.
+        let event =
+            unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        let _event = if event.is_null() {
+            None
+        } else {
+            // SAFETY: a fresh handle this process owns.
+            Some(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(event) })
+        };
+        let _ = device.set_server_information(&crate::console_abi::condrv::CdIoServerInformation {
+            input_available_event: event,
+        });
+        // The client must not attach before the driver knows the input event.
+        let _ = ready.send(());
+
+        let mut processes = ConsoleProcessList::<ClientObject>::new();
+        let mut console = ConsoleInformation::new();
+        let mut settings = NoSettings;
+        let mut factory = NoFactory;
+        let mut io_host = NoIoHost;
+        let mut args = ConsoleArguments::new("", 0, 0);
+        let _ = args.parse_commandline();
+
+        let mut io = ConsoleIo {
+            processes: &mut processes,
+            device_comm: device.as_ref(),
+            settings_source: &mut settings,
+            launch: &args,
+            on_desktop: true,
+            input_event: std::ptr::null_mut(),
+            interactive: true,
+            handoff_target: false,
+            delegation_pair: DelegationPair::DEFAULT,
+            default_terminal_marker_check_required: false,
+            console: &mut console,
+            current_input: None,
+            current_output: None,
+            screen_buffers: &mut factory,
+            io_host: &mut io_host,
+            handoff: None,
+        };
+        let mut api = SpyApi { calls: spy };
+        let _ = run(&device, &mut api, &mut io);
+    }
+
+    #[test]
+    fn an_in_process_host_serves_a_real_client() {
+        let server = open_console_device("\\Device\\ConDrv\\Server", GENERIC_ALL, null_mut(), true, 0)
+            .expect("the console server opens");
+        let reference = open_console_device(
+            "\\Reference",
+            GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+            server,
+            false,
+            FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .expect("the reference opens");
+        let (_signal_host, signal_ours) = create_signal_pipe().expect("the signal pipe opens");
+
+        // The server handle moves to the host thread; the parent is done with it.
+        let server = SendHandle(server);
+        let spy = Arc::new(Mutex::new(Vec::new()));
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let host = {
+            let spy = Arc::clone(&spy);
+            std::thread::Builder::new()
+                .name("spike-host".into())
+                .spawn(move || serve_host(server, spy, ready_tx))
+                .expect("the host thread starts")
+        };
+        // The client must not attach until the driver knows the input event.
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the host registers its input event before the client starts");
+
+        // The pseudo-handle `GetCurrentProcess()` means "the current process" in
+        // whichever process reads it, so the kernel would see the *child*. A
+        // real duplicate names this process everywhere.
+        let current = unsafe { GetCurrentProcess() };
+        let mut host_process: HANDLE = null_mut();
+        // SAFETY: the pseudo-handle names this process; the out-pointer is valid;
+        // duplicating a process handle within this process is supported.
+        let duplicated = unsafe {
+            windows_sys::Win32::Foundation::DuplicateHandle(
+                current,
+                current,
+                current,
+                &mut host_process,
+                windows_sys::Win32::System::Threading::PROCESS_ALL_ACCESS,
+                0,
+                0,
+            )
+        };
+        assert!(duplicated != 0, "the self process handle duplicates");
+
+        let packed = Packed {
+            signal: signal_ours,
+            reference,
+            // The spike's question: does the kernel accept this process as the
+            // console host?
+            host: host_process,
+        };
+        let attribute = std::ptr::from_ref(&packed) as HPCON;
+
+        // `chcp` asks the console for its code pages, so it reaches the server
+        // even when a plain `echo` would write to a null standard handle.
+        let command = PtyCommand::new(shell()).args(["/d", "/c", "chcp"]);
+        // SAFETY: `packed` is live for the call and names the console.
+        let created = unsafe { start_client(&command, attribute) };
+        let process = match created {
+            Ok(process) => process,
+            Err(error) => {
+                close(packed.signal);
+                close(packed.reference);
+                let _ = host.join();
+                panic!("CreateProcess rejected the in-process host handle: {error}");
+            }
+        };
+
+        // Let the client run to completion.
+        // SAFETY: the process handle is live until it is closed below.
+        unsafe { WaitForSingleObject(process, 10_000) };
+        let mut exit_code = 0u32;
+        // SAFETY: the process handle and out-pointer are valid.
+        assert!(unsafe { GetExitCodeProcess(process, &mut exit_code) } != 0);
+        assert_eq!(exit_code, 0, "the client ran against the in-process host");
+
+        // Close the reference to break the server, then join the host.
+        close(packed.signal);
+        close(packed.reference);
+        let _ = host.join();
+        close(packed.host);
+        close(process);
+
+        let calls = spy.lock().expect("spy lock");
+        assert!(
+            !calls.is_empty(),
+            "the client made console API calls through the in-process server (got {})",
+            calls.len()
+        );
+    }
+}
