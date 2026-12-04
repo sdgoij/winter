@@ -9,6 +9,8 @@
 //!
 //! ## Modules
 //!
+//! - [`accessibility_notifier`] — `AccessibilityNotifier`, the batched MSAA/UIA
+//!   events a change primes and a flush raises
 //! - [`history`] — `CommandHistory`, the per-application command ring
 //! - [`input_buffer`] — `InputBuffer`, the records a client has written but not
 //!   yet read, their modes and their coalescing rules
@@ -41,6 +43,7 @@
 //! - [`cmdline`] — `IsWordDelim` and `DelimiterClass`, the word delimiter rules
 //! - [`utils`] — window arithmetic, decimal parsing and coordinate helpers
 
+pub mod accessibility_notifier;
 pub mod alias;
 pub mod cmdline;
 pub mod console_arguments;
