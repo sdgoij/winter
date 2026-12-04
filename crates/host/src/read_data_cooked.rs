@@ -81,6 +81,26 @@ pub enum Popup {
     },
 }
 
+/// One line of a popup, as the screen painter shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupLine {
+    /// The line's text, without a trailing newline.
+    pub text: String,
+    /// Whether the terminal draws the line in the popup colours: a prompt line
+    /// or the selected command.
+    pub highlight: bool,
+}
+
+impl PopupLine {
+    /// A prompt line, drawn in the popup colours.
+    fn prompt(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            highlight: true,
+        }
+    }
+}
+
 /// The text a finished read returns to its client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CookedReadOutput {
@@ -201,6 +221,94 @@ impl<'a> CookedReadData<'a> {
     /// Returns the open popups, oldest first.
     pub fn popups(&self) -> &[Popup] {
         &self.popups
+    }
+
+    /// The lines the open popup draws, oldest popup first, for the screen
+    /// painter.
+    ///
+    /// The command list's visible window is computed here, because only the
+    /// model knows the history and the viewport; upstream's
+    /// `_popupDrawCommandList` does the same while drawing.
+    pub fn popup_lines(&self) -> Vec<PopupLine> {
+        let Some(popup) = self.popups.first() else {
+            return Vec::new();
+        };
+        match popup {
+            Popup::CopyToChar => vec![PopupLine::prompt("Enter char to copy up to: ")],
+            Popup::CopyFromChar => vec![PopupLine::prompt("Enter char to delete up to: ")],
+            Popup::CommandNumber { digits } => {
+                let digits: String = digits.iter().collect();
+                vec![PopupLine::prompt(format!("Enter command number: {digits}"))]
+            }
+            Popup::CommandList { selected, height, .. } => self.command_list_lines(*selected, *height),
+        }
+    }
+
+    /// The visible rows of the F7 list, plus the stacked F9 prompt when one is
+    /// open.
+    fn command_list_lines(&self, selected: Index, height: i32) -> Vec<PopupLine> {
+        let Some(history) = self.history.as_ref() else {
+            return Vec::new();
+        };
+        let history = history.borrow();
+        let history_len = history.len() as i32;
+        if history_len == 0 {
+            return Vec::new();
+        }
+
+        let height = height.clamp(1, history_len);
+        let selected = selected.clamp(0, history_len - 1);
+        // Center the selection until the window runs into an end, then keep it
+        // in view.
+        let mut top = selected - height / 2;
+        top = top
+            .min(selected)
+            .max(selected - height + 1)
+            .clamp(0, history_len - height);
+
+        let index_width = history_len.to_string().len();
+        let history_max = history_len - 1;
+        let track_position_max = height - 3;
+        let track = if history_max <= 0 {
+            0
+        } else {
+            1 + (track_position_max * selected + history_max / 2) / history_max
+        };
+        let stacked = self.popups.len() == 2 && matches!(self.popups.get(1), Some(Popup::CommandNumber { .. }));
+
+        let mut lines = Vec::with_capacity(height as usize + usize::from(stacked));
+        for offset in 0..height {
+            let index = top + offset;
+            let command = history.get_nth(index).unwrap_or("");
+            let scrollbar = if history_len > height {
+                if offset == 0 {
+                    '▴'
+                } else if offset == height - 1 {
+                    '▾'
+                } else if offset == track {
+                    '█'
+                } else {
+                    '▒'
+                }
+            } else {
+                ' '
+            };
+            let is_selected = index == selected && !stacked;
+            let marker = if is_selected { '▸' } else { ' ' };
+            lines.push(PopupLine {
+                text: format!("{scrollbar}{marker}{index:>index_width$}: {command}"),
+                highlight: is_selected,
+            });
+        }
+
+        if stacked {
+            let digits = match self.popups.get(1) {
+                Some(Popup::CommandNumber { digits }) => digits.iter().collect::<String>(),
+                _ => String::new(),
+            };
+            lines.push(PopupLine::prompt(format!("╰Enter command number: {digits}")));
+        }
+        lines
     }
 
     /// Sets overwrite (`false`) or insert (`true`) mode.
@@ -1284,6 +1392,40 @@ mod tests {
         };
         // Half of a 24-line viewport is 12, minus the header leaves 11.
         assert_eq!(*height, 11);
+    }
+
+    #[test]
+    fn the_command_list_draws_its_visible_rows() {
+        let commands: Vec<String> = (0..5).map(|index| format!("cmd{index}")).collect();
+        let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
+        let history = history(&commands);
+        let mut read = cooked(Some(history));
+        read.handle_vkey(VK_F7, ControlKeyState::default());
+
+        let lines = read.popup_lines();
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0].text, "  0: cmd0");
+        assert!(!lines[0].highlight);
+        assert!(lines[4].highlight);
+        assert_eq!(lines[4].text, " ▸4: cmd4");
+    }
+
+    #[test]
+    fn a_popup_prompt_lines_are_drawn() {
+        let mut read = cooked(None);
+        read.handle_vkey(VK_F4, ControlKeyState::default());
+        assert_eq!(
+            read.popup_lines(),
+            [PopupLine {
+                text: "Enter char to delete up to: ".into(),
+                highlight: true
+            }]
+        );
+
+        let mut read = cooked(Some(history(&["cmd"])));
+        read.handle_vkey(VK_F9, ControlKeyState::default());
+        type_character(&mut read, '0');
+        assert_eq!(read.popup_lines()[0].text, "Enter command number: 0");
     }
 
     #[test]

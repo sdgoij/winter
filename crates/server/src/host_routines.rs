@@ -29,7 +29,7 @@ use host::image_passthrough::ImagePassthrough;
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
 use host::read_data::ReadData;
-use host::read_data_cooked::CookedReadData;
+use host::read_data_cooked::{CookedReadData, PopupLine};
 use host::read_data_raw::RawReadData;
 use host::screen_info::{OutputMode, ScreenInformation};
 use types::{HResult, InputRecord, NtStatus, ReplyDataType, TextAttribute, Viewport, WaitTerminationReason};
@@ -998,6 +998,14 @@ impl ConsoleRead {
             Self::Raw(_) => 0,
         }
     }
+
+    /// The lines the open popup draws, empty for a raw read.
+    fn popup_lines(&self) -> Vec<PopupLine> {
+        match self {
+            Self::Cooked(data) => data.popup_lines(),
+            Self::Raw(_) => Vec::new(),
+        }
+    }
 }
 
 /// Writes `text` into the reply payload and returns its byte length.
@@ -1037,16 +1045,21 @@ fn write_read_text(message: &mut ApiMessage, text: &str, unicode: bool, code_pag
     }
 }
 
-/// Paints a cooked read's edit line to the active screen as the user types.
+/// Paints a cooked read's edit line and any open popup to the active screen.
 ///
-/// Upstream's `COOKED_READ_DATA::_redisplay`; the port redraws the whole line
-/// from where the read began, which is simple and correct for the common case.
+/// Upstream's `COOKED_READ_DATA::_redisplay`; the port redraws the whole edit
+/// line (and the popup below it) from where the read began, which is simple and
+/// correct for the common case.
 struct ReadEcho {
     screen: Rc<RefCell<ScreenInformation>>,
     /// Where the read began: the cursor the prompt left.
     origin: Point,
-    /// The columns the last redraw covered, so the next one can erase them.
+    /// The columns the edit line covered last time, so the next redraw can erase
+    /// them.
     columns: i32,
+    /// The row the popups started on last time, and how many rows they covered.
+    popup_top: i32,
+    popup_rows: i32,
     /// `ENABLE_ECHO_INPUT`: whether typed characters are shown.
     echo: bool,
     /// `ENABLE_PROCESSED_INPUT`: whether the finished line ends in `\r\n`.
@@ -1063,43 +1076,140 @@ impl ReadEcho {
             screen,
             origin,
             columns: 0,
+            popup_top: 0,
+            popup_rows: 0,
             echo,
             processed,
         }
     }
 
-    /// Redraws the edit line with the caret `cursor` characters in.
-    fn redisplay(&mut self, text: &str, cursor: usize) {
+    /// Redraws the edit line with the caret `cursor` characters in, then the
+    /// popup's lines below it.
+    fn redisplay(&mut self, text: &str, cursor: usize, popups: &[PopupLine]) {
         if !self.echo {
             return;
         }
-        let mut screen = self.screen.borrow_mut();
+        // Clone the handle so the painter's own methods can take `&mut self`
+        // while the screen is borrowed.
+        let screen_handle = Rc::clone(&self.screen);
+        let mut screen = screen_handle.borrow_mut();
+        let width = screen.text_buffer().screen_width().max(1);
 
+        // Clear the popup first: it sits below the edit line and a longer line
+        // would otherwise overwrite it before it is wiped.
+        self.clear_popup_rows(&mut screen);
+
+        let columns = display_columns(text);
+        // Scroll the prompt up if the line and its popups do not fit below it.
+        let wraps = if columns > 0 {
+            (self.origin.x + columns - 1).div_euclid(width)
+        } else {
+            0
+        };
+        let needed = 1 + wraps + popups.len() as i32;
+        self.ensure_room(&mut screen, needed);
+
+        // Erase the old edit line, then draw the new one.
         let _ = screen.set_cursor_position(self.origin);
         if self.columns > 0 {
             write_classic_text(&mut screen, std::iter::repeat_n(' ', self.columns as usize));
         }
         let _ = screen.set_cursor_position(self.origin);
         write_classic_text(&mut screen, text.chars());
-        self.columns = text
-            .chars()
-            .map(|character| i32::from(types::codepoint_width(character as u32)))
-            .sum();
+        self.columns = columns;
+
+        // The popups start on the row after the edit line.
+        if !popups.is_empty() {
+            write_classic_text(&mut screen, "\r\n".chars());
+            self.popup_top = screen.cursor_position().y;
+            self.popup_rows = popups.len() as i32;
+            let saved = screen.attributes();
+            for (index, line) in popups.iter().enumerate() {
+                let mut padded = clip_to_width(&line.text, width);
+                let used = display_columns(&padded);
+                padded.extend(std::iter::repeat_n(' ', (width - used).max(0) as usize));
+                if line.highlight {
+                    let popup = screen.popup_attributes();
+                    screen.set_attributes(popup);
+                }
+                write_classic_text(&mut screen, padded.chars());
+                screen.set_attributes(saved);
+                if index + 1 < popups.len() {
+                    write_classic_text(&mut screen, "\r\n".chars());
+                }
+            }
+            // A full-width row leaves a pending wrap; clear it before moving the
+            // caret back to the edit line.
+            write_classic_text(&mut screen, "\r".chars());
+        }
 
         let _ = screen.set_cursor_position(self.origin);
         write_classic_text(&mut screen, text.chars().take(cursor));
+    }
+
+    /// Scrolls the screen up until `rows` rows fit from `origin` to the bottom,
+    /// moving the origin with the content.
+    fn ensure_room(&mut self, screen: &mut ScreenInformation, rows: i32) {
+        let height = screen.text_buffer().screen_height();
+        let available = (height - self.origin.y).max(0);
+        if rows > available {
+            let scroll = rows - available;
+            screen.text_buffer_mut().scroll_rows_up(scroll);
+            self.origin.y = (self.origin.y - scroll).max(0);
+        }
+    }
+
+    /// Wipes the rows the previous popup covered.
+    fn clear_popup_rows(&mut self, screen: &mut ScreenInformation) {
+        if self.popup_rows <= 0 {
+            return;
+        }
+        let width = screen.text_buffer().screen_width().max(0) as usize;
+        let blank = OutputCell::from_str_with_attrs(" ", screen.attributes());
+        for offset in 0..self.popup_rows {
+            if let Some(row) = screen
+                .text_buffer_mut()
+                .get_row_at_screen_line_mut(self.popup_top + offset)
+            {
+                row.write_cells(0, &vec![blank; width], false);
+            }
+        }
+        self.popup_rows = 0;
     }
 
     /// Finishes the line: put the caret at its end, then write the newline the
     /// client would otherwise have echoed itself.
     fn finish(&mut self, text: &str) {
         if self.echo {
-            self.redisplay(text, text.chars().count());
+            self.redisplay(text, text.chars().count(), &[]);
         }
-        let mut screen = self.screen.borrow_mut();
         let newline = if self.processed { "\r\n" } else { "\r" };
+        let screen_handle = Rc::clone(&self.screen);
+        let mut screen = screen_handle.borrow_mut();
         write_classic_text(&mut screen, newline.chars());
     }
+}
+
+/// The columns `text` occupies.
+fn display_columns(text: &str) -> i32 {
+    text.chars()
+        .map(|character| i32::from(types::codepoint_width(character as u32)))
+        .sum()
+}
+
+/// `text` cut so it fits `width` columns.
+fn clip_to_width(text: &str, width: i32) -> String {
+    let mut columns = 0;
+    let mut clipped = String::new();
+    for character in text.chars() {
+        let advance = i32::from(types::codepoint_width(character as u32));
+        if columns + advance > width {
+            break;
+        }
+        columns += advance;
+        clipped.push(character);
+    }
+    clipped
 }
 
 /// A `ReadConsole` that is still collecting input.
@@ -1149,8 +1259,9 @@ impl IWaitRoutine for ConsoleReadWait {
             None => {
                 let line = self.read.text();
                 let cursor = self.read.cursor();
+                let popups = self.read.popup_lines();
                 if let Some(echo) = self.echo.as_mut() {
-                    echo.redisplay(&line, cursor);
+                    echo.redisplay(&line, cursor, &popups);
                 }
                 None
             }
@@ -1218,16 +1329,18 @@ impl IApiRoutines for HostRoutines {
         let exe_name = String::from_utf16_lossy(exe_name);
         let modes = input.borrow().modes();
         let cooked = modes.contains(InputMode::PROCESSED);
+        let screen = self.state.as_ref().and_then(|state| state.borrow().screen.clone());
+        // The popup sizes itself to half the real screen, not a guess.
+        let viewport_height = screen.as_ref().map_or(READ_VIEWPORT_HEIGHT, |screen| {
+            screen.borrow().text_buffer().screen_height()
+        });
         // A cooked read echoes the line it collects; a raw read does not.
         let mut echo = if cooked {
             let initial_columns = initial
                 .chars()
                 .map(|character| i32::from(types::codepoint_width(character as u32)))
                 .sum();
-            self.state
-                .as_ref()
-                .and_then(|state| state.borrow().screen.clone())
-                .map(|screen| ReadEcho::new(screen, initial_columns, modes.contains(InputMode::ECHO), true))
+            screen.map(|screen| ReadEcho::new(screen, initial_columns, modes.contains(InputMode::ECHO), true))
         } else {
             None
         };
@@ -1240,7 +1353,7 @@ impl IApiRoutines for HostRoutines {
             };
             ConsoleRead::Cooked(CookedReadData::new(
                 modes,
-                READ_VIEWPORT_HEIGHT,
+                viewport_height,
                 ctrl_wakeup_mask,
                 &initial,
                 Some(history),
@@ -1267,7 +1380,8 @@ impl IApiRoutines for HostRoutines {
 
         // Nothing to finish yet: queue the read so the next record completes it.
         if let Some(echo) = echo.as_mut() {
-            echo.redisplay(&read.text(), read.cursor());
+            let popups = read.popup_lines();
+            echo.redisplay(&read.text(), read.cursor(), &popups);
         }
         let waiter = ConsoleReadWait {
             input: Rc::clone(input),
