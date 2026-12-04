@@ -44,7 +44,7 @@ use crate::console_abi::conmsgl2::{
     ConsoleSetTitleMsg, ConsoleSetWindowInfoMsg, ConsoleSetcpMsg, ConsoleWriteConsoleInputMsg,
     ConsoleWriteConsoleOutputMsg, ConsoleWriteConsoleOutputStringMsg,
 };
-use crate::console_abi::conmsgl3::ConsoleMsgBodyL3;
+use crate::console_abi::conmsgl3::{ConsoleCurrentFontMsg, ConsoleGetFontSizeMsg, ConsoleMsgBodyL3};
 use crate::device_comm::IDeviceComm;
 use crate::object_handle::ConsoleHandleData;
 
@@ -615,6 +615,34 @@ impl ApiMessage {
     pub fn generate_console_ctrl_event_mut(&mut self) -> &mut ConsoleCtrlEventMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l2.generate_console_ctrl_event }
+    }
+
+    /// The `GetConsoleFontSize` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_font_size(&self) -> ConsoleGetFontSizeMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_font_size }
+    }
+
+    /// The `GetConsoleFontSize` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_font_size_mut(&mut self) -> &mut ConsoleGetFontSizeMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_font_size }
+    }
+
+    /// The `GetCurrentConsoleFont` body.
+    #[allow(unsafe_code)]
+    pub fn get_current_console_font(&self) -> ConsoleCurrentFontMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_current_console_font }
+    }
+
+    /// The `GetCurrentConsoleFont` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_current_console_font_mut(&mut self) -> &mut ConsoleCurrentFontMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_current_console_font }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

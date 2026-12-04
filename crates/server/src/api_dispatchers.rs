@@ -23,7 +23,7 @@ use crate::console_abi::conmsgl1::Coord;
 #[cfg(all(windows, feature = "conhost"))]
 use crate::console_abi::conmsgl2::{CONSOLE_ASCII, CONSOLE_ATTRIBUTE, CONSOLE_FALSE_UNICODE, CONSOLE_REAL_UNICODE};
 use crate::console_abi::ntcon::{CONSOLE_READ_NOREMOVE, CONSOLE_READ_NOWAIT, CONSOLE_READ_VALID};
-use crate::console_abi::wincon::{CharInfo, SmallRect};
+use crate::console_abi::wincon::{CharInfo, LF_FACESIZE, SmallRect};
 use crate::console_object::ClientObject;
 use crate::input_record_wire;
 use crate::object_handle::{GENERIC_READ, GENERIC_WRITE};
@@ -63,6 +63,23 @@ pub struct ConsoleScreenBufferInfoEx {
     pub fullscreen_supported: bool,
     /// The 16 console colors.
     pub color_table: [u32; 16],
+}
+
+/// `CONSOLE_FONT_INFOEX`, as the host hands it over.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConsoleFontInfoEx {
+    /// `cbSize`, the structure size the client expects.
+    pub cb_size: u32,
+    /// `nFont`, the font's index.
+    pub font_index: u32,
+    /// `dwFontSize`, the cell size.
+    pub font_size: (i16, i16),
+    /// `FontFamily`.
+    pub font_family: u32,
+    /// `FontWeight`.
+    pub font_weight: u32,
+    /// `FaceName`.
+    pub face_name: [u16; LF_FACESIZE],
 }
 
 /// The host routines the dispatchers call, upstream's `IApiRoutines`.
@@ -396,6 +413,17 @@ pub trait IApiRoutines {
     /// Upstream reaches that console state from the dispatcher; the port keeps
     /// the list and the Ctrl flags with their owner, so the dispatcher forwards.
     fn generate_console_ctrl_event(&mut self, event: u32, process_group_id: u32) -> HResult;
+
+    /// `GetConsoleFontSizeImpl`. Writes the font's cell size.
+    fn get_console_font_size(&mut self, screen: &ScreenInformation, font_index: u32, size: &mut (i16, i16)) -> HResult;
+
+    /// `GetCurrentConsoleFontExImpl`. Fills the font description.
+    fn get_current_console_font(
+        &mut self,
+        screen: &ScreenInformation,
+        maximum_window: bool,
+        info: &mut ConsoleFontInfoEx,
+    ) -> HResult;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -1679,6 +1707,80 @@ pub fn server_generate_console_ctrl_event(
     )
 }
 
+/// `ServerGetConsoleFontSize`. Reads the font's cell size through the screen
+/// buffer's read access.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_font_size(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.get_console_font_size();
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_READ) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let mut size = (request.font_size.x, request.font_size.y);
+    let status = {
+        let screen = object.screen().borrow();
+        routines.get_console_font_size(&screen, request.font_index, &mut size)
+    };
+
+    message.get_console_font_size_mut().font_size = Coord { x: size.0, y: size.1 };
+
+    (status, false)
+}
+
+/// `ServerGetConsoleCurrentFont`. Fills the current font's description through
+/// the screen buffer's read access.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_current_console_font(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let request = message.get_current_console_font();
+
+    let Some(handle) = message.get_object_handle::<ClientObject>() else {
+        return (HResult::E_HANDLE, false);
+    };
+    // SAFETY: the driver carries the pointer this process created and does not
+    // hand it back until it is closed.
+    let handle = unsafe { &*handle.as_ptr() };
+
+    if !handle.allows(GENERIC_READ) {
+        return (HResult::E_ACCESSDENIED, false);
+    }
+    let object = match handle.output_object() {
+        Ok(object) => object,
+        Err(status) => return (status, false),
+    };
+
+    let mut info = ConsoleFontInfoEx::default();
+    let status = {
+        let screen = object.screen().borrow();
+        routines.get_current_console_font(&screen, request.maximum_window != 0, &mut info)
+    };
+
+    if status.is_success() {
+        let body = message.get_current_console_font_mut();
+        body.font_index = info.font_index;
+        body.font_size = Coord {
+            x: info.font_size.0,
+            y: info.font_size.1,
+        };
+        body.font_family = info.font_family;
+        body.font_weight = info.font_weight;
+        body.face_name = info.face_name;
+    }
+
+    (status, false)
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -1800,6 +1902,11 @@ mod tests {
         set_title_a: Option<Vec<u8>>,
         ctrl_event: Option<(u32, u32)>,
         ctrl_status: HResult,
+        font_index: Option<u32>,
+        font_size: (i16, i16),
+        font_info: ConsoleFontInfoEx,
+        font_maximum: Option<bool>,
+        font_read_status: HResult,
     }
 
     impl RecordingRoutines {
@@ -2263,6 +2370,23 @@ mod tests {
         fn generate_console_ctrl_event(&mut self, event: u32, process_group_id: u32) -> HResult {
             self.ctrl_event = Some((event, process_group_id));
             self.ctrl_status
+        }
+
+        fn get_console_font_size(&mut self, _: &ScreenInformation, font_index: u32, size: &mut (i16, i16)) -> HResult {
+            self.font_index = Some(font_index);
+            *size = self.font_size;
+            self.font_read_status
+        }
+
+        fn get_current_console_font(
+            &mut self,
+            _: &ScreenInformation,
+            maximum_window: bool,
+            info: &mut ConsoleFontInfoEx,
+        ) -> HResult {
+            self.font_maximum = Some(maximum_window);
+            *info = self.font_info;
+            self.font_read_status
         }
     }
 
@@ -3834,6 +3958,82 @@ mod tests {
 
         assert_eq!(status, HResult::E_INVALIDARG);
     }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_font_size_is_reported() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        message.get_console_font_size_mut().font_index = 2;
+        let mut routines = RecordingRoutines {
+            font_size: (8, 16),
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_font_size(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.font_index, Some(2));
+        assert_eq!(message.get_console_font_size().font_size, Coord { x: 8, y: 16 });
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_font_size_read_without_read_access_is_denied() {
+        let (_device, mut message) = output_message_with_process(GENERIC_WRITE, std::process::id(), &[]);
+        let mut routines = RecordingRoutines::default();
+
+        let (status, _) = server_get_console_font_size(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_ACCESSDENIED);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_current_font_is_reported() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        message.get_current_console_font_mut().maximum_window = 1;
+        let mut face_name = [0u16; LF_FACESIZE];
+        face_name[..8].copy_from_slice(&"Consolas".encode_utf16().collect::<Vec<_>>());
+        let mut routines = RecordingRoutines {
+            font_info: ConsoleFontInfoEx {
+                cb_size: 84,
+                font_index: 3,
+                font_size: (9, 18),
+                font_family: 54,
+                font_weight: 400,
+                face_name,
+            },
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_current_console_font(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(routines.font_maximum, Some(true));
+        let body = message.get_current_console_font();
+        assert_eq!(body.font_index, 3);
+        assert_eq!(body.font_size, Coord { x: 9, y: 18 });
+        assert_eq!(body.font_family, 54);
+        assert_eq!(body.font_weight, 400);
+        assert_eq!(&body.face_name[..8], &face_name[..8]);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn a_failed_current_font_leaves_the_body_zeroed() {
+        let (_device, mut message) = output_message_with_process(GENERIC_READ, std::process::id(), &[]);
+        let mut routines = RecordingRoutines {
+            font_read_status: HResult::E_FAIL,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_current_console_font(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::E_FAIL);
+        let body = message.get_current_console_font();
+        assert_eq!(body.font_index, 0);
+        assert_eq!(body.face_name, [0u16; LF_FACESIZE]);
+    }
 }
 
 #[cfg(all(test, windows, feature = "conhost"))]
@@ -4191,6 +4391,14 @@ mod read_tests {
         }
 
         fn generate_console_ctrl_event(&mut self, _: u32, _: u32) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_console_font_size(&mut self, _: &ScreenInformation, _: u32, _: &mut (i16, i16)) -> HResult {
+            HResult::S_OK
+        }
+
+        fn get_current_console_font(&mut self, _: &ScreenInformation, _: bool, _: &mut ConsoleFontInfoEx) -> HResult {
             HResult::S_OK
         }
     }

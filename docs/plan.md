@@ -1246,8 +1246,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
   wide read's discarded failure kept as upstream has it
 - [x] `ServerGenerateConsoleCtrlEvent` — the request forwarded to the host half,
   which owns the console's process list, its limiting group and the Ctrl flags
-- [ ] layer 3, `IoDispatchers`' connect/disconnect, and `Entrypoints` — what
-  remains
+- [x] layer 3's font reads — `GetConsoleFontSize` and `GetConsoleCurrentFont`,
+  with `ConsoleFontInfoEx` as the host `CONSOLE_FONT_INFOEX`
+- [ ] the rest of layer 3, `IoDispatchers`' connect/disconnect, and
+  `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction
 
