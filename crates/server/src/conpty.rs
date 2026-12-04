@@ -69,6 +69,8 @@ use crate::device_comm::IDeviceComm;
 #[cfg(feature = "conhost")]
 use crate::host_routines::HostRoutines;
 #[cfg(feature = "conhost")]
+use crate::paint_loop::VtPaint;
+#[cfg(feature = "conhost")]
 use crate::process_list::ConsoleProcessList;
 #[cfg(feature = "conhost")]
 use windows_sys::Win32::System::Threading::{CreateEventW, PROCESS_ALL_ACCESS};
@@ -750,8 +752,9 @@ fn run_in_process_host(
     // SAFETY: the handles were created or opened by this process and are moved
     // here once.
     let server = unsafe { OwnedHandle::from_raw_handle(server.0) };
-    // The pty pipe ends stay open for the session; the VT engine will use them.
-    let _input = unsafe { OwnedHandle::from_raw_handle(input.0) };
+    // The terminal reads the VT written to this half of the pty; the other half
+    // carries its keystrokes in.
+    let vt_output = unsafe { File::from_raw_handle(input.0) };
     let _output = unsafe { OwnedHandle::from_raw_handle(output.0) };
     let _signal = unsafe { OwnedHandle::from_raw_handle(signal.0) };
 
@@ -805,8 +808,9 @@ fn run_in_process_host(
     // upstream's `s_ConsoleDispatchTable` names a `Server*` dispatcher per row.
     let mut api = HostRoutines::with_console(Rc::clone(&console));
     let mut table = ApiTable::new(&mut api);
+    let mut paint = VtPaint::new(vt_output);
 
-    let _ = run(&device, &mut table, &mut io);
+    let _ = run(&device, &mut table, &mut io, &mut paint);
 }
 
 /// A real handle to this process for `Packed.host`. The pseudo-handle would mean
@@ -1428,7 +1432,7 @@ mod in_process_spike {
     use crate::console_abi::condrv::CdCreateObjectInformation;
     use crate::console_abi::conmsgl2::ConsoleCreateScreenBufferMsg;
     use crate::console_io::ConsoleIo;
-    use crate::console_loop::run;
+    use crate::console_loop::{NoPaint, run};
     use crate::console_object::{ClientObject, ConsoleOutputObject, ScreenBufferFactory};
     use crate::device_comm::IDeviceComm;
     use crate::io_dispatchers::IoHostRoutines;
@@ -1544,7 +1548,7 @@ mod in_process_spike {
             handoff: None,
         };
         let mut api = SpyApi { calls: spy };
-        let _ = run(&device, &mut api, &mut io);
+        let _ = run(&device, &mut api, &mut io, &mut NoPaint);
     }
 
     #[test]

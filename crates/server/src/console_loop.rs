@@ -36,9 +36,28 @@ pub enum IoLoopExit {
     Failed(HResult),
 }
 
+/// What the IO loop calls after each request, so the session's screen can be
+/// painted to the terminal.
+pub trait PaintSink {
+    /// Paints the session's current screen, if it changed.
+    fn paint(&mut self, io: &ConsoleIo<'_>);
+}
+
+/// A sink for a session with no terminal output of its own.
+pub struct NoPaint;
+
+impl PaintSink for NoPaint {
+    fn paint(&mut self, _io: &ConsoleIo<'_>) {}
+}
+
 /// `ConsoleIoThread`. Serves driver requests until one hands the session off or
 /// the driver goes away.
-pub fn run(device_comm: &Rc<dyn IDeviceComm>, api: &mut dyn ApiRoutines, io: &mut ConsoleIo<'_>) -> IoLoopExit {
+pub fn run(
+    device_comm: &Rc<dyn IDeviceComm>,
+    api: &mut dyn ApiRoutines,
+    io: &mut ConsoleIo<'_>,
+    paint: &mut dyn PaintSink,
+) -> IoLoopExit {
     let mut receive = ApiMessage::new(Rc::clone(device_comm));
 
     loop {
@@ -56,6 +75,10 @@ pub fn run(device_comm: &Rc<dyn IDeviceComm>, api: &mut dyn ApiRoutines, io: &mu
             reply.release_message_buffers();
             let _ = reply.complete_io();
         }
+
+        // The request may have changed the screen; give the terminal the result
+        // before blocking on the next read.
+        paint.paint(io);
 
         if let Some(success) = io.take_handoff() {
             return IoLoopExit::HandedOff(success);
@@ -216,7 +239,7 @@ mod tests {
             handoff: None,
         };
 
-        let exit = run(&dyn_device, &mut api, &mut io);
+        let exit = run(&dyn_device, &mut api, &mut io, &mut NoPaint);
 
         assert!(matches!(exit, IoLoopExit::Disconnected));
         assert_eq!(device.calls.get(), 2, "one request, then the disconnect");

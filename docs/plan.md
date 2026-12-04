@@ -1236,8 +1236,12 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/host/src/vt_sequences.rs` — the VT output engine's primitive
   sequences, ported from `src/renderer/vt/VtSequences.cpp`
 - [x] `crates/host/src/vt_engine.rs` — the frame engine's tracked cursor and
-  attributes and the `XtermEngine` cursor-move minimisation, with golden byte
-  tests; the invalid map, row diffs and image pass-through are still to come
+  attributes, the `XtermEngine` cursor-move minimisation, and the row painter
+  (trailing-space erasure, wrapped rows, the delayed EOL wrap), with golden
+  byte tests; the invalid map and image pass-through are still to come
+- [x] `crates/server/src/paint_loop.rs` — `VtPaint`, the output half of the
+  in-process session: after each served request it writes a VT frame to the
+  pty output pipe when the screen's mutation or cursor changed
 - [x] `ServerReadConsole` — payload exe-name/initial-character decoding, the
   `PROCESSED_INPUT` check and the Ctrl+Z rule, behind `conhost`
 - [x] `ServerGetConsoleInput` — the read flags, the reply capacity and the

@@ -15,6 +15,11 @@ use utils::Point;
 
 use crate::vt_sequences::VtSequences;
 
+/// Upstream's `ERASE_CHARACTER_STRING_LENGTH`: an erase-character plus a
+/// cursor-forward costs about eight bytes, so a shorter run of spaces is
+/// cheaper to print.
+const ERASE_CHARACTER_STRING_LENGTH: usize = 8;
+
 /// Tracks what the terminal has already been told and emits the minimum
 /// sequence needed to bring it up to date.
 #[derive(Debug, Clone)]
@@ -34,6 +39,11 @@ pub struct VtEngine {
     cursor_visible: bool,
     /// Whether the terminal is on the alternate buffer.
     using_alternate_buffer: bool,
+    /// The row whose last cell was written, so the terminal is in a soft wrap.
+    wrapped_row: Option<i32>,
+    /// Whether the last cell written was the last column, so the terminal's
+    /// wrap is pending.
+    delayed_eol_wrap: bool,
 }
 
 impl VtEngine {
@@ -51,6 +61,8 @@ impl VtEngine {
             deferred_cursor: None,
             cursor_visible: true,
             using_alternate_buffer: false,
+            wrapped_row: None,
+            delayed_eol_wrap: false,
         }
     }
 
@@ -200,7 +212,15 @@ impl VtEngine {
             if position == Point::new(0, 0) {
                 self.sequences.cursor_home();
             } else if position.x() == 0 && position.y() == self.last_text.y() + 1 {
-                self.sequences.write("\r\n");
+                // A wrapped previous row already leaves the terminal here, so
+                // emitting a newline would break the wrap.
+                if self.wrapped_row != Some(position.y() - 1) {
+                    self.sequences.write("\r\n");
+                }
+            } else if self.delayed_eol_wrap {
+                // A terminal in a pending wrap handles backspace and carriage
+                // return differently, so a full position is the only safe move.
+                self.sequences.cursor_position(position);
             } else if position.x() == 0 && position.y() == self.last_text.y() {
                 self.sequences.write("\r");
             } else if position.x() == self.last_text.x() && position.y() == self.last_text.y() + 1 {
@@ -216,32 +236,104 @@ impl VtEngine {
         }
 
         self.deferred_cursor = None;
+        self.wrapped_row = None;
+        self.delayed_eol_wrap = false;
     }
 
     /// Paints one row of text, moving the cursor first.
     ///
     /// `columns` is the display width of `text`; a wide glyph counts two, which
-    /// is why it is passed rather than measured from the string.
-    pub fn paint_line(&mut self, text: &str, columns: i32, position: Point) {
+    /// is why it is passed rather than measured from the string. `line_wrapped`
+    /// records that the row ends in a soft wrap, which a later cursor move must
+    /// not break.
+    ///
+    /// Ported from `_PaintUtf8BufferLine`: trailing spaces are erased with
+    /// `ECH` when that is cheaper than printing them, unless the row wrapped or
+    /// carries a visible attribute that `ECH` would not paint.
+    pub fn paint_line(&mut self, text: &str, columns: i32, position: Point, line_wrapped: bool) {
+        let characters: Vec<char> = text.chars().collect();
+        let non_space_length = characters
+            .iter()
+            .rposition(|character| *character != ' ')
+            .map_or(0, |index| index + 1);
+        let num_spaces = characters.len() - non_space_length;
+
+        let use_erase_char = num_spaces > ERASE_CHARACTER_STRING_LENGTH && !self.has_visual_attributes();
+        let remove_spaces = !line_wrapped && use_erase_char;
+        let text_length = if remove_spaces {
+            non_space_length
+        } else {
+            characters.len()
+        };
+        let columns_actual = if remove_spaces {
+            columns - i32::try_from(num_spaces).unwrap_or(i32::MAX)
+        } else {
+            columns
+        };
+
+        if text_length == 0 {
+            self.wrapped_row = None;
+        }
+
         self.move_cursor(position);
-        self.sequences.write(text);
-        self.last_text = Point::new(self.last_text.x() + columns, self.last_text.y());
+
+        let visible: String = characters[..text_length].iter().collect();
+        self.sequences.write(&visible);
+
+        if line_wrapped {
+            self.wrapped_row = Some(position.y());
+        }
+
+        if self.last_text.x() < self.last_viewport.right_exclusive() {
+            self.last_text = Point::new(self.last_text.x() + columns_actual, self.last_text.y());
+        }
+        if self.last_text.x() >= self.last_viewport.right_inclusive() {
+            self.delayed_eol_wrap = true;
+        }
+
+        if use_erase_char {
+            self.deferred_cursor = Some(Point::new(self.last_text.x() + num_spaces as i32, self.last_text.y()));
+            if self
+                .deferred_cursor
+                .is_some_and(|cursor| cursor.x() <= self.last_viewport.right_inclusive())
+            {
+                self.sequences.erase_character(num_spaces as i32);
+            } else if self.last_text.x() <= self.last_viewport.right_inclusive() {
+                self.sequences.erase_line();
+            }
+        }
+    }
+
+    /// Whether the attributes the terminal is drawing with would make an
+    /// `ECH` count as a change (it paints spaces, not decorations).
+    fn has_visual_attributes(&self) -> bool {
+        let attrs = self.last_attributes.get_attrs();
+        self.last_attributes.get_underline_style() != types::UnderlineStyle::NoUnderline
+            || attrs.contains(types::CharacterAttributes::ReverseVideo)
+            || attrs.contains(types::CharacterAttributes::CrossedOut)
+            || attrs.contains(types::CharacterAttributes::Invisible)
     }
 
     /// Paints one row of ASCII text, replacing anything above `0x7f` with `?`.
     ///
     /// This is `VtEngine::_PaintAsciiBufferLine`; the modern caller uses
     /// [`paint_line`](Self::paint_line), which writes UTF-8.
-    pub fn paint_ascii_line(&mut self, text: &str, columns: i32, position: Point) {
+    pub fn paint_ascii_line(&mut self, text: &str, columns: i32, position: Point, line_wrapped: bool) {
         let ascii: String = text
             .chars()
             .map(|character| if character.is_ascii() { character } else { '?' })
             .collect();
-        self.paint_line(&ascii, columns, position);
+        self.paint_line(&ascii, columns, position, line_wrapped);
     }
 
     /// Defers the cursor move until [`end_frame`](Self::end_frame).
     pub fn paint_cursor(&mut self, position: Point) {
+        // A pending wrap already leaves the terminal's cursor here; moving it
+        // would break the wrap the row relies on.
+        let cursor_in_deferred_wrap = position.x() + 1 == self.last_text.x() && position.y() == self.last_text.y();
+        if cursor_in_deferred_wrap && self.delayed_eol_wrap && self.wrapped_row.is_some() {
+            return;
+        }
         self.deferred_cursor = Some(position);
     }
 
@@ -355,8 +447,8 @@ mod tests {
     #[test]
     fn a_line_below_the_last_moves_with_a_newline() {
         let mut engine = VtEngine::new(viewport(80, 25));
-        engine.paint_line("hi", 2, Point::new(0, 0));
-        engine.paint_line("hi", 2, Point::new(0, 1));
+        engine.paint_line("hi", 2, Point::new(0, 0), false);
+        engine.paint_line("hi", 2, Point::new(0, 1), false);
 
         assert_eq!(frame(&mut engine), "hi\r\nhi");
     }
@@ -364,8 +456,8 @@ mod tests {
     #[test]
     fn a_forward_run_uses_cursor_forward() {
         let mut engine = VtEngine::new(viewport(80, 25));
-        engine.paint_line("a", 1, Point::new(0, 0));
-        engine.paint_line("b", 1, Point::new(5, 0));
+        engine.paint_line("a", 1, Point::new(0, 0), false);
+        engine.paint_line("b", 1, Point::new(5, 0), false);
 
         assert_eq!(frame(&mut engine), "a\x1b[4Cb");
     }
@@ -373,8 +465,8 @@ mod tests {
     #[test]
     fn a_step_back_uses_backspace() {
         let mut engine = VtEngine::new(viewport(80, 25));
-        engine.paint_line("ab", 2, Point::new(0, 0));
-        engine.paint_line("x", 1, Point::new(1, 0));
+        engine.paint_line("ab", 2, Point::new(0, 0), false);
+        engine.paint_line("x", 1, Point::new(1, 0), false);
 
         assert_eq!(frame(&mut engine), "ab\x08x");
     }
@@ -422,8 +514,35 @@ mod tests {
     #[test]
     fn an_ascii_line_replaces_wide_text() {
         let mut engine = VtEngine::new(viewport(80, 25));
-        engine.paint_ascii_line("a\u{4E2D}b", 4, Point::new(0, 0));
+        engine.paint_ascii_line("a\u{4E2D}b", 4, Point::new(0, 0), false);
 
         assert_eq!(frame(&mut engine), "a?b");
+    }
+
+    #[test]
+    fn a_wrapped_row_does_not_emit_a_newline() {
+        let mut engine = VtEngine::new(viewport(10, 25));
+        engine.paint_line("abc", 3, Point::new(0, 0), true);
+        engine.paint_line("def", 3, Point::new(0, 1), false);
+
+        assert_eq!(frame(&mut engine), "abcdef");
+    }
+
+    #[test]
+    fn a_cheap_trailing_space_run_is_erased() {
+        let mut engine = VtEngine::new(viewport(40, 25));
+        engine.paint_line("abc               ", 18, Point::new(0, 0), false);
+        assert_eq!(engine.frame(), b"abc\x1b[15X");
+
+        // The deferred cursor lands after the erased run.
+        assert_eq!(frame(&mut engine), "abc\x1b[15X\x1b[15C");
+    }
+
+    #[test]
+    fn a_short_trailing_space_run_is_printed() {
+        let mut engine = VtEngine::new(viewport(40, 25));
+        engine.paint_line("abc   ", 6, Point::new(0, 0), false);
+
+        assert_eq!(frame(&mut engine), "abc   ");
     }
 }

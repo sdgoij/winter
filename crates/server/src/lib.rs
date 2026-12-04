@@ -49,6 +49,8 @@
 //!   console host's IO loop drives (Windows, `conhost`)
 //! - [`console_loop`] — the IO loop itself: read a driver request, serve it and
 //!   complete it until a handoff or a disconnect (Windows, `conhost`)
+//! - [`paint_loop`] — `VtPaint`, which writes the console's screen to the pty
+//!   output after each served request (Windows, `conhost`)
 //! - [`console_defaults`] — the default settings, factory and IO providers the
 //!   in-process host runs with until the real pipeline is ported (Windows,
 //!   `conhost`)
@@ -93,6 +95,9 @@ pub mod entrypoints;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod host_routines;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod paint_loop;
 #[cfg(unix)]
 #[allow(unsafe_code)]
 mod posix_pty;

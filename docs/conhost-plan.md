@@ -185,9 +185,15 @@ order:
   and attributes, the `XtermEngine` cursor-move minimisation (home, CR, LF, BS,
   forward, CUP), deferred cursor, cursor visibility, alt buffer and viewport
   resize; golden byte tests per primitive.
-  - [ ] the invalid map and the row diffs (`paint.cpp`'s line painting).
+  - [x] the row painter (`_PaintUtf8BufferLine`): trailing-space erasure with
+    `ECH`, wrapped rows that suppress the newline, and the delayed EOL wrap.
+  - [ ] the invalid map (a frame currently repaints every row).
   - [ ] image pass-through (DCS/APC verbatim).
-- [ ] Paint loop: on a change, emit the minimal VT frame to the output pipe.
+- [x] Paint loop: `server::paint_loop::VtPaint` writes a frame after each served
+  request when the screen's mutation or cursor changed, directly to the pty
+  output pipe.
+- [ ] Paint loop follow-up: replace the mutation-triggered full repaint with the
+  invalid map, and pass the truly minimal frame.
 - **Exit:** golden byte tests per primitive; a sixel/kitty sequence reaches the
   pipe intact (the ADR 055 requirement).
 
