@@ -44,6 +44,12 @@ const SGR_DRAG: VTInt = 32;
 /// `GetDoubleClickTime` normally reports.
 const DEFAULT_DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 
+/// The cap for an APC string arriving from the terminal.
+///
+/// A kitty reply is small; the cap only keeps a broken stream from growing
+/// without bound.
+const MAX_APC_LENGTH: usize = 64 * 1024;
+
 /// Turns parsed input sequences into console input records.
 pub struct InputStateMachineEngine {
     dispatch: Box<dyn IInteractDispatch>,
@@ -58,6 +64,11 @@ pub struct InputStateMachineEngine {
     last_mouse_click_button: Option<VTInt>,
     pending_text: Utf8Decoder,
     scratch: Vec<char>,
+    /// The payload of an APC string from the terminal, until its `ST`.
+    ///
+    /// A terminal's answer to a kitty graphics query arrives this way, and the
+    /// client reads it as input, so it is passed through unchanged.
+    apc: Vec<u8>,
 }
 
 impl InputStateMachineEngine {
@@ -83,6 +94,7 @@ impl InputStateMachineEngine {
             last_mouse_click_button: None,
             pending_text: Utf8Decoder::new(),
             scratch: Vec::new(),
+            apc: Vec::new(),
         }
     }
 
@@ -562,6 +574,37 @@ impl IStateMachineEngine for InputStateMachineEngine {
         None
     }
 
+    fn action_apc_start(&mut self) {
+        self.flush_text();
+        self.apc.clear();
+    }
+
+    fn action_apc(&mut self, ch: u8) {
+        if self.apc.len() < MAX_APC_LENGTH {
+            self.apc.push(ch);
+        }
+    }
+
+    fn action_apc_bytes(&mut self, bytes: &[u8]) {
+        let room = MAX_APC_LENGTH.saturating_sub(self.apc.len());
+        self.apc.extend_from_slice(&bytes[..bytes.len().min(room)]);
+    }
+
+    fn action_apc_end(&mut self) {
+        if self.apc.is_empty() {
+            return;
+        }
+        // The terminal's answer to a kitty graphics query arrives as an APC.
+        // The application reads it from its input, so rebuild the whole
+        // sequence, introducer and terminator included, and write it through.
+        let mut reply = String::with_capacity(self.apc.len() + 4);
+        reply.push_str("\x1b_");
+        reply.push_str(&String::from_utf8_lossy(&self.apc));
+        reply.push_str("\x1b\\");
+        self.dispatch.write_string_raw(&reply);
+        self.apc.clear();
+    }
+
     fn action_osc_dispatch(&mut self, _parameter: i32, _string: &[u8]) -> bool {
         self.flush_text();
         // OSC on the input stream is only ever a response to a query, so it is
@@ -737,6 +780,7 @@ mod tests {
         cursor: RefCell<Vec<(VTInt, VTInt)>>,
         focus: RefCell<Vec<bool>>,
         attributes: RefCell<Vec<DeviceAttributes>>,
+        raw: RefCell<Vec<String>>,
     }
 
     impl Capture {
@@ -786,7 +830,9 @@ mod tests {
 
         fn write_string(&self, _string: &str) {}
 
-        fn write_string_raw(&self, _string: &str) {}
+        fn write_string_raw(&self, string: &str) {
+            self.capture.raw.borrow_mut().push(string.to_owned());
+        }
 
         fn window_manipulation(&self, _function: WindowManipulationType, _parameter1: VTInt, _parameter2: VTInt) {}
 
@@ -810,6 +856,23 @@ mod tests {
             vt_input,
         }));
         (capture, StateMachine::new(engine))
+    }
+
+    #[test]
+    fn a_terminal_apc_is_passed_through_verbatim() {
+        let (capture, mut machine) = machine(true);
+        machine.process_string(b"\x1b_Gi=31;OK\x1b\\");
+
+        assert_eq!(capture.raw.borrow().as_slice(), ["\x1b_Gi=31;OK\x1b\\"]);
+    }
+
+    #[test]
+    fn an_apc_split_across_reads_is_joined() {
+        let (capture, mut machine) = machine(true);
+        machine.process_string(b"\x1b_Gi=31");
+        machine.process_string(b";OK\x1b\\");
+
+        assert_eq!(capture.raw.borrow().as_slice(), ["\x1b_Gi=31;OK\x1b\\"]);
     }
 
     #[test]
