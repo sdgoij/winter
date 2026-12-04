@@ -15,6 +15,7 @@
 //! Windows only, behind the `conhost` feature (ADR 097).
 
 use core::ffi::c_void;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use host::console_arguments::ConsoleArguments;
@@ -55,7 +56,7 @@ pub struct ConsoleIo<'a> {
     /// `globals.defaultTerminalMarkerCheckRequired`.
     pub default_terminal_marker_check_required: bool,
     /// The console the session serves.
-    pub console: &'a mut ConsoleInformation,
+    pub console: Rc<RefCell<ConsoleInformation>>,
     /// The console's current input object, once created.
     pub current_input: Option<Rc<ConsoleInputObject>>,
     /// The console's current output object, once created.
@@ -89,6 +90,7 @@ impl IoRoutines for ConsoleIo<'_> {
     }
 
     fn console_handle_connection_request<'message>(&mut self, message: &'message mut ApiMessage) -> IoReply<'message> {
+        let mut console = self.console.borrow_mut();
         let mut context = ConnectionContext {
             processes: &mut *self.processes,
             device_comm: self.device_comm,
@@ -100,7 +102,7 @@ impl IoRoutines for ConsoleIo<'_> {
             handoff_target: self.handoff_target,
             delegation_pair: self.delegation_pair,
             default_terminal_marker_check_required: self.default_terminal_marker_check_required,
-            console: &mut *self.console,
+            console: &mut console,
         };
 
         match io_dispatchers::console_handle_connection_request(&mut context, message) {
@@ -199,7 +201,7 @@ mod tests {
     fn a_fresh_console_io_has_no_handoff_and_closes_a_null_object() {
         let device = Rc::new(TestDevice::default());
         let mut processes = ConsoleProcessList::<ClientObject>::new();
-        let mut console = ConsoleInformation::new();
+        let console = Rc::new(RefCell::new(ConsoleInformation::new()));
         let mut settings = NoSettings;
         let mut factory = NoFactory;
         let mut host = NoHost;
@@ -218,7 +220,7 @@ mod tests {
             handoff_target: false,
             delegation_pair: DelegationPair::DEFAULT,
             default_terminal_marker_check_required: false,
-            console: &mut console,
+            console: Rc::clone(&console),
             current_input: None,
             current_output: None,
             screen_buffers: &mut factory,

@@ -69,6 +69,7 @@ mod tests {
 
     use core::cell::Cell;
     use core::ffi::c_void;
+    use std::cell::RefCell;
 
     use host::console_arguments::ConsoleArguments;
     use host::console_information::ConsoleInformation;
@@ -189,7 +190,7 @@ mod tests {
         let dyn_device: Rc<dyn IDeviceComm> = device.clone();
 
         let mut processes = ConsoleProcessList::<ClientObject>::new();
-        let mut console = ConsoleInformation::new();
+        let console = Rc::new(RefCell::new(ConsoleInformation::new()));
         let mut settings = NoSettings;
         let mut factory = NoFactory;
         let mut host = NoHost;
@@ -207,7 +208,7 @@ mod tests {
             handoff_target: false,
             delegation_pair: DelegationPair::DEFAULT,
             default_terminal_marker_check_required: false,
-            console: &mut console,
+            console: Rc::clone(&console),
             current_input: None,
             current_output: None,
             screen_buffers: &mut factory,

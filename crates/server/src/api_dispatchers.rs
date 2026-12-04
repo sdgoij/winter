@@ -8,8 +8,9 @@
 //!
 //! This slice ports the startup, write and input-read routines. A read that
 //! cannot be served immediately is queued with the input buffer's shared
-//! handle, so a later `WriteConsoleInput` can complete it; `ReadConsole`'s
-//! cooked/raw path lands with its read-data waiter.
+//! handle and its edit state, so a later `WriteConsoleInput` can complete it.
+//! The same `Rc<RefCell<ConsoleInformation>>` is shared with the IO loop, so a
+//! cooked read records into the console's own history.
 
 use core::ffi::c_void;
 use std::cell::RefCell;
@@ -142,7 +143,7 @@ pub trait IApiRoutines {
     #[allow(clippy::too_many_arguments)]
     fn read_console(
         &mut self,
-        input: &mut InputBuffer,
+        input: &Rc<RefCell<InputBuffer>>,
         message: &mut ApiMessage,
         initial_data: &[u16],
         exe_name: &[u16],
@@ -683,7 +684,6 @@ pub fn server_read_console(routines: &mut dyn IApiRoutines, message: &mut ApiMes
     };
     let client = process.as_ptr().cast::<c_void>();
 
-    let mut input = object.buffer().borrow_mut();
     let Some(read_handle) = handle.client_input_mut() else {
         return (HResult::E_NOT_VALID_STATE, false);
     };
@@ -691,7 +691,7 @@ pub fn server_read_console(routines: &mut dyn IApiRoutines, message: &mut ApiMes
     let mut control_key_state = request.control_key_state;
     let mut bytes_written = 0usize;
     let result = routines.read_console(
-        &mut input,
+        object.buffer(),
         message,
         &initial_data,
         &exe_name,
@@ -702,7 +702,6 @@ pub fn server_read_console(routines: &mut dyn IApiRoutines, message: &mut ApiMes
         &mut control_key_state,
         &mut bytes_written,
     );
-    drop(input);
 
     {
         let body = message.read_console_mut();
@@ -2695,7 +2694,7 @@ mod tests {
 
         fn read_console(
             &mut self,
-            _: &mut InputBuffer,
+            _: &Rc<RefCell<InputBuffer>>,
             message: &mut ApiMessage,
             initial_data: &[u16],
             exe_name: &[u16],
@@ -5635,7 +5634,7 @@ mod read_tests {
 
         fn read_console(
             &mut self,
-            _: &mut InputBuffer,
+            _: &Rc<RefCell<InputBuffer>>,
             message: &mut ApiMessage,
             initial_data: &[u16],
             exe_name: &[u16],

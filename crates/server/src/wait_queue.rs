@@ -140,6 +140,7 @@ mod tests {
 
         fn notify(
             &mut self,
+            _: &mut ApiMessage,
             reason: WaitTerminationReason,
             is_unicode: bool,
             num_bytes: &mut usize,

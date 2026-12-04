@@ -5,7 +5,9 @@
 //! hooks; a portable host keys the list by application name and leaves its
 //! lifecycle to the owner, so this module is the ring and the list.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 /// The number of commands a host keeps per application by default.
 pub const DEFAULT_MAX_COMMANDS: i32 = 50;
@@ -295,7 +297,7 @@ impl CommandHistory {
 /// The host's histories, one per application.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommandHistoryList {
-    histories: Vec<CommandHistory>,
+    histories: Vec<Rc<RefCell<CommandHistory>>>,
 }
 
 impl CommandHistoryList {
@@ -305,31 +307,32 @@ impl CommandHistoryList {
     }
 
     /// Returns the history for `app_name`, creating it if it is new.
-    pub fn find_or_create(&mut self, app_name: &str, max_commands: i32) -> &mut CommandHistory {
+    pub fn find_or_create(&mut self, app_name: &str, max_commands: i32) -> Rc<RefCell<CommandHistory>> {
         if let Some(index) = self
             .histories
             .iter()
-            .position(|history| history.app_name_matches(app_name))
+            .position(|history| history.borrow().app_name_matches(app_name))
         {
-            return &mut self.histories[index];
+            return Rc::clone(&self.histories[index]);
         }
 
-        self.histories.push(CommandHistory::new(app_name, max_commands));
-        let index = self.histories.len() - 1;
-        &mut self.histories[index]
+        let history = Rc::new(RefCell::new(CommandHistory::new(app_name, max_commands)));
+        self.histories.push(Rc::clone(&history));
+        history
     }
 
     /// Resizes every history.
     pub fn resize_all(&mut self, max_commands: i32) {
-        for history in &mut self.histories {
-            history.realloc(max_commands);
+        for history in &self.histories {
+            history.borrow_mut().realloc(max_commands);
         }
     }
 
     /// Resizes the histories of one application, as upstream's
     /// `s_ReallocExeToFront` does for the process in front.
     pub fn realloc_exe_to_front(&mut self, app_name: &str, max_commands: i32) {
-        for history in &mut self.histories {
+        for history in &self.histories {
+            let mut history = history.borrow_mut();
             if history.app_name_matches(app_name) {
                 history.realloc(max_commands);
             }
@@ -338,8 +341,8 @@ impl CommandHistoryList {
 
     /// Empties every history.
     pub fn empty_all(&mut self) {
-        for history in &mut self.histories {
-            history.empty();
+        for history in &self.histories {
+            history.borrow_mut().empty();
         }
     }
 
@@ -534,17 +537,19 @@ mod tests {
     #[test]
     fn the_list_keeps_one_history_per_application() {
         let mut list = CommandHistoryList::new();
-        list.find_or_create("cmd.exe", 5).add("dir", false);
+        list.find_or_create("cmd.exe", 5).borrow_mut().add("dir", false);
 
         // The comparison ignores case.
         let history = list.find_or_create("CMD.EXE", 5);
-        assert_eq!(history.len(), 1);
+        assert_eq!(history.borrow().len(), 1);
 
-        list.find_or_create("powershell.exe", 5).add("Get-ChildItem", false);
+        list.find_or_create("powershell.exe", 5)
+            .borrow_mut()
+            .add("Get-ChildItem", false);
         assert_eq!(list.len(), 2);
 
         list.empty_all();
-        assert!(list.find_or_create("cmd.exe", 5).is_empty());
-        assert!(list.find_or_create("powershell.exe", 5).is_empty());
+        assert!(list.find_or_create("cmd.exe", 5).borrow().is_empty());
+        assert!(list.find_or_create("powershell.exe", 5).borrow().is_empty());
     }
 }

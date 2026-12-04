@@ -7,6 +7,8 @@
 //! `unsafe` is confined to this module by the allow on its declaration in
 //! `lib.rs`.
 
+#[cfg(feature = "conhost")]
+use std::cell::RefCell;
 use std::ffi::{OsStr, OsString, c_void};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -774,7 +776,7 @@ fn run_in_process_host(
     let _ = ready.send(true);
 
     let mut processes = ConsoleProcessList::<ClientObject>::new();
-    let mut console = ConsoleInformation::new();
+    let console = Rc::new(RefCell::new(ConsoleInformation::new()));
     let mut settings = DefaultSettings;
     let mut screen_buffers = NoScreenBuffers;
     let mut io_host = NoIoHost;
@@ -792,7 +794,7 @@ fn run_in_process_host(
         handoff_target: false,
         delegation_pair: DelegationPair::DEFAULT,
         default_terminal_marker_check_required: false,
-        console: &mut console,
+        console: Rc::clone(&console),
         current_input: None,
         current_output: None,
         screen_buffers: &mut screen_buffers,
@@ -801,7 +803,7 @@ fn run_in_process_host(
     };
     // The sorter's entries are bound to the host routines here, the way
     // upstream's `s_ConsoleDispatchTable` names a `Server*` dispatcher per row.
-    let mut api = HostRoutines::new();
+    let mut api = HostRoutines::with_console(Rc::clone(&console));
     let mut table = ApiTable::new(&mut api);
 
     let _ = run(&device, &mut table, &mut io);
@@ -1408,6 +1410,7 @@ $s.Flush()
 mod in_process_spike {
     use super::*;
 
+    use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -1515,7 +1518,7 @@ mod in_process_spike {
         let _ = ready.send(());
 
         let mut processes = ConsoleProcessList::<ClientObject>::new();
-        let mut console = ConsoleInformation::new();
+        let console = Rc::new(RefCell::new(ConsoleInformation::new()));
         let mut settings = NoSettings;
         let mut factory = NoFactory;
         let mut io_host = NoIoHost;
@@ -1533,7 +1536,7 @@ mod in_process_spike {
             handoff_target: false,
             delegation_pair: DelegationPair::DEFAULT,
             default_terminal_marker_check_required: false,
-            console: &mut console,
+            console: Rc::clone(&console),
             current_input: None,
             current_output: None,
             screen_buffers: &mut factory,

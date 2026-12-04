@@ -1,16 +1,18 @@
 //! `COOKED_READ_DATA` — the line editor behind a cooked read.
 //!
 //! Ported from `src/host/readDataCooked.cpp`. Upstream also owns the pager that
-//! paints the line by emitting VT, the drawing half of the four history
-//! popups, and the `ReadData` / `IWaitRoutine` completion path. Painting belongs
-//! to the screen layer and the wait path to `server` (Phase 7); this module is
-//! the model they drive: the edit line, the popups' state and input handling,
-//! the alias expansion of a finished line (`alias.cpp`), and the text the read
-//! hands back.
+//! paints the line by emitting VT and the drawing half of the four history
+//! popups. Painting belongs to the screen layer; this module is the model the
+//! server's read waiter drives: the edit line, the popups' state and input
+//! handling, the alias expansion of a finished line (`alias.cpp`), and the text
+//! the read hands back.
 //!
 //! The key classification is ported from `IsCommandLineEditingKey` and
 //! `IsCommandLinePopupKey` in `_stream.cpp`, which is what `GetChar` uses to
 //! decide whether a key record is a character or an editing action.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::alias::AliasTable;
 use crate::cmdline::delimiter_class;
@@ -103,7 +105,7 @@ pub struct CookedReadData<'a> {
     state: State,
     ctrl_wakeup_mask: u32,
     control_key_state: ControlKeyState,
-    history: Option<&'a mut CommandHistory>,
+    history: Option<Rc<RefCell<CommandHistory>>>,
     aliases: Option<&'a AliasTable>,
     exe_name: String,
     popups: Vec<Popup>,
@@ -126,7 +128,7 @@ impl<'a> CookedReadData<'a> {
         viewport_height: i32,
         ctrl_wakeup_mask: u32,
         initial: &str,
-        history: Option<&'a mut CommandHistory>,
+        history: Option<Rc<RefCell<CommandHistory>>>,
     ) -> Self {
         let mut this = Self {
             buffer: Vec::new(),
@@ -394,28 +396,40 @@ impl<'a> CookedReadData<'a> {
                 }
             }
             VK_UP | VK_F5 => {
-                if self.history.as_ref().is_some_and(|history| !history.at_first_command())
+                if self
+                    .history
+                    .as_ref()
+                    .is_some_and(|history| !history.borrow().at_first_command())
                     && let Some(command) = self.retrieve(SearchDirection::Previous)
                 {
                     self.replace_all(&command);
                 }
             }
             VK_DOWN => {
-                if self.history.as_ref().is_some_and(|history| !history.at_last_command())
+                if self
+                    .history
+                    .as_ref()
+                    .is_some_and(|history| !history.borrow().at_last_command())
                     && let Some(command) = self.retrieve(SearchDirection::Next)
                 {
                     self.replace_all(&command);
                 }
             }
             VK_PRIOR => {
-                if self.history.as_ref().is_some_and(|history| !history.at_first_command())
+                if self
+                    .history
+                    .as_ref()
+                    .is_some_and(|history| !history.borrow().at_first_command())
                     && let Some(command) = self.retrieve_nth(0)
                 {
                     self.replace_all(&command);
                 }
             }
             VK_NEXT => {
-                if self.history.as_ref().is_some_and(|history| !history.at_last_command())
+                if self
+                    .history
+                    .as_ref()
+                    .is_some_and(|history| !history.borrow().at_last_command())
                     && let Some(command) = self.retrieve_nth(Index::MAX)
                 {
                     self.replace_all(&command);
@@ -441,19 +455,24 @@ impl<'a> CookedReadData<'a> {
             }
             VK_F7 => {
                 if !ctrl && !alt {
-                    if self.history.as_ref().is_some_and(|history| !history.is_empty()) {
+                    if self
+                        .history
+                        .as_ref()
+                        .is_some_and(|history| !history.borrow().is_empty())
+                    {
                         self.popup_push(PopupKind::CommandList);
                     }
-                } else if alt && let Some(history) = self.history.as_mut() {
-                    history.empty();
+                } else if alt && let Some(history) = self.history.as_ref() {
+                    history.borrow_mut().empty();
                 }
             }
             VK_F8 => {
                 if self.history.is_some() {
                     let cursor = self.cursor;
                     let prefix: String = self.buffer[..cursor].iter().collect();
-                    let start = self.history.as_deref().map_or(-1, CommandHistory::last_displayed);
-                    let found = self.history.as_mut().and_then(|history| {
+                    let found = self.history.as_ref().and_then(|history| {
+                        let mut history = history.borrow_mut();
+                        let start = history.last_displayed();
                         let (found, index) = history.find_matching(&prefix, start, false, false);
                         found.then_some(index)
                     });
@@ -466,7 +485,11 @@ impl<'a> CookedReadData<'a> {
                 }
             }
             VK_F9 => {
-                if self.history.as_ref().is_some_and(|history| !history.is_empty()) {
+                if self
+                    .history
+                    .as_ref()
+                    .is_some_and(|history| !history.borrow().is_empty())
+                {
                     self.popup_push(PopupKind::CommandNumber);
                 }
             }
@@ -487,8 +510,8 @@ impl<'a> CookedReadData<'a> {
             // history therefore holds the alias name, not its expansion.
             let mut expansion = None;
             if self.echo_input {
-                if let Some(history) = self.history.as_mut() {
-                    history.add(&text, false);
+                if let Some(history) = self.history.as_ref() {
+                    history.borrow_mut().add(&text, false);
                 }
                 if let Some(aliases) = self.aliases {
                     expansion = aliases.expand(&text, &self.exe_name);
@@ -550,14 +573,16 @@ impl<'a> CookedReadData<'a> {
 
     fn retrieve(&mut self, direction: SearchDirection) -> Option<Vec<char>> {
         self.history
-            .as_mut()?
+            .as_ref()?
+            .borrow_mut()
             .retrieve(direction)
             .map(|command| command.chars().collect())
     }
 
     fn retrieve_nth(&mut self, index: Index) -> Option<Vec<char>> {
         self.history
-            .as_mut()?
+            .as_ref()?
+            .borrow_mut()
             .retrieve_nth(index)
             .map(|command| command.chars().collect())
     }
@@ -565,6 +590,7 @@ impl<'a> CookedReadData<'a> {
     fn last_command(&self) -> Option<Vec<char>> {
         self.history
             .as_ref()?
+            .borrow()
             .last_command()
             .map(|command| command.chars().collect())
     }
@@ -621,7 +647,7 @@ impl<'a> CookedReadData<'a> {
     /// Returns the number of rows the command list shows: half the viewport,
     /// at least one and at most twenty, and no more than the history.
     fn popup_height(&self) -> i32 {
-        let history_len = self.history.as_ref().map_or(0, |history| history.len() as i32);
+        let history_len = self.history.as_ref().map_or(0, |history| history.borrow().len() as i32);
         let half_viewport = (self.viewport_height / 2 - 1).clamp(1, 20);
         history_len.min(half_viewport)
     }
@@ -633,7 +659,10 @@ impl<'a> CookedReadData<'a> {
             PopupKind::CommandNumber => Popup::CommandNumber { digits: Vec::new() },
             PopupKind::CommandList => Popup::CommandList {
                 top: -1,
-                selected: self.history.as_deref().map_or(-1, CommandHistory::last_displayed),
+                selected: self
+                    .history
+                    .as_ref()
+                    .map_or(-1, |history| history.borrow().last_displayed()),
                 height: self.popup_height(),
             },
         };
@@ -728,10 +757,10 @@ impl<'a> CookedReadData<'a> {
                         return;
                     }
                     VK_DELETE => {
-                        if let Some(history) = self.history.as_mut() {
-                            history.remove(selected);
+                        if let Some(history) = self.history.as_ref() {
+                            history.borrow_mut().remove(selected);
                         }
-                        if self.history.as_deref().is_some_and(CommandHistory::is_empty) {
+                        if self.history.as_ref().is_some_and(|history| history.borrow().is_empty()) {
                             return;
                         }
                     }
@@ -743,17 +772,17 @@ impl<'a> CookedReadData<'a> {
                     }
                     VK_UP => {
                         if modifiers.shift
-                            && let Some(history) = self.history.as_mut()
+                            && let Some(history) = self.history.as_ref()
                         {
-                            history.swap(selected, selected - 1);
+                            history.borrow_mut().swap(selected, selected - 1);
                         }
                         selected -= 1;
                     }
                     VK_DOWN => {
                         if modifiers.shift
-                            && let Some(history) = self.history.as_mut()
+                            && let Some(history) = self.history.as_ref()
                         {
-                            history.swap(selected, selected + 1);
+                            history.borrow_mut().swap(selected, selected + 1);
                         }
                         selected += 1;
                     }
@@ -767,7 +796,7 @@ impl<'a> CookedReadData<'a> {
                 // The drawing path clamps the selection into the ring and
                 // updates the height it measured; without a drawing path the
                 // input handler has to.
-                let history_len = self.history.as_ref().map_or(0, |history| history.len() as i32);
+                let history_len = self.history.as_ref().map_or(0, |history| history.borrow().len() as i32);
                 if history_len > 0 {
                     selected = selected.clamp(0, history_len - 1);
                 }
@@ -895,12 +924,12 @@ mod tests {
     use super::*;
     use types::FocusEventRecord;
 
-    fn history(commands: &[&str]) -> CommandHistory {
-        let mut history = CommandHistory::new("cmd.exe", 50);
+    fn history(commands: &[&str]) -> Rc<RefCell<CommandHistory>> {
+        let mut list = CommandHistory::new("cmd.exe", 50);
         for command in commands {
-            history.add(command, false);
+            list.add(command, false);
         }
-        history
+        Rc::new(RefCell::new(list))
     }
 
     fn ctrl() -> ControlKeyState {
@@ -917,7 +946,7 @@ mod tests {
         }
     }
 
-    fn cooked(history: Option<&mut CommandHistory>) -> CookedReadData<'_> {
+    fn cooked(history: Option<Rc<RefCell<CommandHistory>>>) -> CookedReadData<'static> {
         CookedReadData::new(InputMode::new_console(), 24, 0, "", history)
     }
 
@@ -1091,9 +1120,9 @@ mod tests {
 
     #[test]
     fn carriage_return_finishes_with_crlf_and_records_the_command() {
-        let mut history = CommandHistory::new("cmd.exe", 50);
+        let history = Rc::new(RefCell::new(CommandHistory::new("cmd.exe", 50)));
         {
-            let mut read = cooked(Some(&mut history));
+            let mut read = cooked(Some(history.clone()));
             let mut input = InputBuffer::new();
             input.write_text("dir");
             input.write(key(types::virtual_key::VK_RETURN, '\r', ControlKeyState::default()));
@@ -1102,7 +1131,7 @@ mod tests {
             assert_eq!(output.text, "dir\r\n");
         }
 
-        assert_eq!(history.commands().collect::<Vec<_>>(), ["dir"]);
+        assert_eq!(history.borrow().commands().collect::<Vec<_>>(), ["dir"]);
     }
 
     #[test]
@@ -1119,14 +1148,14 @@ mod tests {
     #[test]
     fn echo_off_does_not_record_the_command() {
         let modes = InputMode::new_console().without(InputMode::ECHO);
-        let mut history = CommandHistory::new("cmd.exe", 50);
+        let history = Rc::new(RefCell::new(CommandHistory::new("cmd.exe", 50)));
         {
-            let mut read = CookedReadData::new(modes, 24, 0, "", Some(&mut history));
+            let mut read = CookedReadData::new(modes, 24, 0, "", Some(history.clone()));
             type_text(&mut read, "dir");
             read.handle_char('\r', ControlKeyState::default());
         }
 
-        assert!(history.is_empty());
+        assert!(history.borrow().is_empty());
     }
 
     #[test]
@@ -1146,8 +1175,8 @@ mod tests {
 
     #[test]
     fn up_and_down_recall_history() {
-        let mut history = history(&["echo hello", "dir"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["echo hello", "dir"]);
+        let mut read = cooked(Some(history.clone()));
 
         read.handle_vkey(VK_UP, ControlKeyState::default());
         assert_eq!(read.text(), "dir");
@@ -1159,8 +1188,8 @@ mod tests {
 
     #[test]
     fn page_up_and_down_jump_to_the_ends() {
-        let mut history = history(&["a", "b", "c"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["a", "b", "c"]);
+        let mut read = cooked(Some(history.clone()));
 
         read.handle_vkey(VK_PRIOR, ControlKeyState::default());
         assert_eq!(read.text(), "a");
@@ -1170,8 +1199,8 @@ mod tests {
 
     #[test]
     fn right_at_the_end_appends_one_grapheme_per_press() {
-        let mut history = history(&["echo hello"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["echo hello"]);
+        let mut read = cooked(Some(history.clone()));
 
         for _ in 0..3 {
             read.handle_vkey(VK_RIGHT, ControlKeyState::default());
@@ -1181,8 +1210,8 @@ mod tests {
 
     #[test]
     fn f3_copies_the_rest_of_the_command() {
-        let mut history = history(&["dir"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["dir"]);
+        let mut read = cooked(Some(history.clone()));
         type_text(&mut read, "X");
         read.handle_vkey(VK_F3, ControlKeyState::default());
         assert_eq!(read.text(), "Xir");
@@ -1190,8 +1219,8 @@ mod tests {
 
     #[test]
     fn f8_finds_a_matching_prefix_and_keeps_the_cursor() {
-        let mut history = history(&["make", "git status", "make test"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["make", "git status", "make test"]);
+        let mut read = cooked(Some(history.clone()));
         type_text(&mut read, "make");
         read.handle_vkey(VK_F8, ControlKeyState::default());
         assert_eq!(read.text(), "make test");
@@ -1200,8 +1229,8 @@ mod tests {
 
     #[test]
     fn f2_copies_up_to_a_character() {
-        let mut history = history(&["echo hello"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["echo hello"]);
+        let mut read = cooked(Some(history.clone()));
         type_text(&mut read, "ab");
         read.handle_vkey(VK_F2, ControlKeyState::default());
         assert!(read.presenting_popup());
@@ -1213,8 +1242,8 @@ mod tests {
 
     #[test]
     fn f2_escape_leaves_the_line_alone() {
-        let mut history = history(&["echo hello"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["echo hello"]);
+        let mut read = cooked(Some(history.clone()));
         type_text(&mut read, "ab");
         read.handle_vkey(VK_F2, ControlKeyState::default());
         press(&mut read, VK_ESCAPE, ControlKeyState::default());
@@ -1234,8 +1263,8 @@ mod tests {
 
     #[test]
     fn f7_opens_a_command_list_at_the_displayed_command() {
-        let mut history = history(&["a", "b", "c"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["a", "b", "c"]);
+        let mut read = cooked(Some(history.clone()));
         read.handle_vkey(VK_F7, ControlKeyState::default());
 
         assert!(read.presenting_popup());
@@ -1246,8 +1275,8 @@ mod tests {
     fn the_command_list_height_is_half_the_viewport() {
         let commands: Vec<String> = (0..30).map(|index| index.to_string()).collect();
         let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
-        let mut history = history(&commands);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&commands);
+        let mut read = cooked(Some(history.clone()));
         read.handle_vkey(VK_F7, ControlKeyState::default());
 
         let Some(Popup::CommandList { height, .. }) = read.popups().last() else {
@@ -1259,8 +1288,8 @@ mod tests {
 
     #[test]
     fn up_and_down_move_the_command_list_selection() {
-        let mut history = history(&["a", "b", "c"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["a", "b", "c"]);
+        let mut read = cooked(Some(history.clone()));
         read.handle_vkey(VK_F7, ControlKeyState::default());
 
         press(&mut read, VK_UP, ControlKeyState::default());
@@ -1276,33 +1305,33 @@ mod tests {
 
     #[test]
     fn shift_up_swaps_the_selected_command_with_its_neighbour() {
-        let mut history = history(&["a", "b", "c"]);
+        let history = history(&["a", "b", "c"]);
         {
-            let mut read = cooked(Some(&mut history));
+            let mut read = cooked(Some(history.clone()));
             read.handle_vkey(VK_F7, ControlKeyState::default());
             press(&mut read, VK_UP, shift());
         }
 
-        assert_eq!(history.commands().collect::<Vec<_>>(), ["a", "c", "b"]);
+        assert_eq!(history.borrow().commands().collect::<Vec<_>>(), ["a", "c", "b"]);
     }
 
     #[test]
     fn delete_removes_the_selected_command() {
-        let mut history = history(&["a", "b", "c"]);
+        let history = history(&["a", "b", "c"]);
         {
-            let mut read = cooked(Some(&mut history));
+            let mut read = cooked(Some(history.clone()));
             read.handle_vkey(VK_F7, ControlKeyState::default());
             press(&mut read, VK_DELETE, ControlKeyState::default());
             assert!(read.presenting_popup());
         }
 
-        assert_eq!(history.commands().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(history.borrow().commands().collect::<Vec<_>>(), ["a", "b"]);
     }
 
     #[test]
     fn deleting_the_last_command_closes_the_list() {
-        let mut history = history(&["a"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["a"]);
+        let mut read = cooked(Some(history.clone()));
         read.handle_vkey(VK_F7, ControlKeyState::default());
         press(&mut read, VK_DELETE, ControlKeyState::default());
         assert!(!read.presenting_popup());
@@ -1310,8 +1339,8 @@ mod tests {
 
     #[test]
     fn enter_in_the_command_list_recalls_the_selection_and_finishes() {
-        let mut history = history(&["dir", "echo hi"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["dir", "echo hi"]);
+        let mut read = cooked(Some(history.clone()));
         read.handle_vkey(VK_F7, ControlKeyState::default());
         type_character(&mut read, '\r');
 
@@ -1322,8 +1351,8 @@ mod tests {
 
     #[test]
     fn escape_closes_the_command_list() {
-        let mut history = history(&["a"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["a"]);
+        let mut read = cooked(Some(history.clone()));
         read.handle_vkey(VK_F7, ControlKeyState::default());
         press(&mut read, VK_ESCAPE, ControlKeyState::default());
         assert!(!read.presenting_popup());
@@ -1332,8 +1361,8 @@ mod tests {
 
     #[test]
     fn f9_recalls_a_command_by_number() {
-        let mut history = history(&["a", "b", "c"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["a", "b", "c"]);
+        let mut read = cooked(Some(history.clone()));
         read.handle_vkey(VK_F9, ControlKeyState::default());
         assert!(read.presenting_popup());
 
@@ -1345,8 +1374,8 @@ mod tests {
 
     #[test]
     fn backspace_edits_the_command_number() {
-        let mut history = history(&["a", "b", "c"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["a", "b", "c"]);
+        let mut read = cooked(Some(history.clone()));
         read.handle_vkey(VK_F9, ControlKeyState::default());
         type_character(&mut read, '9');
         type_character(&mut read, '\u{8}');
@@ -1357,8 +1386,8 @@ mod tests {
 
     #[test]
     fn a_command_number_is_limited_to_five_digits() {
-        let mut history = history(&["a"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["a"]);
+        let mut read = cooked(Some(history.clone()));
         read.handle_vkey(VK_F9, ControlKeyState::default());
         for digit in "123456789".chars() {
             type_character(&mut read, digit);
@@ -1372,8 +1401,8 @@ mod tests {
 
     #[test]
     fn f9_stacks_the_number_prompt_on_the_command_list() {
-        let mut history = history(&["a"]);
-        let mut read = cooked(Some(&mut history));
+        let history = history(&["a"]);
+        let mut read = cooked(Some(history.clone()));
         read.handle_vkey(VK_F7, ControlKeyState::default());
         read.handle_vkey(VK_F9, ControlKeyState::default());
 
@@ -1424,10 +1453,10 @@ mod tests {
     fn an_alias_expands_the_finished_line() {
         let mut aliases = AliasTable::new();
         aliases.add("cmd.exe", "foo", "echo $1").expect("a name");
-        let mut history = CommandHistory::new("cmd.exe", 50);
+        let history = Rc::new(RefCell::new(CommandHistory::new("cmd.exe", 50)));
 
         {
-            let mut read = cooked(Some(&mut history)).with_aliases(&aliases, "cmd.exe");
+            let mut read = cooked(Some(history.clone())).with_aliases(&aliases, "cmd.exe");
             type_text(&mut read, "foo bar");
             read.handle_char('\r', ControlKeyState::default());
 
@@ -1437,7 +1466,7 @@ mod tests {
         }
 
         // The history records what the user typed, not the expansion.
-        assert_eq!(history.commands().collect::<Vec<_>>(), ["foo bar"]);
+        assert_eq!(history.borrow().commands().collect::<Vec<_>>(), ["foo bar"]);
     }
 
     #[test]

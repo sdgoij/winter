@@ -24,6 +24,7 @@ fn main() {
 #[cfg(windows)]
 fn windows_main() -> i32 {
     use core::ffi::c_void;
+    use std::cell::RefCell;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::rc::Rc;
 
@@ -80,7 +81,7 @@ fn windows_main() -> i32 {
     });
 
     let mut processes = ConsoleProcessList::<ClientObject>::new();
-    let mut console = ConsoleInformation::new();
+    let console = Rc::new(RefCell::new(ConsoleInformation::new()));
     let mut settings = DefaultSettings;
     let mut factory = NoScreenBuffers;
     let mut host = NoIoHost;
@@ -97,7 +98,7 @@ fn windows_main() -> i32 {
         handoff_target: false,
         delegation_pair,
         default_terminal_marker_check_required: false,
-        console: &mut console,
+        console: Rc::clone(&console),
         current_input: None,
         current_output: None,
         screen_buffers: &mut factory,

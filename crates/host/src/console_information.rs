@@ -10,6 +10,9 @@
 //! per-application command histories, the titles, the flags, bracketed paste and
 //! the pending clipboard text.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use bitflags::bitflags;
 use utils::Size;
 use utils::ticket_lock::RecursiveTicketLock;
@@ -220,7 +223,7 @@ impl ConsoleInformation {
 
     /// `CommandHistory::s_Allocate`: the history a client's commands are kept in,
     /// sized from the settings.
-    pub fn allocate_command_history(&mut self, app_name: &str, settings: &Settings) -> &mut CommandHistory {
+    pub fn allocate_command_history(&mut self, app_name: &str, settings: &Settings) -> Rc<RefCell<CommandHistory>> {
         let max_commands = i32::try_from(settings.history_buffer_size()).unwrap_or(i32::MAX);
         self.history.find_or_create(app_name, max_commands)
     }
@@ -534,10 +537,15 @@ mod tests {
     #[test]
     fn the_histories_are_keyed_by_application() {
         let mut console = ConsoleInformation::new();
-        console.history_mut().find_or_create("cmd.exe", 50).add("dir", false);
+        console
+            .history_mut()
+            .find_or_create("cmd.exe", 50)
+            .borrow_mut()
+            .add("dir", false);
         console
             .history_mut()
             .find_or_create("powershell.exe", 50)
+            .borrow_mut()
             .add("Get-ChildItem", false);
 
         assert_eq!(console.history().len(), 2);
@@ -683,14 +691,21 @@ mod tests {
         let mut settings = Settings::new();
         settings.set_history_buffer_size(2);
 
-        console.allocate_command_history("cmd.exe", &settings).add("one", false);
-        console.allocate_command_history("cmd.exe", &settings).add("two", false);
         console
             .allocate_command_history("cmd.exe", &settings)
+            .borrow_mut()
+            .add("one", false);
+        console
+            .allocate_command_history("cmd.exe", &settings)
+            .borrow_mut()
+            .add("two", false);
+        console
+            .allocate_command_history("cmd.exe", &settings)
+            .borrow_mut()
             .add("three", false);
 
         assert_eq!(console.history().len(), 1, "one history, keyed by application");
         let history = console.history_mut().find_or_create("cmd.exe", 2);
-        assert_eq!(history.len(), 2, "the oldest command falls off the ring");
+        assert_eq!(history.borrow().len(), 2, "the oldest command falls off the ring");
     }
 }

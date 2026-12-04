@@ -124,6 +124,7 @@ impl ConsoleWaitBlock {
         let mut output_events = Vec::new();
 
         let Some(status) = self.waiter.notify(
+            &mut self.message,
             reason,
             is_unicode,
             &mut num_bytes,
@@ -210,6 +211,7 @@ mod tests {
 
         fn notify(
             &mut self,
+            _: &mut ApiMessage,
             _: WaitTerminationReason,
             _: bool,
             num_bytes: &mut usize,

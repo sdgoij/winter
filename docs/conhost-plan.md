@@ -58,7 +58,7 @@ handles into a real handle.
 |---|---|---|
 | `\Device\ConDrv\Server` + `\Reference` opening | `crates/server/src/conpty.rs`, `device_handle.rs` | done |
 | ConDrv endpoint + message ABI + all dispatchers | `crates/server/src/{condrv_device_comm,console_abi,api_dispatchers}.rs` | done |
-| `IApiRoutines` implementation | `crates/server/src/host_routines.rs`, `api_table.rs` | Phase 1a, 1b (basic writer), 1c, 1d, 1e (`get_console_input` with its queued wait), 1f and the output character/attribute reads and writes done; the rest answer `E_NOTIMPL` |
+| `IApiRoutines` implementation | `crates/server/src/host_routines.rs`, `api_table.rs` | Phase 1a–1f done (1b is still the basic writer), plus the output character/attribute reads and writes; the rest answer `E_NOTIMPL` |
 | IO routing, `ConsoleIo`, IO loop | `crates/server/src/{io_sorter,console_io,console_loop}.rs` | done |
 | Console + screen + input state | `crates/host/src/{console_information,screen_info,input_buffer}.rs` | done |
 | Wait machinery | `crates/server/src/{wait_queue,wait_block,wait_routine}.rs` | done; no completion thread |
@@ -66,7 +66,7 @@ handles into a real handle.
 | VT input → records | `crates/host/src/input_state_machine_engine.rs` | done |
 | Image parsing on the terminal side | `crates/adapter/src/{sixel_parser,kitty_graphics}.rs` | done |
 | Launch arguments (headless, width, height, signal, server, VT handles) | `crates/host/src/console_arguments.rs` | done |
-| **Missing** | | `WriteCharsLegacy`; the unported `IApiRoutines` (input read, output rects, metadata); `VtIo`/`VtIo::Writer`; `VtInputThread`; `PtySignalInputThread`; the VT **output engine** (`VtEngine`); an `IInteractDispatch` implementation |
+| **Missing** | | `WriteCharsLegacy`; the unported `IApiRoutines` (attribute and rectangle reads, metadata); `VtIo`/`VtIo::Writer`; `VtInputThread`; `PtySignalInputThread`; the VT **output engine** (`VtEngine`); an `IInteractDispatch` implementation |
 
 ## The one prerequisite not in the reference checkout
 
@@ -99,8 +99,10 @@ Winter process
 - `server::conpty`'s `Console::InProcess` (implemented): it keeps the server
   handle, starts the host thread, registers the input event, and returns
   `Packed { signal, reference, host }` with a real duplicate of this process as
-  `host`. Selected with `WINTER_IN_PROCESS_HOST=1` until the VT output/input
-  path lands, so the working OpenConsole/inbox path is not regressed.
+  `host`. The console itself is one `Rc<RefCell<ConsoleInformation>>` shared by
+  `ConsoleIo` and `HostRoutines`, so a read's history is the console's history.
+  Selected with `WINTER_IN_PROCESS_HOST=1` until the VT output/input path
+  lands, so the working OpenConsole/inbox path is not regressed.
 - The host thread runs `ConDrvDeviceComm(server)` → `ConsoleIo` → `console_loop`,
   plus `VtIo` writing to the output pipe, `VtInputThread` reading the input pipe,
   and `PtySignalInputThread` reading the signal pipe.
@@ -150,9 +152,11 @@ order:
   - [x] both fill routines and both scroll routines.
 - **1e. Input read:** `get_console_input`, `read_console`,
   `number_of_console_input_events`, `flush_console_input_buffer`.
-  - [x] `number_of_console_input_events`, `flush_console_input_buffer` and
-    `get_console_input`, including the queued wait a later write completes.
-  - [ ] `read_console` (the cooked/raw read-data path).
+  - [x] `number_of_console_input_events`, `flush_console_input_buffer`,
+    `get_console_input` and `read_console`: a read that cannot finish queues a
+    waiter holding the input buffer, and `WriteConsoleInput` completes it.
+  - [ ] a queued read does not yet carry a multiline alias expansion's pending
+    tail back into the read handle.
 - **1f. Input write:** `write_console_input_w/a`.
   - [x] both.
 - **1g. Output rect/strings.**

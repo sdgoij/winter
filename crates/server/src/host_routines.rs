@@ -21,8 +21,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use buffer::OutputCell;
+use host::console_information::ConsoleInformation;
+use host::history::DEFAULT_MAX_COMMANDS;
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
+use host::read_data::ReadData;
+use host::read_data_cooked::CookedReadData;
+use host::read_data_raw::RawReadData;
 use host::screen_info::{OutputMode, ScreenInformation};
 use types::{HResult, InputRecord, NtStatus, ReplyDataType, TextAttribute, Viewport, WaitTerminationReason};
 use utils::{Point, Size};
@@ -36,14 +41,20 @@ use crate::input_record_wire;
 use crate::wait_block::ConsoleWaitBlock;
 use crate::wait_routine::IWaitRoutine;
 
+/// The viewport height a cooked read assumes for its history popup until the
+/// host learns the active screen's size.
+const READ_VIEWPORT_HEIGHT: i32 = 24;
+
 /// The host's console API routines.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct HostRoutines {
     input_code_page: u32,
     output_code_page: u32,
     attributes: u16,
     cursor_size: u32,
     cursor_visible: bool,
+    /// The console the server and the read path share.
+    console: Rc<RefCell<ConsoleInformation>>,
 }
 
 impl Default for HostRoutines {
@@ -54,13 +65,19 @@ impl Default for HostRoutines {
 
 impl HostRoutines {
     /// A host with the defaults a new console starts from.
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
+        Self::with_console(Rc::new(RefCell::new(ConsoleInformation::new())))
+    }
+
+    /// A host serving `console`, the same object the IO loop owns.
+    pub fn with_console(console: Rc<RefCell<ConsoleInformation>>) -> Self {
         Self {
             input_code_page: 0,
             output_code_page: 0,
             attributes: 0x0007,
             cursor_size: 25,
             cursor_visible: true,
+            console,
         }
     }
 
@@ -367,6 +384,7 @@ impl IWaitRoutine for DirectInputWait {
 
     fn notify(
         &mut self,
+        _message: &mut ApiMessage,
         reason: WaitTerminationReason,
         _is_unicode: bool,
         num_bytes: &mut usize,
@@ -394,6 +412,109 @@ impl IWaitRoutine for DirectInputWait {
         *num_bytes = events.len() * input_record_wire::INPUT_RECORD_SIZE;
         *output_events = events;
         Some(NtStatus::SUCCESS)
+    }
+}
+
+/// One pending `ReadConsole`, cooked or raw.
+enum ConsoleRead {
+    Cooked(CookedReadData<'static>),
+    Raw(RawReadData),
+}
+
+/// What a read produced, whichever kind it is.
+struct ReadOutcome {
+    text: String,
+    control_key_state: u32,
+    pending_input: Option<String>,
+}
+
+impl ConsoleRead {
+    fn read(&mut self, input: &mut InputBuffer) -> Option<ReadOutcome> {
+        match self {
+            Self::Cooked(data) => data.read(input).map(|output| ReadOutcome {
+                text: output.text,
+                control_key_state: u32::from(output.control_key_state.to_console_flags()),
+                pending_input: output.pending_input,
+            }),
+            Self::Raw(data) => data.read(input).map(|text| ReadOutcome {
+                text,
+                control_key_state: 0,
+                pending_input: None,
+            }),
+        }
+    }
+}
+
+/// Writes `text` into the reply payload and returns its byte length.
+///
+/// A narrow read uses one byte per character until the output code page is
+/// applied, which is where `ReadConsoleA` and `WriteConsoleA` share the gap.
+fn write_read_text(message: &mut ApiMessage, text: &str, unicode: bool) -> usize {
+    let Ok(buffer) = message.get_output_buffer() else {
+        return 0;
+    };
+
+    if unicode {
+        let mut bytes = 0;
+        for unit in text.encode_utf16() {
+            if bytes + 2 > buffer.len() {
+                break;
+            }
+            buffer[bytes..bytes + 2].copy_from_slice(&unit.to_le_bytes());
+            bytes += 2;
+        }
+        bytes
+    } else {
+        let mut bytes = 0;
+        for character in text.chars() {
+            if bytes >= buffer.len() {
+                break;
+            }
+            buffer[bytes] = u8::try_from(u32::from(character)).unwrap_or(b'?');
+            bytes += 1;
+        }
+        bytes
+    }
+}
+
+/// A `ReadConsole` that is still collecting input.
+struct ConsoleReadWait {
+    input: Rc<RefCell<InputBuffer>>,
+    read: ConsoleRead,
+}
+
+impl IWaitRoutine for ConsoleReadWait {
+    fn reply_type(&self) -> ReplyDataType {
+        ReplyDataType::Read
+    }
+
+    fn notify(
+        &mut self,
+        message: &mut ApiMessage,
+        reason: WaitTerminationReason,
+        is_unicode: bool,
+        num_bytes: &mut usize,
+        control_key_state: &mut u32,
+        _events: &mut Vec<InputRecord>,
+    ) -> Option<NtStatus> {
+        let outcome = {
+            let mut input = self.input.borrow_mut();
+            self.read.read(&mut input)
+        };
+
+        match outcome {
+            Some(outcome) => {
+                *control_key_state = outcome.control_key_state;
+                *num_bytes = write_read_text(message, &outcome.text, is_unicode);
+                Some(NtStatus::SUCCESS)
+            }
+            // A dying process still has to be answered, with no characters.
+            None if reason.contains(WaitTerminationReason::THREAD_DYING) => {
+                *num_bytes = 0;
+                Some(NtStatus::SUCCESS)
+            }
+            None => None,
+        }
     }
 }
 
@@ -431,7 +552,7 @@ impl IApiRoutines for HostRoutines {
 
     fn read_console(
         &mut self,
-        input: &mut InputBuffer,
+        input: &Rc<RefCell<InputBuffer>>,
         message: &mut ApiMessage,
         initial_data: &[u16],
         exe_name: &[u16],
@@ -442,7 +563,60 @@ impl IApiRoutines for HostRoutines {
         control_key_state: &mut u32,
         bytes_written: &mut usize,
     ) -> ConsoleApiResult {
-        ConsoleApiResult::Failed(HResult::E_NOTIMPL)
+        let capacity = match message.get_output_buffer() {
+            Ok(buffer) => buffer.len() / if unicode { 2 } else { 1 },
+            Err(status) => return ConsoleApiResult::Failed(status),
+        };
+        if capacity == 0 {
+            *bytes_written = 0;
+            return ConsoleApiResult::Done;
+        }
+
+        let initial = String::from_utf16_lossy(initial_data);
+        let exe_name = String::from_utf16_lossy(exe_name);
+        let modes = input.borrow().modes();
+        let mut read = if modes.contains(InputMode::PROCESSED) {
+            // The cooked read records finished lines in the console's history,
+            // which the IO loop and this routine share.
+            let history = {
+                let mut console = self.console.borrow_mut();
+                console.history_mut().find_or_create(&exe_name, DEFAULT_MAX_COMMANDS)
+            };
+            ConsoleRead::Cooked(CookedReadData::new(
+                modes,
+                READ_VIEWPORT_HEIGHT,
+                ctrl_wakeup_mask,
+                &initial,
+                Some(history),
+            ))
+        } else {
+            ConsoleRead::Raw(RawReadData::new(capacity))
+        };
+
+        let outcome = {
+            let mut input = input.borrow_mut();
+            read.read(&mut input)
+        };
+        if let Some(outcome) = outcome {
+            *control_key_state = outcome.control_key_state;
+            *bytes_written = write_read_text(message, &outcome.text, unicode);
+            if let Some(pending) = outcome.pending_input {
+                read_handle.save_multiline_pending_input(&pending);
+            }
+            return ConsoleApiResult::Done;
+        }
+
+        // Nothing to finish yet: queue the read so the next record completes it.
+        let waiter = ConsoleReadWait {
+            input: Rc::clone(input),
+            read,
+        };
+        let status = ConsoleWaitBlock::create_wait(message, Box::new(waiter));
+        if status == HResult::S_OK {
+            ConsoleApiResult::Wait
+        } else {
+            ConsoleApiResult::Failed(status)
+        }
     }
 
     fn get_console_input(
@@ -1175,8 +1349,123 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_input_read_completes_when_a_record_arrives() {
+    fn a_cooked_read_returns_the_finished_line() {
+        use crate::test_device::TestDevice;
+
+        let mut host = HostRoutines::new();
         let input = Rc::new(RefCell::new(InputBuffer::new()));
+        input.borrow_mut().write_text("echo hi\r");
+
+        let mut message = ApiMessage::new(Rc::new(TestDevice::default()));
+        message.packet.descriptor.output_size = 64;
+        let mut read_handle = InputReadHandleData::new();
+        let mut control_key_state = 0;
+        let mut bytes = 0;
+
+        let result = host.read_console(
+            &input,
+            &mut message,
+            &[],
+            &[],
+            &mut read_handle,
+            true,
+            std::ptr::null_mut(),
+            0,
+            &mut control_key_state,
+            &mut bytes,
+        );
+
+        assert_eq!(result, ConsoleApiResult::Done);
+        let buffer = message.output_buffer().expect("the reply buffer");
+        let units: Vec<u16> = buffer[..bytes]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| u16::from_le_bytes(*chunk))
+            .collect();
+        assert_eq!(String::from_utf16(&units).unwrap(), "echo hi\r\n");
+    }
+
+    #[test]
+    fn a_raw_read_returns_the_typed_characters() {
+        use crate::test_device::TestDevice;
+
+        let mut host = HostRoutines::new();
+        let input = Rc::new(RefCell::new(InputBuffer::new()));
+        input.borrow_mut().set_modes(InputMode::from_bits(0));
+        input.borrow_mut().write_text("ab");
+
+        let mut message = ApiMessage::new(Rc::new(TestDevice::default()));
+        message.packet.descriptor.output_size = 64;
+        let mut read_handle = InputReadHandleData::new();
+        let mut control_key_state = 0;
+        let mut bytes = 0;
+
+        let result = host.read_console(
+            &input,
+            &mut message,
+            &[],
+            &[],
+            &mut read_handle,
+            false,
+            std::ptr::null_mut(),
+            0,
+            &mut control_key_state,
+            &mut bytes,
+        );
+
+        assert_eq!(result, ConsoleApiResult::Done);
+        assert_eq!(&message.output_buffer().expect("the reply buffer")[..bytes], b"ab");
+    }
+
+    #[test]
+    fn a_queued_cooked_read_completes_when_the_line_arrives() {
+        use crate::test_device::TestDevice;
+
+        let input = Rc::new(RefCell::new(InputBuffer::new()));
+        let mut message = ApiMessage::new(Rc::new(TestDevice::default()));
+        message.packet.descriptor.output_size = 64;
+        let mut wait = ConsoleReadWait {
+            input: Rc::clone(&input),
+            read: ConsoleRead::Cooked(CookedReadData::new(InputMode::new_console(), 24, 0, "", None)),
+        };
+
+        let mut bytes = 0;
+        let mut control_key_state = 0;
+        let mut events = Vec::new();
+        assert!(
+            wait.notify(
+                &mut message,
+                WaitTerminationReason::empty(),
+                true,
+                &mut bytes,
+                &mut control_key_state,
+                &mut events
+            )
+            .is_none()
+        );
+
+        input.borrow_mut().write_text("ok\r");
+        assert_eq!(
+            wait.notify(
+                &mut message,
+                WaitTerminationReason::empty(),
+                true,
+                &mut bytes,
+                &mut control_key_state,
+                &mut events
+            ),
+            Some(NtStatus::SUCCESS)
+        );
+        assert!(bytes > 0);
+    }
+
+    #[test]
+    fn a_queued_input_read_completes_when_a_record_arrives() {
+        use crate::test_device::TestDevice;
+
+        let input = Rc::new(RefCell::new(InputBuffer::new()));
+        let mut message = ApiMessage::new(Rc::new(TestDevice::default()));
         let mut wait = DirectInputWait {
             input: Rc::clone(&input),
             max_records: 4,
@@ -1188,6 +1477,7 @@ mod tests {
         let mut events = Vec::new();
         assert!(
             wait.notify(
+                &mut message,
                 WaitTerminationReason::empty(),
                 false,
                 &mut bytes,
@@ -1202,6 +1492,7 @@ mod tests {
             .write(InputRecord::Key(types::KeyEventRecord::pressed('a')));
         assert_eq!(
             wait.notify(
+                &mut message,
                 WaitTerminationReason::empty(),
                 false,
                 &mut bytes,

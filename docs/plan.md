@@ -1228,9 +1228,11 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `IApiRoutines` implementation: modes, code pages, cursor and screen-buffer
   queries, text attribute, `WriteConsole`, the linear fills, rectangle
   scrolling, the output character/attribute writes and reads,
-  `GetConsoleInput` with its queued wait, and `WriteConsoleInput`; the rest
-  answer `E_NOTIMPL`, and `WriteCharsLegacy` and `ReadConsole` are still to
-  come
+  `GetConsoleInput` and `ReadConsole` with their queued waits, and
+  `WriteConsoleInput`; the rest answer `E_NOTIMPL`, and `WriteCharsLegacy` is
+  still to come
+- [x] `HostRoutines` shares one `Rc<RefCell<ConsoleInformation>>` with
+  `ConsoleIo`, so a cooked read records into the console's own history
 - [x] `ServerReadConsole` — payload exe-name/initial-character decoding, the
   `PROCESSED_INPUT` check and the Ctrl+Z rule, behind `conhost`
 - [x] `ServerGetConsoleInput` — the read flags, the reply capacity and the

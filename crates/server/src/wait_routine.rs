@@ -13,6 +13,8 @@
 
 use types::{InputRecord, NtStatus, ReplyDataType, WaitTerminationReason};
 
+use crate::api_message::ApiMessage;
+
 /// The callback a queued console operation provides.
 pub trait IWaitRoutine {
     /// The kind of reply this routine produces.
@@ -26,6 +28,7 @@ pub trait IWaitRoutine {
     /// request carries.
     fn notify(
         &mut self,
+        message: &mut ApiMessage,
         reason: WaitTerminationReason,
         is_unicode: bool,
         num_bytes: &mut usize,

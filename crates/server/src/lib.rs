@@ -53,8 +53,8 @@
 //!   in-process host runs with until the real pipeline is ported (Windows,
 //!   `conhost`)
 //! - [`host_routines`] — `HostRoutines`, the `IApiRoutines` implementation
-//!   (modes, code pages, cursor and buffer queries, `WriteConsole`) (Windows,
-//!   `conhost`)
+//!   (modes, cursor and buffer queries, `WriteConsole`, fills, scrolling, the
+//!   output reads and writes, and the queued input reads) (Windows, `conhost`)
 //! - [`pty`] — the pty façade: `PtySize`, `PtyCommand` and the platform `Pty`
 //! - [`device_comm`] — `DeviceComm`, the byte stream to the client, and
 //!   `IDeviceComm`, the console driver endpoint
