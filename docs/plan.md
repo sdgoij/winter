@@ -1261,12 +1261,15 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] layer 3's process list and font write — `GetConsoleProcessList` and
   `SetCurrentConsoleFont`, the former reporting the needed count when the reply
   is too small
+- [x] layer 3's remaining reads — `GetConsoleMouseInfo`, `GetConsoleWindow` and
+  `GetConsoleSelectionInfo`; `GetNumberOfConsoleFonts` and `GetConsoleFontInfo`
+  are deprecated rows and reach `ServerDeprecatedApi`
+- [x] every non-deprecated console API entry now has a dispatcher: on a
+  `conhost` build `ApiTable`'s match is exhaustive
 - [x] `crates/server/src/api_table.rs` — `ApiTable`, the sorter's entries bound
   to their `server_*` routines, so a validated request reaches its dispatcher;
   a user-defined IO now travels sorter → table → routine end to end
-- [ ] the rest of layer 3 (window and selection info, `GetConsoleFontInfo`,
-  `GetNumberOfConsoleFonts`, `GetConsoleMouseInfo`), `IoDispatchers`'
-  connect/disconnect, and `Entrypoints` — what remains
+- [ ] `IoDispatchers`' connect/disconnect and `Entrypoints` — what remains
 
 ### Cross-Platform PTY Abstraction
 

@@ -133,7 +133,16 @@ impl ApiRoutines for ApiTable<'_> {
             ServerGetConsoleProcessList => dispatchers::server_get_console_process_list(self.routines, message),
             #[cfg(all(windows, feature = "conhost"))]
             ServerSetConsoleCurrentFont => dispatchers::server_set_current_console_font(self.routines, message),
+            #[cfg(all(windows, feature = "conhost"))]
+            ServerGetConsoleMouseInfo => dispatchers::server_get_console_mouse_info(self.routines, message),
+            #[cfg(all(windows, feature = "conhost"))]
+            ServerGetConsoleWindow => dispatchers::server_get_console_window(self.routines, message),
+            #[cfg(all(windows, feature = "conhost"))]
+            ServerGetConsoleSelectionInfo => dispatchers::server_get_console_selection_info(self.routines, message),
 
+            // Without the driver seam, the gated routines above are absent from
+            // the match and fall through here.
+            #[cfg(not(all(windows, feature = "conhost")))]
             _ => (HResult::E_NOTIMPL, false),
         }
     }

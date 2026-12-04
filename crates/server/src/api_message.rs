@@ -48,7 +48,8 @@ use crate::console_abi::conmsgl3::{
     ConsoleAddAliasMsg, ConsoleCurrentFontMsg, ConsoleExpungeCommandHistoryMsg, ConsoleGetAliasExesLengthMsg,
     ConsoleGetAliasExesMsg, ConsoleGetAliasMsg, ConsoleGetAliasesLengthMsg, ConsoleGetAliasesMsg,
     ConsoleGetCommandHistoryLengthMsg, ConsoleGetCommandHistoryMsg, ConsoleGetConsoleProcessListMsg,
-    ConsoleGetDisplayModeMsg, ConsoleGetFontSizeMsg, ConsoleHistoryMsg, ConsoleMsgBodyL3, ConsoleSetDisplayModeMsg,
+    ConsoleGetConsoleWindowMsg, ConsoleGetDisplayModeMsg, ConsoleGetFontSizeMsg, ConsoleGetMouseInfoMsg,
+    ConsoleGetSelectionInfoMsg, ConsoleHistoryMsg, ConsoleMsgBodyL3, ConsoleSetDisplayModeMsg,
     ConsoleSetNumberOfCommandsMsg,
 };
 use crate::device_comm::IDeviceComm;
@@ -873,6 +874,48 @@ impl ApiMessage {
     pub fn set_current_console_font_mut(&mut self) -> &mut ConsoleCurrentFontMsg {
         // SAFETY: as `screen_buffer_info`.
         unsafe { &mut self.packet.payload.message.body.l3.set_current_console_font }
+    }
+
+    /// The `GetConsoleMouseInfo` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_mouse_info(&self) -> ConsoleGetMouseInfoMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_mouse_info }
+    }
+
+    /// The `GetConsoleMouseInfo` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_mouse_info_mut(&mut self) -> &mut ConsoleGetMouseInfoMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_mouse_info }
+    }
+
+    /// The `GetConsoleWindow` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_window(&self) -> ConsoleGetConsoleWindowMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_window }
+    }
+
+    /// The `GetConsoleWindow` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_window_mut(&mut self) -> &mut ConsoleGetConsoleWindowMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_window }
+    }
+
+    /// The `GetConsoleSelectionInfo` body.
+    #[allow(unsafe_code)]
+    pub fn get_console_selection_info(&self) -> ConsoleGetSelectionInfoMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { self.packet.payload.message.body.l3.get_console_selection_info }
+    }
+
+    /// The `GetConsoleSelectionInfo` body, for tests to fill.
+    #[allow(unsafe_code)]
+    pub fn get_console_selection_info_mut(&mut self) -> &mut ConsoleGetSelectionInfoMsg {
+        // SAFETY: as `screen_buffer_info`.
+        unsafe { &mut self.packet.payload.message.body.l3.get_console_selection_info }
     }
 
     /// The reply payload, once `get_output_buffer` has allocated it.

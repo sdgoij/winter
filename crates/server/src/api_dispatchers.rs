@@ -25,7 +25,7 @@ use crate::console_abi::conmsgl1::Coord;
 #[cfg(all(windows, feature = "conhost"))]
 use crate::console_abi::conmsgl2::{CONSOLE_ASCII, CONSOLE_ATTRIBUTE, CONSOLE_FALSE_UNICODE, CONSOLE_REAL_UNICODE};
 use crate::console_abi::ntcon::{CONSOLE_READ_NOREMOVE, CONSOLE_READ_NOWAIT, CONSOLE_READ_VALID};
-use crate::console_abi::wincon::{CharInfo, LF_FACESIZE, SmallRect};
+use crate::console_abi::wincon::{CharInfo, ConsoleSelectionInfo, LF_FACESIZE, SmallRect};
 use crate::console_object::ClientObject;
 use crate::input_record_wire;
 use crate::object_handle::{GENERIC_READ, GENERIC_WRITE};
@@ -551,6 +551,15 @@ pub trait IApiRoutines {
         maximum_window: bool,
         info: &ConsoleFontInfoEx,
     ) -> HResult;
+
+    /// `GetNumberOfConsoleMouseButtonsImpl`.
+    fn get_number_of_console_mouse_buttons(&mut self) -> u32;
+
+    /// `GetConsoleWindowImpl`. The host's window, null when there is none.
+    fn get_console_window(&mut self) -> *mut c_void;
+
+    /// `GetConsoleSelectionInfoImpl`.
+    fn get_console_selection_info(&mut self) -> ConsoleSelectionInfo;
 }
 
 /// `ServerWriteConsole`. Resolves the screen buffer, decodes the payload for the
@@ -2437,6 +2446,33 @@ fn write_u32s(message: &mut ApiMessage, values: &[u32], written: usize) {
     }
 }
 
+/// `ServerGetConsoleMouseInfo`. Reports the mouse's button count.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_mouse_info(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let buttons = routines.get_number_of_console_mouse_buttons();
+    message.get_console_mouse_info_mut().num_buttons = buttons;
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerGetConsoleWindow`. Reports the host's window handle.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_window(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let hwnd = routines.get_console_window();
+    message.get_console_window_mut().hwnd = hwnd;
+
+    (HResult::S_OK, false)
+}
+
+/// `ServerGetConsoleSelectionInfo`. Reports the host's selection state.
+#[cfg(all(windows, feature = "conhost"))]
+pub fn server_get_console_selection_info(routines: &mut dyn IApiRoutines, message: &mut ApiMessage) -> (HResult, bool) {
+    let info = routines.get_console_selection_info();
+    message.get_console_selection_info_mut().selection_info = info;
+
+    (HResult::S_OK, false)
+}
+
 /// The UTF-16 code units a payload holds. An odd trailing byte is not a unit.
 fn decode_utf16(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -2588,6 +2624,9 @@ mod tests {
         process_list: Vec<u32>,
         set_font: Option<(bool, ConsoleFontInfoEx)>,
         set_font_status: HResult,
+        mouse_buttons: u32,
+        window: *mut c_void,
+        selection: ConsoleSelectionInfo,
     }
 
     impl RecordingRoutines {
@@ -3259,6 +3298,18 @@ mod tests {
         ) -> HResult {
             self.set_font = Some((maximum_window, *info));
             self.set_font_status
+        }
+
+        fn get_number_of_console_mouse_buttons(&mut self) -> u32 {
+            self.mouse_buttons
+        }
+
+        fn get_console_window(&mut self) -> *mut c_void {
+            self.window
+        }
+
+        fn get_console_selection_info(&mut self) -> ConsoleSelectionInfo {
+            self.selection
         }
     }
 
@@ -5360,6 +5411,62 @@ mod tests {
 
     #[cfg(all(windows, feature = "conhost"))]
     #[test]
+    fn the_mouse_button_count_is_reported() {
+        let (_device, mut message) = message_with_payload(&[], 0);
+        let mut routines = RecordingRoutines {
+            mouse_buttons: 5,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_mouse_info(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.get_console_mouse_info().num_buttons, 5);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_console_window_is_reported() {
+        let (_device, mut message) = message_with_payload(&[], 0);
+        let window = 0x1234usize as *mut c_void;
+        let mut routines = RecordingRoutines {
+            window,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_window(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.get_console_window().hwnd, window);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
+    fn the_selection_info_is_reported() {
+        let (_device, mut message) = message_with_payload(&[], 0);
+        let selection = ConsoleSelectionInfo {
+            flags: 0x0001,
+            selection_anchor: Coord { x: 2, y: 3 },
+            selection: SmallRect {
+                left: 2,
+                top: 3,
+                right: 4,
+                bottom: 3,
+            },
+        };
+        let mut routines = RecordingRoutines {
+            selection,
+            ..RecordingRoutines::default()
+        };
+
+        let (status, _) = server_get_console_selection_info(&mut routines, &mut message);
+
+        assert_eq!(status, HResult::S_OK);
+        assert_eq!(message.get_console_selection_info().selection_info, selection);
+    }
+
+    #[cfg(all(windows, feature = "conhost"))]
+    #[test]
     fn a_user_io_reaches_the_named_routine_through_the_table() {
         use crate::api_sorter::ApiRoutines as SorterRoutines;
         use crate::api_table::ApiTable;
@@ -5451,18 +5558,18 @@ mod tests {
 
     #[cfg(all(windows, feature = "conhost"))]
     #[test]
-    fn an_unported_routine_is_not_implemented() {
+    fn a_deprecated_routine_is_not_implemented() {
         use crate::api_sorter::ApiSorter;
         use crate::api_table::ApiTable;
         use crate::console_abi::conmsgl1::ConsoleMsgHeader;
-        use crate::console_abi::conmsgl3::{ConsoleApiNumberL3, ConsoleGetMouseInfoMsg};
+        use crate::console_abi::conmsgl3::{ConsoleApiNumberL3, ConsoleGetNumberOfFontsMsg};
 
         let device = Rc::new(TestDevice::default());
         let mut message = ApiMessage::new(device);
         message.packet.descriptor.input_size =
-            core::mem::size_of::<ConsoleMsgHeader>() as u32 + core::mem::size_of::<ConsoleGetMouseInfoMsg>() as u32;
-        message.header_mut().api_number = ConsoleApiNumberL3::GET_MOUSE_INFO.0;
-        message.header_mut().api_descriptor_size = core::mem::size_of::<ConsoleGetMouseInfoMsg>() as u32;
+            core::mem::size_of::<ConsoleMsgHeader>() as u32 + core::mem::size_of::<ConsoleGetNumberOfFontsMsg>() as u32;
+        message.header_mut().api_number = ConsoleApiNumberL3::GET_NUMBER_OF_FONTS.0;
+        message.header_mut().api_descriptor_size = core::mem::size_of::<ConsoleGetNumberOfFontsMsg>() as u32;
 
         let mut routines = RecordingRoutines::default();
         let mut table = ApiTable::new(&mut routines);
@@ -5939,6 +6046,18 @@ mod read_tests {
 
         fn set_current_console_font(&mut self, _: &mut ScreenInformation, _: bool, _: &ConsoleFontInfoEx) -> HResult {
             HResult::S_OK
+        }
+
+        fn get_number_of_console_mouse_buttons(&mut self) -> u32 {
+            0
+        }
+
+        fn get_console_window(&mut self) -> *mut c_void {
+            core::ptr::null_mut()
+        }
+
+        fn get_console_selection_info(&mut self) -> ConsoleSelectionInfo {
+            ConsoleSelectionInfo::default()
         }
     }
 
