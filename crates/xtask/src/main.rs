@@ -4,6 +4,13 @@
 //! feature, for each target a release ships — and reproduces the license text
 //! each third-party package ships. The output is deterministic: packages, texts
 //! and groups are sorted, so the same `Cargo.lock` always writes the same file.
+//!
+//! Each target is resolved with `cargo metadata --filter-platform`, not
+//! `cargo tree --target`: a build-dependency is compiled for the host, so
+//! `cargo tree --target` resolves those against the machine running the task and
+//! the file would differ on Windows, macOS and Linux. The filter platform asks
+//! what that platform would build, on that platform, which is what a release
+//! contains.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -28,10 +35,37 @@ const TARGETS: [&str; 5] = [
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
+    resolve: Option<Resolve>,
 }
 
 #[derive(Deserialize)]
+struct Resolve {
+    nodes: Vec<Node>,
+}
+
+#[derive(Deserialize)]
+struct Node {
+    id: String,
+    #[serde(default)]
+    deps: Vec<NodeDep>,
+}
+
+#[derive(Deserialize)]
+struct NodeDep {
+    pkg: String,
+    #[serde(default)]
+    dep_kinds: Vec<DepKind>,
+}
+
+#[derive(Deserialize)]
+struct DepKind {
+    /// `None` is a normal edge; only `dev` edges are left out.
+    kind: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
 struct Package {
+    id: String,
     name: String,
     version: String,
     license: Option<String>,
@@ -83,8 +117,7 @@ fn main() -> Result<(), Failure> {
 }
 
 fn notices() -> Result<String, Failure> {
-    let metadata = metadata()?;
-    let packages = release_packages(&metadata)?;
+    let packages = release_packages()?;
 
     // A package that ships no text file of its own borrows its repository's,
     // when another package from that repository carries it. Monorepos that
@@ -224,58 +257,69 @@ fn notices() -> Result<String, Failure> {
     Ok(out)
 }
 
-fn metadata() -> Result<Metadata, Failure> {
-    let output = cargo(&["metadata", "--format-version", "1", "--all-features"])?;
+fn metadata(target: &str) -> Result<Metadata, Failure> {
+    let output = cargo(&[
+        "metadata",
+        "--format-version",
+        "1",
+        "--all-features",
+        "--filter-platform",
+        target,
+    ])?;
     Ok(serde_json::from_slice(&output)?)
 }
 
-/// The third-party packages `app` links for any release target.
-fn release_packages(metadata: &Metadata) -> Result<Vec<&Package>, Failure> {
-    let index: BTreeMap<(&str, &str), &Package> = metadata
-        .packages
-        .iter()
-        .map(|package| ((package.name.as_str(), package.version.as_str()), package))
-        .collect();
+/// The third-party packages `app` links when any release target is built.
+///
+/// The union across the release targets also covers each platform's build
+/// dependencies, because the filter platform stands in for the host.
+fn release_packages() -> Result<Vec<Package>, Failure> {
+    let mut wanted: BTreeMap<(String, String), Package> = BTreeMap::new();
 
-    let mut wanted: BTreeSet<(String, String)> = BTreeSet::new();
     for target in TARGETS {
-        let output = cargo(&[
-            "tree",
-            "-p",
-            "app",
-            "--all-features",
-            "--target",
-            target,
-            "-e",
-            "normal,build",
-            "--prefix",
-            "none",
-            "--format",
-            "{p}",
-        ])?;
-        for line in String::from_utf8_lossy(&output).lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with("warning:") {
+        let metadata = metadata(target)?;
+        let resolve = metadata.resolve.ok_or("cargo metadata resolved no graph")?;
+        let nodes: BTreeMap<&str, &Node> = resolve.nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+        let packages: BTreeMap<&str, &Package> = metadata
+            .packages
+            .iter()
+            .map(|package| (package.id.as_str(), package))
+            .collect();
+        let root = metadata
+            .packages
+            .iter()
+            .find(|package| package.name == "app" && package.source.is_none())
+            .ok_or("the workspace has no `app` package")?;
+
+        let mut reached: BTreeSet<&str> = BTreeSet::new();
+        let mut pending = vec![root.id.as_str()];
+        while let Some(id) = pending.pop() {
+            if !reached.insert(id) {
                 continue;
             }
-            let mut parts = line.split_whitespace();
-            let (Some(name), Some(version)) = (parts.next(), parts.next()) else {
+            let Some(node) = nodes.get(id) else {
                 continue;
             };
-            let Some(version) = version.strip_prefix('v') else {
+            for dep in &node.deps {
+                // A dev edge is test-only, which upstream's `-e normal,build`
+                // also left out; everything else is shipped or shipped against.
+                if dep.dep_kinds.iter().any(|kind| kind.kind.as_deref() != Some("dev")) {
+                    pending.push(dep.pkg.as_str());
+                }
+            }
+        }
+
+        for id in reached {
+            let Some(package) = packages.get(id) else {
                 continue;
             };
-            wanted.insert((name.to_owned(), version.to_owned()));
+            if package.source.is_some() {
+                wanted.insert((package.name.clone(), package.version.clone()), (*package).clone());
+            }
         }
     }
 
-    let mut packages: Vec<&Package> = wanted
-        .iter()
-        .filter_map(|(name, version)| index.get(&(name.as_str(), version.as_str())).copied())
-        .filter(|package| package.source.is_some())
-        .collect();
-    packages.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
-    Ok(packages)
+    Ok(wanted.into_values().collect())
 }
 
 fn cargo(arguments: &[&str]) -> Result<Vec<u8>, Failure> {
