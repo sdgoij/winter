@@ -65,3 +65,21 @@ preceded by a cursor move to the console's position.
 - **Only move the cursor when the frame is empty.** The frame's last painted
   cell is not a reliable proxy for the console's cursor; the explicit move is
   cheap and always right.
+
+## Amendment — 2026-12-05: cursor visibility is part of the frame
+
+The cursor move above lands the image where the console believes the cursor is,
+but the frame never carried DECTCEM. A client that hides the cursor for a
+full-screen picture (`CSI ? 25 l`, which `tmplay` writes on entry) changed only
+the console buffer's cursor, so the terminal kept its blinking cursor and
+`VtPaint` moved it to the console's position on every frame — a blinking block
+sitting on top of the video.
+
+`VtPaint::render` now calls `VtEngine::set_cursor_visible` with the console
+buffer's `is_visible()`, beside the cursor move it already emits. The engine
+writes `CSI ? 25 h/l` only when the state changes and starts from the
+terminal's visible default, so a frame with no change stays empty. A case drives
+`CSI ? 25 l`/`h` through `ConsoleVt` and asserts the bytes reach the frame.
+
+Consequence: a hidden cursor stays hidden for the client's whole run, and the
+show on every teardown path reaches the terminal with the frame that reports it.

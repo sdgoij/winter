@@ -180,6 +180,12 @@ impl VtPaint {
             self.engine.paint_cursor(Point::new(column, row));
         }
 
+        // DECTCEM is the console's state, not the terminal's. Forward it, or a
+        // program that hides the cursor (a full-screen video player) keeps the
+        // terminal's blinking cursor on top of its output while this frame moves
+        // the cursor at the same time.
+        self.engine.set_cursor_visible(buffer.cursor().is_visible());
+
         self.last_cursor = Some((column, row));
         self.last_mutation = Some(buffer.mutation_id());
         self.invalid.reset();
@@ -390,6 +396,48 @@ mod tests {
         assert!(changed.contains("\x1b[=5u"), "kitty flags: {changed:?}");
 
         assert!(paint.render_modes(&screen).is_empty(), "an unchanged frame is silent");
+    }
+
+    #[test]
+    fn hiding_the_cursor_reaches_the_terminal() {
+        use host::console_vt::ConsoleVt;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let screen = Rc::new(RefCell::new(ScreenInformation::new(
+            10,
+            2,
+            0,
+            TextAttribute::new(),
+            TextAttribute::new(),
+        )));
+        let mut vt = ConsoleVt::new();
+        let mut paint = VtPaint::new(std::io::sink());
+
+        // The first frame establishes the terminal's state.
+        vt.process(Rc::clone(&screen), "main");
+        let _ = paint.render(&screen.borrow());
+
+        // A program that owns the screen hides the cursor for its whole run; the
+        // console buffer records it, and the frame must carry it to the terminal.
+        vt.process(Rc::clone(&screen), "\x1b[?25l");
+        let hidden = String::from_utf8(paint.render(&screen.borrow())).expect("UTF-8");
+        assert!(
+            hidden.contains("\x1b[?25l"),
+            "the client's hide must reach the terminal: {hidden:?}"
+        );
+
+        vt.process(Rc::clone(&screen), "\x1b[?25h");
+        let shown = String::from_utf8(paint.render(&screen.borrow())).expect("UTF-8");
+        assert!(
+            shown.contains("\x1b[?25h"),
+            "the client's show must reach the terminal: {shown:?}"
+        );
+
+        assert!(
+            paint.render(&screen.borrow()).is_empty(),
+            "an unchanged cursor state is silent"
+        );
     }
 
     #[test]
