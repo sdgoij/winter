@@ -366,7 +366,7 @@ tokio or sockets; the network crate must not be depended on by it.
 | `crates/term/src/rehydrate.rs` | New. The VT serializer: terminal state -> bytes. Tests compare a re-parsed `Screen` and modes. |
 | `crates/term/src/{lib,output_engine}.rs` | Module export; the UTF-8-decoder accessor the boundary check needs. |
 | `crates/winter/src/term_control.rs` | `Control::rehydration`, `Control::set_answer_queries`. |
-| `crates/share/` (package `winter-share`) | Above `winter`: `node` (the endpoint), `ticket` (address plus token), `protocol` (frames, messages, names), `host` (accept, roster, keyframe plus tail), `client` (handshake and `RemoteConnection`), `error`. The `transport` feature carries iroh, `iroh-tickets`, `tokio`, `serde` and `serde_json`; the default build is empty. |
+| `crates/share/` (package `winter-share`) | Above `winter`: `node` (the endpoint), `ticket` (address plus token), `protocol` (frames, messages, names), `host` (accept, roster, keyframe plus tail), `client` (handshake and `RemoteConnection`), `error`. The `transport` feature carries iroh, `iroh-tickets`, `rustls` (for the post-quantum provider), `tokio`, `serde` and `serde_json`; the default build is empty. |
 | `Cargo.toml` | Workspace member and dependency declarations. |
 | `crates/settings/src/actions.rs` | `Action::SharePane` and `Action::AttachSession`; `ctrl+shift+s` and `ctrl+shift+a` default to them (both free; `ctrl+shift+t/w/d/e/p/f` are taken). |
 | `crates/settings/src/keybindings.rs` | The default bindings and their test. |
@@ -421,7 +421,7 @@ host's user. The design must say that plainly, in the UI and here.
 | Flooding | Input bytes/s and attach attempts are rate-limited; `MAX_VIEWERS`; bounded channels |
 | A slow or stalled viewer | Disconnected, never buffered without bound, never blocking the shell |
 | Name spoofing | Names are sanitized and uniquified, and the roster shows the authenticated endpoint id; a name is a label, not an identity |
-| Tampering / eavesdropping | QUIC/TLS with iroh's endpoint authentication; relays see ciphertext |
+| Tampering / eavesdropping | QUIC/TLS with iroh's endpoint authentication; the tab session prefers the hybrid X25519MLKEM768 key exchange (ML-KEM-768 and X25519), so a recorded session is not decryptable by a later quantum computer; a peer or relay without ML-KEM falls back to X25519; relays see ciphertext |
 | Metadata leakage | n0's relays and DNS see endpoints, not content — the same trade `goats` documents. A LAN-only (`Reach::Direct`) mode is available |
 | Discovery leaking a shell | Off by default; opt-in topic/beacon; the advert names a ticket, not a program or a directory |
 | Remote `OSC 52` writing the local clipboard | A viewer's shell must not apply a remote clipboard write automatically; the terminal's `Terminal::take_clipboard_content` is left untouched on a remote tab unless the host is trusted for it |

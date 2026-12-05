@@ -155,3 +155,32 @@ asserts, as `goats` does for its world budget.
 | A central relay / account service | The workspace's proven P2P choice needs no server; a terminal share is a consent relationship, not a hosted product. |
 | tmux/screen multi-attach over SSH | It shares a session inside a multiplexer, not this app's tab, and imposes tmux; a different feature. |
 | A public discovery swarm by default | A game lobby may be public; an advert for a shell may not. Discovery is opt-in. |
+
+## Amendment — 2026-12-05: the tab handshake prefers post-quantum key exchange
+
+A shared tab is exactly the harvest-now-decrypt-later case: an attacker can record
+the QUIC packets now and keep the session's contents for a future
+cryptographically relevant quantum computer. iroh 1.2 can negotiate TLS 1.3's
+hybrid X25519MLKEM768 group through rustls and aws-lc-rs, so v1 opts in, as the
+NSA's CNSA 2.0 guidance and iroh's post-quantum write-up recommend.
+
+`winter-share` builds every endpoint with an explicit aws-lc-rs
+`CryptoProvider` whose `kx_groups` start with X25519MLKEM768, then X25519, P-256
+and P-384. iroh's default `tls-ring` feature is dropped and `tls-aws-lc-rs` is
+enabled instead: ring has no ML-KEM, and noq prefers its ring provider when both
+backends are linked. The workspace also asks rustls for `prefer-post-quantum`,
+which links aws-lc-rs and orders rustls's default provider the same way, so
+relay and discovery TLS share the policy.
+
+The hybrid is **preferred, not forced**. The classical groups stay because n0's
+relays and discovery do not offer ML-KEM yet, and a PQ-only endpoint would lose
+WAN reachability, which iroh's own example states. Both Winter endpoints offer
+the same ordered list, so a host and a viewer negotiate the hybrid; a peer or
+relay without it falls back to X25519. Signatures remain Ed25519: there is no
+harvest-now-decrypt-later analogue for them, and no industry-consensus
+post-quantum signature to move to yet.
+
+The cost is `aws-lc-sys`, a C dependency built with cmake, and about 1 KiB more
+in each handshake direction, so a handshake may need more than one datagram.
+`crates/share/src/node.rs` has a case asserting the offer order, and the host
+and client cases exercise a real handshake with that provider.

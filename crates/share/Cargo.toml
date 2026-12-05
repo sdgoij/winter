@@ -15,6 +15,7 @@ transport = [
     "dep:winter",
     "dep:iroh",
     "dep:iroh-tickets",
+    "dep:rustls",
     "dep:tokio",
     "dep:serde",
     "dep:serde_json",
@@ -27,6 +28,10 @@ winter = { workspace = true, optional = true }
 # written against; the API moved between 1.2 and 1.5.
 iroh = { workspace = true, optional = true }
 iroh-tickets = { workspace = true, optional = true }
+# The endpoint is built with an aws-lc-rs provider whose first key-exchange
+# group is X25519MLKEM768. The provider is installed explicitly, so the hybrid
+# is preferred even if another crate's rustls features pick ring by default.
+rustls = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = [
     "rt-multi-thread",
     "macros",

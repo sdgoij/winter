@@ -97,8 +97,22 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The tab-sharing transport (ADR 094). Pinned to the release the sibling goats
 # checkout uses and this port was written against; the API moved after 1.2.
-iroh = "=1.2.0"
+#
+# `tls-ring` is dropped from the default set: only aws-lc-rs implements ML-KEM,
+# and noq prefers its ring provider whenever both are linked. The other default
+# features are kept as they were.
+iroh = { version = "=1.2.0", default-features = false, features = [
+    "fast-apple-datapath",
+    "metrics",
+    "portmapper",
+    "tls-aws-lc-rs",
+] }
 iroh-tickets = "=1.0.0"
+# iroh depends on rustls with default features off, so the post-quantum policy
+# is requested here. `prefer-post-quantum` links aws-lc-rs and puts the hybrid
+# X25519MLKEM768 group first in rustls's default provider; `winter-share` also
+# orders the groups explicitly on its endpoint (ADR 094's PQ amendment).
+rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
 tokio = { version = "1", default-features = false }
 semver = { version = "1", features = ["serde"] }
 # 0.11 so the registry's digest and the transport's ed25519-dalek share one
