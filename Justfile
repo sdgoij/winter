@@ -79,7 +79,7 @@ doc:
     cargo test --workspace --doc --exclude winter-node
 
 # Every gate, in the order CI runs them.
-gate: fmt clippy deny test test-rehydrate test-share doc
+gate: fmt clippy deny test test-rehydrate test-share check-share notices-check doc
 
 # The inner loop. Not the gate.
 fast: fmt clippy test test-rehydrate test-share
@@ -92,13 +92,27 @@ linux *args:
 build:
     cargo build --workspace
 
-# Assemble a runnable Windows release folder: binary, licence, readme.
+# Build the release binary's feature set without optimisation, so a tag cannot
+# be the first build of `app --features share` (ADR 094).
+check-share:
+    cargo check -p app --features share
+
+# Regenerate the third-party notice file from the release dependency graph.
+notices:
+    cargo run -q -p xtask -- notices
+
+# Fail when the committed notice file does not match the lockfile.
+notices-check:
+    cargo run -q -p xtask -- notices --check
+
+# Assemble a runnable Windows release folder: binary, licence, notices, readme.
 dist:
-    cargo build --release -p app
+    cargo build --release -p app --features share
     rm -rf dist
     mkdir -p dist
     cp target/release/winter.exe dist/winter.exe
     cp LICENSE.md dist/LICENSE.md
+    cp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md
     cp README.md dist/README.md
 
 # Build and package this platform's release archive into `dist/`. On Linux the

@@ -158,7 +158,7 @@ if [ "${1:-}" = "--app" ]; then
         echo "package: a .app is macOS only" >&2
         exit 1
     fi
-    cargo build --release -p app
+    cargo build --release -p app --features share
     build_app "dist/Winter.app" "$target_dir/release/winter" "$target_dir/release/winter"
     echo "dist/Winter.app"
     exit 0
@@ -186,7 +186,7 @@ check_target() {
     fi
 }
 
-cargo build --release -p app
+cargo build --release -p app --features share
 icon_binary="$target_dir/release/winter"
 
 for target in $targets; do
@@ -211,6 +211,7 @@ for target in $targets; do
     MINGW* | MSYS* | CYGWIN*)
         cp "$binary" "$stage/winter.exe"
         cp LICENSE.md "$stage/LICENSE.md"
+        cp THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
         cp README.md "$stage/README.md"
         powershell -NoProfile -ExecutionPolicy Bypass -Command \
             "Compress-Archive -LiteralPath '$(cygpath -m "$stage")' -DestinationPath '$(cygpath -m "$root/dist/$name.zip")' -Force"
@@ -219,6 +220,7 @@ for target in $targets; do
     Darwin)
         build_app "$stage/Winter.app" "$binary" "$icon_binary"
         cp LICENSE.md "$stage/LICENSE.md"
+        cp THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
         cp README.md "$stage/README.md"
         # The image's root is the stage's contents: the app, the documents and
         # the Applications shortcut a user drags it onto.
@@ -233,6 +235,7 @@ for target in $targets; do
         # (ADR 077).
         cp "$binary" "$stage/winter"
         cp LICENSE.md "$stage/LICENSE.md"
+        cp THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
         cp README.md "$stage/README.md"
         cp packaging/linux/install.sh "$stage/install.sh"
         chmod +x "$stage/install.sh"
@@ -251,6 +254,7 @@ for target in $targets; do
     *)
         cp "$binary" "$stage/winter"
         cp LICENSE.md "$stage/LICENSE.md"
+        cp THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
         cp README.md "$stage/README.md"
         tar -czf "$root/dist/$name.tar.gz" -C "$root/dist" "$name"
         echo "dist/$name.tar.gz"

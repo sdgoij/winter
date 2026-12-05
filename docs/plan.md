@@ -1710,7 +1710,7 @@ profile by name. The rest of `src/cascadia` remains.
     service drops the call. On Windows an unpackaged binary borrows PowerShell's
     application id, which is where the toast's attribution comes from.
     **Tests:** the message normalisation, not the OS call.
-- [ ] Tab sharing — `crates/share` and the `term::rehydrate` keyframe; the
+- [x] Tab sharing — `crates/share` and the `term::rehydrate` keyframe; the
   design is `docs/tab-sharing-scope.md` and the decision is ADR 094. M1 (the
   serializer), M2 (the transport: ticket, handshake, read-only attach, keyframe
   plus tail, roster, disconnect) and M3 (the tee, remote input, driver role and
@@ -1719,7 +1719,9 @@ profile by name. The rest of `src/cascadia` remains.
   feature: the share/attach actions, the ticket-and-roster panel, the remote tab
   sized to the host, and the detach-on-exit rule. `gtk4` landed the same
   milestone with a share window and an attach window; `cocoa` landed it with the
-  in-pane share notice, a roster window and an attach window.
+  in-pane share notice, a roster window and an attach window. Release packaging
+  builds with the feature (`just package`, `just dist`), so the shipped binary
+  includes it; the default `cargo build` stays free of iroh.
 
 ### Terminal Control
 
@@ -2103,7 +2105,7 @@ state at a glance, with the owning crate's measured test count.
 | **10. Settings** | ✅ DONE | 83 tests; TOML, profiles, chords, schemes, themes, editor (ADRs 022–032, 034, 035) |
 | **11. Audio** | ✅ DONE | 7 tests; bell and DECPS tones (ADR 033) |
 | **12. Testing** | ⏳ SWEEP | The corpus, property and long-running cases grow with each port |
-| **13. Polish** | ⏳ NOT STARTED | CLI arguments, logging, packaging |
+| **13. Polish** | ⚠️ PARTIAL | Packaging landed (`just package`, ADRs 077, 078); CLI arguments remain |
 | **14. CI/CD** | ✅ DONE | One workflow (`.github/workflows/ci.yml`): the gate and a `Full tests` job (`just test-long`, the `#[ignore]`d cases in release mode) on x86-64 and arm64 Linux, Windows and an Intel macOS host (`macos-15-intel`); the macOS gate also cross-checks the arm64 slice and builds the app bundle, and the Intel host packages both macOS architectures so no arm64 macOS runner is needed; a `v*` tag packages a versioned package per host and publishes it (`just package`) |
 | **15. Native Linux shell** | ✅ DONE | ADR 075 shipped the GTK 4 shell — a window whose title bar is a strip it paints, the shared input rules, scrollback, the find bar, the settings editor and the GPU content path (ADR 076) — and ADR 079 deleted the egui fallback. The package is an app tree with an AppImage (ADRs 077, 078); its measurements and Wayland traps stay in [`linux-shell-scope.md`](linux-shell-scope.md) |
 | **Post-1.0 Chaos layer** | 💤 PARKED | Optional "Shitty Winter" edition: Slag-driven `bugs` instead of extensions, behind a narrow mischief surface. See below |

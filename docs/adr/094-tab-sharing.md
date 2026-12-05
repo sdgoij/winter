@@ -184,3 +184,9 @@ The cost is `aws-lc-sys`, a C dependency built with cmake, and about 1 KiB more
 in each handshake direction, so a handshake may need more than one datagram.
 `crates/share/src/node.rs` has a case asserting the offer order, and the host
 and client cases exercise a real handshake with that provider.
+
+Release packaging enables the feature: `scripts/package.sh` and `just dist`
+build `app --features share`, which turns on `winter-share/transport`, so the
+shipped binary includes tab sharing and the handshake above. The gate's
+`check-share` compiles that feature set, so a tag is never the first build with
+it.

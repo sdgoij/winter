@@ -378,10 +378,13 @@ tokio or sockets; the network crate must not be depended on by it.
 
 `share` is a feature of the shells and `app`, off by default so the workspace
 build and `demo`, `napi`, `harness`, `embed` and wasm never pay iroh's build
-time; `cargo build -p app --features share` is the desktop build that has it.
-The `rehydrate` feature's corpus is `just test-rehydrate`, the transport's is
+time; `cargo build -p app --features share` is the desktop build that has it, and
+`just package`/`just dist` pass it, so a release binary includes sharing. The
+`rehydrate` feature's corpus is `just test-rehydrate`, the transport's is
 `just test-share`, and now that the WinUI shell consumes it, `just clippy` and
-`just test-share` build `winter-winui` with its `share` feature too.
+`just test-share` build `winter-winui` with its `share` feature too. `just
+gate` also compiles `app --features share` (the `check-share` recipe), so a tag
+is never the first build with the feature.
 
 The `Action` lives in `settings` because it is just a name; the *behaviour* is
 in each shell, which is how every other action works (ADR 023).

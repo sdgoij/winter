@@ -201,23 +201,28 @@ just gate        # formatting, lints, licences, tests, doc tests
 just fast        # the inner loop: formatting, lints, tests
 just test-crate vt
 just test-long   # release mode, ignored cases included (font discovery)
+just notices     # regenerate THIRD_PARTY_NOTICES.md from the release graph
 just hooks       # enable the pre-commit hook, once per clone
 ```
 
 On Windows the console host is Winter itself: the pty serves the ported console
 loop in this process, so there is no `OpenConsole.exe` to copy and no child host.
-`just dist` assembles a runnable release folder with just `winter.exe` and the
-documents (ADR 055, ADR 097).
+`just dist` assembles a runnable release folder with `winter.exe`, the licence,
+the third-party notices and the readme, built with the release feature set (ADR
+055, ADR 094, ADR 097).
 
 `just package` builds the release binary and wraps that folder in one package
 named after the version and the target:
 `dist/winter-<version>-<target>.zip` on Windows, `.tar.gz` on Linux and `.dmg`
-on macOS. Pushing a tag named `v<version>` — or `v<version>-<prerelease>`,
-which publishes a prerelease — runs the gate on all four hosts, then each host
-packages the binary it tested and the packages are published with a
-`SHA256SUMS` (`.github/workflows/ci.yml`). A prerelease tag labels the packages
-with the release's own version (`winter-0.1.0-preview.1-…`), so a preview and
-the final release never share a file name.
+on macOS. A release build turns on the `share` feature, so the shipped binary
+has tab sharing (and the post-quantum handshake), and every package carries
+`LICENSE.md`, `THIRD_PARTY_NOTICES.md` and `README.md`. Pushing a tag named
+`v<version>` — or `v<version>-<prerelease>`, which publishes a prerelease —
+runs the gate on all four hosts, then each host packages the binary it tested
+and the packages are published with a `SHA256SUMS`
+(`.github/workflows/ci.yml`). A prerelease tag labels the packages with the
+release's own version (`winter-0.1.0-preview.1-…`), so a preview and the final
+release never share a file name.
 
 On macOS the disk image holds `Winter.app` and an `Applications` shortcut, so a
 user drags the app across to install it. `just app` builds the bundle directly
@@ -255,7 +260,8 @@ cargo install cargo-deny --locked
 ```
 
 Linux builds the GTK shell by default, so it needs GTK 4.10 development
-headers; the other hosts need nothing extra:
+headers; a release build also enables `share`, whose `aws-lc-rs` needs cmake
+(the hosted CI images have it). The other hosts need nothing extra:
 
 ```sh
 sudo dnf install gtk4-devel     # or: sudo apt install libgtk-4-dev

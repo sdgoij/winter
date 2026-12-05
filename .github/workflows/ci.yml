@@ -230,11 +230,10 @@ jobs:
         with:
           just-version: "1.59.0"
       # `just package` names the archive after the version in Cargo.toml and the
-      # target it built for (scripts/package.sh).
-      #
-      # Windows packaging copies OpenConsole.exe from the installed Windows
-      # Terminal (scripts/console-host.ps1, ADR 055), which the runner image
-      # carries; without it the archive would lose image support silently.
+      # target it built for (scripts/package.sh). It builds with the `share`
+      # feature (ADR 094), so the archive carries tab sharing; aws-lc-rs builds
+      # with the cmake the hosted images provide. The Windows archive is the
+      # in-process host, so there is no OpenConsole.exe to copy (ADRs 097, 103).
       - name: Build and package
         env:
           # The release's label, so a preview and the final release cannot ship

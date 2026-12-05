@@ -25,6 +25,7 @@ members = [
     "crates/demo",
     "crates/napi",
     "crates/app",
+    "crates/xtask",
     "crates/conhost",
 ]
 
