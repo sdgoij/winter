@@ -101,7 +101,9 @@ iroh = "=1.2.0"
 iroh-tickets = "=1.0.0"
 tokio = { version = "1", default-features = false }
 semver = { version = "1", features = ["serde"] }
-sha2 = "0.10"
+# 0.11 so the registry's digest and the transport's ed25519-dalek share one
+# sha2; 0.10 pulled a second digest/block-buffer generation of its own.
+sha2 = "0.11"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Archive extraction for a registry install. Stored and deflate only, so no
 # bzip2, lzma, zstd or AES and their licence surface (ADR 088). The zlib-rs

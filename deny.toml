@@ -80,6 +80,59 @@ multiple-versions = "warn"
 # to each other; they are never published, so there is no version to pin.
 allow-wildcard-paths = true
 wildcards = "deny"
+# Every duplicate below is a third-party major-version split that no requirement
+# in this workspace can align: the newer generation is kept tracked, so a *new*
+# duplicate still warns, and the exact pin means a later release of a skipped
+# crate reports again instead of staying hidden. The unrecoverable ones are
+# named in the comments; the transport's tree is iroh 1.2 (ADR 094).
+skip = [
+    # iroh's HTTP/bencode path (attohttpc, igd-next) still uses base64 0.22.
+    { name = "base64", version = "=0.22.1" },
+    # indexmap 2 / hashbrown 0.15 and 0.16, reached through iroh and the
+    # registry's own dependencies.
+    { name = "foldhash", version = "=0.1.5" },
+    { name = "hashbrown", version = "=0.15.5" },
+    { name = "hashbrown", version = "=0.16.1" },
+    # rand 0.8 in the transport's tree; rand 0.9 and 0.10 use getrandom 0.4.
+    { name = "getrandom", version = "=0.2.17" },
+    # n0-dns-resolver's cache still uses lru 0.18.
+    { name = "lru", version = "=0.18.5" },
+    # netwatch 0.19 and ipconfig each carry their own netdev/netlink generation.
+    { name = "netdev", version = "=0.45.1" },
+    { name = "netlink-packet-core", version = "=0.8.2" },
+    { name = "netlink-packet-route", version = "=0.31.0" },
+    { name = "netlink-sys", version = "=0.8.8" },
+    # heapless 0.7 (noq) pins spin 0.9.
+    { name = "spin", version = "=0.9.9" },
+    # aes-gcm 0.10, which the packet path uses, is still on the digest 0.10
+    # generation of its common crates.
+    { name = "cpufeatures", version = "=0.2.17" },
+    { name = "crypto-common", version = "=0.1.7" },
+    # napi-derive 3 asks for convert_case 0.12; derive_more (iroh) asks for 0.10.
+    { name = "convert_case", version = "=0.10.0" },
+    # The proc-macro ecosystem is split between syn 2 and syn 3.
+    { name = "syn", version = "=2.0.117" },
+    # png 0.18 pins miniz_oxide 0.8; the kitty decoder and flate2 use 0.9.
+    { name = "miniz_oxide", version = "=0.8.9" },
+    # glib, the GTK shell's binding, loads its libraries with libloading 0.8;
+    # napi-sys uses 0.9.
+    { name = "libloading", version = "=0.8.9" },
+    # A macOS system binding still uses mach2 0.6.
+    { name = "mach2", version = "=0.6.0" },
+    # The Win32 shells span two windows generations: DirectWrite's implement
+    # macro expands through 0.62's windows_core, windows-reactor needs 0.100,
+    # and iroh's netwatch/wmi and notify-rust's tauri-winrt-notification also
+    # pin 0.62. The 0.62 family is skipped; a 0.63 or 0.101 reports again.
+    { name = "windows-collections", version = "=0.3.2" },
+    { name = "windows-core", version = "=0.62.2" },
+    { name = "windows-future", version = "=0.3.2" },
+    { name = "windows-implement", version = "=0.60.2" },
+    { name = "windows-interface", version = "=0.59.3" },
+    { name = "windows-link", version = "=0.2.1" },
+    { name = "windows-result", version = "=0.4.1" },
+    { name = "windows-strings", version = "=0.5.1" },
+    { name = "windows-threading", version = "=0.2.1" },
+]
 
 [sources]
 unknown-registry = "deny"
