@@ -611,7 +611,11 @@ impl TextBuffer {
             buffer_row.row.write_cell(col, OutputCell::from_char(c));
         }
 
-        self.cursor.move_right(1);
+        // A row holds `screen_width` cells, so a cursor moved one past the last
+        // would be outside the buffer a painter or a reflow reads. Stop it on
+        // the final cell instead, as a terminal leaves it pending the wrap.
+        let column = (col + 1).clamp(0, (self.screen_width - 1).max(0));
+        self.cursor.set_position(row, column);
         self.mutation_id += 1;
     }
 
@@ -2068,6 +2072,18 @@ mod tests {
         let mut buf = TextBuffer::new();
         buf.write_string("Hello");
         assert_eq!(buf.cursor().column(), 5);
+    }
+
+    #[test]
+    fn writing_past_the_last_column_keeps_the_cursor_inside_the_row() {
+        let mut buffer = TextBuffer::with_dimensions(2, 1, 0);
+        buffer.write_string("hi");
+
+        // The row is two cells wide, so the cursor stops on the last one rather
+        // than at column 2, where a same-size resize would leave it outside the
+        // buffer and a painter would read past the row.
+        assert_eq!(buffer.cursor().position(), (0, 1));
+        assert_eq!(buffer.get_row_at_screen_line(0).expect("a row").get_text(), "hi");
     }
 
     #[test]
