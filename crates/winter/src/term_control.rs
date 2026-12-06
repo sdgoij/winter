@@ -280,6 +280,21 @@ impl Control {
         }
     }
 
+    /// Sends bytes to the program, as the terminal's own encoding would.
+    ///
+    /// A host that translated a key itself, or that feeds a program reading raw
+    /// input, has bytes rather than text; they take the same path to the pty
+    /// that typed text does.
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        crate::trace::bytes("out", bytes);
+        if self.connection.write(bytes).is_err() {
+            self.exited = true;
+        }
+    }
+
     /// Tells the program whether the pane has focus.
     ///
     /// Only a program that asked for focus reporting (DECSET 1004) gets a

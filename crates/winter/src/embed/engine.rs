@@ -9,6 +9,8 @@
 //! a shell measures a face because it draws glyphs, while an editor panel
 //! already has a text stack and only needs the cells.
 
+use term::input::MouseEvent;
+
 use crate::grid;
 use crate::input;
 use crate::term_connection::Connection;
@@ -21,6 +23,8 @@ pub struct Engine {
     pub(crate) control: Control,
     pub(crate) view: View,
     size: (i32, i32),
+    /// The modifier sides the toolkit collapses but the encoder distinguishes.
+    sides: input::ModifierSides,
 }
 
 impl Engine {
@@ -46,6 +50,7 @@ impl Engine {
             control: Control::new_with_scrollback(connection, (columns, rows), scrollback_height),
             view: View::new(),
             size: (columns, rows),
+            sides: input::ModifierSides::default(),
         }
     }
 
@@ -64,6 +69,52 @@ impl Engine {
     /// when the state changes.
     pub fn focus(&mut self, focused: bool) {
         self.control.focus(focused);
+    }
+
+    /// Sends text to the program, as if the user had typed it.
+    pub fn write(&mut self, text: &str) {
+        self.control.write(text);
+    }
+
+    /// Sends bytes to the program, as the terminal's own encoding would.
+    ///
+    /// A host that translated a key itself, or that feeds a program reading raw
+    /// input, has bytes rather than text.
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        self.control.write_bytes(bytes);
+    }
+
+    /// Pastes text through the terminal's bracketed-paste filter.
+    pub fn paste(&mut self, text: &str) {
+        self.control.paste(text);
+    }
+
+    /// Translates one toolkit event and sends what it encodes.
+    ///
+    /// The rules — a printable key arriving twice, modifier sides, AltGr — are
+    /// [`crate::input`]'s, so a host does not re-derive them (ADRs 009, 040).
+    /// Typing returns the view to the live screen, as every shell does.
+    pub fn key(&mut self, event: &input::Event) {
+        let modes = self.control.input_modes();
+        let outcome = input::translate(event, &mut self.sides, modes.win32_input, modes.reports_all_keys());
+
+        if outcome.activity {
+            self.view.scroll_to_bottom();
+        }
+        if let Some(text) = outcome.paste {
+            self.control.paste(&text);
+        }
+        for key in outcome.keys {
+            self.control.send_key(&key);
+        }
+    }
+
+    /// Sends a mouse event to a program that tracks the mouse.
+    ///
+    /// Returns whether it was taken; a terminal that is not tracking owns the
+    /// wheel and the clicks itself, so the host scrolls or selects instead.
+    pub fn mouse(&mut self, event: &MouseEvent) -> bool {
+        self.control.send_mouse(event)
     }
 
     /// Sets the shape the cursor is drawn with until the program picks one.
@@ -336,6 +387,39 @@ mod tests {
         engine.focus(true);
 
         assert_eq!(String::from_utf8_lossy(&queue.written()), "\x1b[I");
+    }
+
+    #[test]
+    fn written_input_reaches_the_connection() {
+        let (mut engine, queue) = engine(4, 2);
+
+        engine.write("ls\r");
+        engine.write_bytes(b"\x1b[A");
+
+        assert_eq!(String::from_utf8_lossy(&queue.written()), "ls\r\x1b[A");
+    }
+
+    #[test]
+    fn a_key_event_is_encoded_and_sent() {
+        let (mut engine, queue) = engine(8, 2);
+
+        engine.key(&input::Event::Text("a".to_string()));
+
+        assert_eq!(String::from_utf8_lossy(&queue.written()), "a");
+    }
+
+    #[test]
+    fn the_wheel_belongs_to_the_host_until_the_program_tracks_the_mouse() {
+        use term::input::{MouseEvent, WheelAxis};
+
+        let (mut engine, queue) = engine(8, 2);
+        let wheel = MouseEvent::wheel((0, 0), WheelAxis::Vertical, 120);
+        assert!(!engine.mouse(&wheel));
+
+        queue.feed(b"\x1b[?1000h");
+        engine.pump();
+
+        assert!(engine.mouse(&wheel));
     }
 
     #[test]

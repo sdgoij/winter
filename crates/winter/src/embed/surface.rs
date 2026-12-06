@@ -17,7 +17,7 @@ use term::input::MouseEvent;
 use types::color_table::ColorTable;
 use utils::InclusiveRect;
 
-use crate::input::{self, Event, ModifierSides};
+use crate::input::{self, Event};
 use crate::term_connection::Connection;
 use crate::term_events::TerminalEvent;
 use crate::terminal_render::TerminalData;
@@ -50,8 +50,6 @@ pub struct Surface {
     engine: Engine,
     renderer: Renderer<TerminalData>,
     shared: SharedBackend,
-    /// The modifier sides the toolkit collapses but the encoder distinguishes.
-    sides: ModifierSides,
     /// The cell size in pixels, which a resize needs and the host measured.
     cell: (u16, u16),
     /// Whether anything has changed since the last painted frame.
@@ -93,7 +91,6 @@ impl Surface {
             engine,
             renderer,
             shared,
-            sides: ModifierSides::default(),
             cell,
             // The first frame has nothing to compare against.
             dirty: true,
@@ -103,35 +100,20 @@ impl Surface {
 
     /// Sends text to the program, as if the user had typed it.
     pub fn write(&mut self, text: &str) {
-        self.engine.control.write(text);
+        self.engine.write(text);
     }
 
     /// Pastes text through the terminal's bracketed-paste filter.
     pub fn paste(&mut self, text: &str) {
-        self.engine.control.paste(text);
+        self.engine.paste(text);
     }
 
     /// Translates one toolkit event and sends what it encodes.
     ///
     /// The rules — a printable key arriving twice, modifier sides, AltGr — are
     /// [`crate::input`]'s, so a host does not re-derive them (ADR 009, 040).
-    /// Whether a printable key travels as its character or as a key is the
-    /// program's: one that asked for every key (the kitty protocol's
-    /// report-all-keys) needs the release as well, and only the key carries it.
     pub fn key(&mut self, event: &Event) {
-        let modes = self.engine.control.input_modes();
-        let outcome = input::translate(event, &mut self.sides, modes.win32_input, modes.reports_all_keys());
-
-        // Typing returns the view to the live screen, as every shell does.
-        if outcome.activity {
-            self.engine.view.scroll_to_bottom();
-        }
-        if let Some(text) = outcome.paste {
-            self.engine.control.paste(&text);
-        }
-        for key in outcome.keys {
-            self.engine.control.send_key(&key);
-        }
+        self.engine.key(event);
     }
 
     /// Sends a mouse event to a program that tracks the mouse.
@@ -139,7 +121,7 @@ impl Surface {
     /// Returns whether it was taken; a terminal that is not tracking owns the
     /// wheel and the clicks itself, so the host scrolls or selects instead.
     pub fn mouse(&mut self, event: &MouseEvent) -> bool {
-        self.engine.control.send_mouse(event)
+        self.engine.mouse(event)
     }
 
     /// Whether the program is tracking the mouse, so the pointer belongs to it.

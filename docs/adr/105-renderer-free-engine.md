@@ -36,7 +36,8 @@ Two facts make the split natural rather than a new abstraction:
 3. **`Engine` is the painting contract for a host with its own text stack.**
    A host that draws cells uses `Engine::snapshot`; a host that wants pixels
    uses `Surface`. `Engine` also exposes the scroll, selection, search, link and
-   row/history facts a painter needs, and none of them names a toolkit.
+   row/history facts a painter needs, and the input path — text, bytes, a paste,
+   a toolkit event and the mouse — and none of them names a toolkit.
 4. **The renderer is the only renderer-dependent part.** The `render` feature
    gates `Surface` and `terminal_render`, so an embedding build leaves `renderer`
    out. The split is recorded here so the renderer's place is not mistaken for a
