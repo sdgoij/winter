@@ -971,6 +971,9 @@ impl AdaptDispatch {
             backarrow_key: self.modes.contains(ModeFlags::DECBKM),
             win32_input: self.modes.contains(ModeFlags::WIN32_INPUT),
             send_c1: self.modes.contains(ModeFlags::SEND_C1),
+            line_wrap: self.modes.contains(ModeFlags::DECAWM),
+            origin: self.modes.contains(ModeFlags::DECOM),
+            insert: self.modes.contains(ModeFlags::IRM),
             utf8_mouse: self.modes.contains(ModeFlags::MOUSE_UTF8),
             sgr_mouse: self.modes.contains(ModeFlags::MOUSE_SGR),
             default_mouse: self.modes.contains(ModeFlags::MOUSE_VT200),
@@ -3938,6 +3941,24 @@ mod tests {
         let mut dispatch = AdaptDispatch::new();
         dispatch.set_horizontal_margins(5, 75);
         assert_eq!(dispatch.horizontal_margins(), (5, 75));
+    }
+
+    #[test]
+    fn input_modes_report_wrap_origin_and_insert() {
+        let mut dispatch = AdaptDispatch::new();
+        let modes = dispatch.input_modes();
+        assert!(modes.line_wrap, "DECAWM is on at power-on");
+        assert!(!modes.origin);
+        assert!(!modes.insert);
+
+        dispatch.set_mode_flag(ModeFlags::DECAWM, false);
+        dispatch.set_mode_flag(ModeFlags::DECOM, true);
+        dispatch.set_mode_flag(ModeFlags::IRM, true);
+
+        let modes = dispatch.input_modes();
+        assert!(!modes.line_wrap);
+        assert!(modes.origin);
+        assert!(modes.insert);
     }
 
     #[test]

@@ -1,13 +1,14 @@
-//! `InputModes` — the snapshot of input-affecting modes.
+//! `InputModes` — the snapshot of the terminal modes a host reads.
 //!
 //! Upstream's `TerminalInput` owns these flags and the adapter writes into it
 //! through a reference. Here the adapter is the single home for terminal state
-//! (ADR 002), so the input engine receives a copy for each event (ADR 009).
+//! (ADR 002), so the input engine receives a copy for each event (ADR 009), and
+//! an embedding reads the same snapshot when it projects the terminal.
 //!
-//! The default is upstream's initial set: ANSI mode, auto-repeat and alternate
-//! scroll are enabled, everything else is not.
+//! The default is upstream's initial set: ANSI mode, auto-repeat, auto-wrap and
+//! alternate scroll are enabled, everything else is not.
 
-/// The input-affecting modes, as a snapshot of the terminal's state.
+/// The terminal modes, as a snapshot of the terminal's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputModes {
     /// LNM — a line feed also returns the carriage.
@@ -26,6 +27,12 @@ pub struct InputModes {
     pub win32_input: bool,
     /// S8C1T — send eight-bit control codes.
     pub send_c1: bool,
+    /// DECAWM — a line that reaches the last column wraps.
+    pub line_wrap: bool,
+    /// DECOM — cursor addressing is relative to the top margin.
+    pub origin: bool,
+    /// IRM — writing shifts the rest of the row right.
+    pub insert: bool,
     /// Mode 1005 — UTF-8 mouse coordinates.
     pub utf8_mouse: bool,
     /// Mode 1006 — SGR mouse coordinates.
@@ -58,6 +65,9 @@ impl Default for InputModes {
             backarrow_key: false,
             win32_input: false,
             send_c1: false,
+            line_wrap: true,
+            origin: false,
+            insert: false,
             utf8_mouse: false,
             sgr_mouse: false,
             default_mouse: false,
