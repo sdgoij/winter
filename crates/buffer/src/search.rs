@@ -126,6 +126,80 @@ pub fn find_in_rows(rows: &[(i32, &Row)], needle: &str) -> Vec<TextMatch> {
     matches
 }
 
+/// Finds every match reported by `find`, in document order.
+///
+/// This is the extension point for a host that owns its own search syntax — a
+/// regular expression, smart case, wildcards — and only needs the terminal's
+/// coordinates. `find` receives the joined text and a byte offset to resume
+/// from, and returns the half-open byte range of the next match. The rows are
+/// joined the way [`find_in_rows`] joins them, so a match may run through an
+/// autowrap but never through a real line break. Zero-length matches are
+/// skipped so the scan always advances.
+pub fn find_in_rows_with<F>(rows: &[(i32, &Row)], mut find: F) -> Vec<TextMatch>
+where
+    F: FnMut(&str, usize) -> Option<(usize, usize)>,
+{
+    let mut matches = Vec::new();
+
+    let mut text = String::new();
+    let mut spans = Vec::with_capacity(rows.len());
+    let mut chars = 0;
+    for (index, (row_number, row)) in rows.iter().enumerate() {
+        let start = chars;
+        let row_text = row.get_text_range(0, row.measure_right());
+        chars += row_text.chars().count();
+        text.push_str(&row_text);
+        spans.push(RowSpan {
+            index,
+            row: *row_number,
+            start,
+        });
+        if !row.is_wrap() {
+            text.push('\n');
+            chars += 1;
+        }
+    }
+
+    // The matcher reports byte offsets, but the position map counts characters.
+    let mut byte_to_char = vec![0; text.len() + 1];
+    for (char_index, (byte, _)) in text.char_indices().enumerate() {
+        byte_to_char[byte] = char_index;
+    }
+    byte_to_char[text.len()] = chars;
+
+    let mut from = 0;
+    while from < text.len() {
+        let Some((start, end)) = find(&text, from) else {
+            break;
+        };
+        let start_char = byte_to_char[start];
+        let end_char = byte_to_char[end];
+        if end_char > start_char {
+            let (start_row, start_column) = position_of(&spans, rows, start_char);
+            let (end_row, end_column) = position_of(&spans, rows, end_char);
+            matches.push(TextMatch {
+                start_row,
+                start_column,
+                end_row,
+                end_column,
+            });
+            from = end;
+        } else {
+            from = next_char_boundary(&text, start);
+        }
+    }
+
+    matches
+}
+
+/// The next character boundary at or after `at`.
+fn next_char_boundary(text: &str, at: usize) -> usize {
+    text[at..]
+        .chars()
+        .next()
+        .map_or(text.len(), |character| at + character.len_utf8())
+}
+
 /// Lowercases every character, keeping the index of the character it came from.
 fn fold(text: &[char]) -> (Vec<char>, Vec<usize>) {
     let mut folded = Vec::with_capacity(text.len());
@@ -496,6 +570,42 @@ mod tests {
                 end_column: 5,
             }]
         );
+    }
+
+    fn literal(needle: &str) -> impl FnMut(&str, usize) -> Option<(usize, usize)> + '_ {
+        move |text, from| {
+            text[from..]
+                .find(needle)
+                .map(|at| (from + at, from + at + needle.len()))
+        }
+    }
+
+    #[test]
+    fn a_host_matcher_reports_the_same_matches_as_a_literal_search() {
+        let first = wrapped(row_of("abcde", 5));
+        let second = row_of("fgh", 5);
+        let rows = [(0, &first), (1, &second)];
+
+        assert_eq!(find_in_rows_with(&rows, literal("def")), find_in_rows(&rows, "def"));
+    }
+
+    #[test]
+    fn a_host_matcher_maps_multibyte_text_to_columns() {
+        let row = row_of("日本", 6);
+
+        assert_eq!(
+            find_in_rows_with(&[(0, &row)], literal("本")),
+            find_in_rows(&[(0, &row)], "本")
+        );
+    }
+
+    #[test]
+    fn a_zero_length_match_advances_and_is_not_reported() {
+        let row = row_of("ab", 4);
+
+        let matches = find_in_rows_with(&[(0, &row)], |text, from| (from < text.len()).then_some((from, from)));
+
+        assert!(matches.is_empty());
     }
 
     #[test]

@@ -39,6 +39,18 @@ impl SearchHandle {
         let buffer = self.buffer.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         buffer.find_text(query)
     }
+
+    /// Finds the matches `find` reports in the document, history included.
+    ///
+    /// `find` owns the search syntax; the handle only supplies the text and
+    /// maps the result back to document coordinates.
+    pub fn find_with<F>(&self, find: F) -> Vec<buffer::TextMatch>
+    where
+        F: FnMut(&str, usize) -> Option<(usize, usize)>,
+    {
+        let buffer = self.buffer.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        buffer.find_text_with(find)
+    }
 }
 
 /// A terminal and the shell behind it.
@@ -546,6 +558,16 @@ impl Control {
         let buffer = self.terminal.page_manager_mut().active_page().buffer();
         let buffer = buffer.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         (buffer.find_text(query), buffer.document_height())
+    }
+
+    /// The matches `find` reports and the document height they were found in.
+    pub fn find_matches_with<F>(&mut self, find: F) -> (Vec<buffer::TextMatch>, i32)
+    where
+        F: FnMut(&str, usize) -> Option<(usize, usize)>,
+    {
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        let buffer = buffer.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (buffer.find_text_with(find), buffer.document_height())
     }
 
     /// A handle to the active page's buffer, for a search on another thread.

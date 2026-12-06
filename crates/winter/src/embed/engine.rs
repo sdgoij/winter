@@ -295,6 +295,19 @@ impl Engine {
         self.control.find_matches(query).0
     }
 
+    /// Finds every match `find` reports, in document order.
+    ///
+    /// This is the extension point for a host that owns its search syntax — a
+    /// regular expression, smart case, wildcards. `find` receives the joined
+    /// document text and a byte offset to resume from, and returns the half-open
+    /// byte range of the next match.
+    pub fn find_with<F>(&mut self, find: F) -> Vec<buffer::TextMatch>
+    where
+        F: FnMut(&str, usize) -> Option<(usize, usize)>,
+    {
+        self.control.find_matches_with(find).0
+    }
+
     /// A handle for searching the active page without holding the engine.
     ///
     /// The handle is `Send + Sync`, so a host can move a large search to another
@@ -403,6 +416,22 @@ mod tests {
 
         assert_eq!(screen.cursor, (2, 0));
         assert!(screen.cursor_visible);
+    }
+
+    #[test]
+    fn a_host_matcher_can_search_the_engine() {
+        let (mut engine, _queue) = engine_with_output(20, 3, b"hello world\r\nworldly");
+
+        let needle = "world";
+        let matches = engine.find_with(|text, from| {
+            text[from..]
+                .find(needle)
+                .map(|at| (from + at, from + at + needle.len()))
+        });
+
+        assert_eq!(matches.len(), 2);
+        assert_eq!((matches[0].start_row, matches[0].start_column), (0, 6));
+        assert_eq!((matches[1].start_row, matches[1].start_column), (1, 0));
     }
 
     #[test]

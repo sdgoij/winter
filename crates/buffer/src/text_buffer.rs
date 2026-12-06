@@ -777,6 +777,25 @@ impl TextBuffer {
         crate::search::find_in_rows(&rows, needle)
     }
 
+    /// Finds every match `find` reports, in document order.
+    ///
+    /// This is the extension point for a host that owns its own search syntax:
+    /// `find` gets the joined document text and a byte offset to resume from,
+    /// and returns the half-open byte range of the next match. Rows are joined
+    /// the way [`find_text`](Self::find_text) joins them. See
+    /// [`crate::search::find_in_rows_with`].
+    pub fn find_text_with<F>(&self, find: F) -> Vec<TextMatch>
+    where
+        F: FnMut(&str, usize) -> Option<(usize, usize)>,
+    {
+        let rows: Vec<(i32, &Row)> = self
+            .document_rows()
+            .enumerate()
+            .map(|(index, row)| (index as i32, row))
+            .collect();
+        crate::search::find_in_rows_with(&rows, find)
+    }
+
     /// Returns the row at `line` in document order: history first, then the
     /// visible screen.
     ///
@@ -2194,6 +2213,32 @@ mod tests {
 
         // A whitespace-only needle would match unwritten cells.
         assert!(buffer.find_text("   ").is_empty());
+    }
+
+    #[test]
+    fn find_text_with_runs_a_host_matcher() {
+        let mut buffer = TextBuffer::with_dimensions(10, 2, 0);
+        buffer.write_string("alpha BETA");
+        buffer.cursor_mut().set_position(1, 0);
+        buffer.write_string("beta gamma");
+
+        let needle = "beta";
+        let found = buffer.find_text_with(|text, from| {
+            text[from..]
+                .find(needle)
+                .map(|at| (from + at, from + at + needle.len()))
+        });
+
+        // The host matcher is case-sensitive, so the upper-case row is skipped.
+        assert_eq!(
+            found,
+            vec![TextMatch {
+                start_row: 1,
+                start_column: 0,
+                end_row: 1,
+                end_column: 4,
+            }]
+        );
     }
 
     #[test]
