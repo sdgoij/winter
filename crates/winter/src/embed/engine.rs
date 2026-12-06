@@ -85,8 +85,8 @@ impl Engine {
     ///
     /// The report goes to a program that asked for one (DECSET 1004), and only
     /// when the state changes.
-    pub fn focus(&mut self, focused: bool) {
-        self.control.focus(focused);
+    pub fn focus(&mut self, focused: bool) -> Option<String> {
+        self.control.focus(focused)
     }
 
     /// Sends text to the program, as if the user had typed it.
@@ -102,9 +102,10 @@ impl Engine {
         self.control.write_bytes(bytes);
     }
 
-    /// Pastes text through the terminal's bracketed-paste filter.
-    pub fn paste(&mut self, text: &str) {
-        self.control.paste(text);
+    /// Pastes text through the terminal's bracketed-paste filter, returning
+    /// the bytes it sent so a host can log or forward them.
+    pub fn paste(&mut self, text: &str) -> String {
+        self.control.paste(text)
     }
 
     /// Translates one toolkit event and sends what it encodes.

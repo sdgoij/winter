@@ -319,10 +319,10 @@ impl Control {
     /// Only a program that asked for focus reporting (DECSET 1004) gets a
     /// report, and only on a change: a repeat of the state the terminal already
     /// sent produces nothing, which is upstream's `Terminal::FocusChanged`.
-    pub fn focus(&mut self, focused: bool) {
-        if let Some(bytes) = self.terminal.handle_focus(focused) {
-            self.write(&bytes);
-        }
+    pub fn focus(&mut self, focused: bool) -> Option<String> {
+        let bytes = self.terminal.handle_focus(focused)?;
+        self.write(&bytes);
+        Some(bytes)
     }
 
     /// Sets the shape the cursor is drawn with until the program picks one.
@@ -398,9 +398,10 @@ impl Control {
     }
 
     /// Pastes text through the terminal's bracketed-paste filter.
-    pub fn paste(&mut self, text: &str) {
+    pub fn paste(&mut self, text: &str) -> String {
         let bytes = self.terminal.paste(text);
         self.write(&bytes);
+        bytes
     }
 
     /// Tells the terminal and the program how large the grid is.
@@ -1021,9 +1022,10 @@ mod tests {
         let (mut control, connection) = control_with(b"");
 
         control.write("ls\r");
-        control.paste("pasted");
+        let pasted = control.paste("pasted");
 
         let written = String::from_utf8_lossy(&connection.written()).to_string();
+        assert_eq!(pasted, "pasted");
         assert!(written.starts_with("ls\r"), "{written:?}");
         assert!(written.ends_with("pasted"), "{written:?}");
     }
@@ -1034,14 +1036,14 @@ mod tests {
         control.pump();
         let written = || String::from_utf8_lossy(&connection.written()).to_string();
 
-        control.focus(true);
+        assert_eq!(control.focus(true).as_deref(), Some("\x1b[I"));
         assert_eq!(written(), "\x1b[I");
 
         // A repeat of the state the program already heard is not an event.
-        control.focus(true);
+        assert_eq!(control.focus(true), None);
         assert_eq!(written(), "\x1b[I");
 
-        control.focus(false);
+        assert_eq!(control.focus(false).as_deref(), Some("\x1b[O"));
         assert_eq!(written(), "\x1b[I\x1b[O");
     }
 
