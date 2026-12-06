@@ -24,6 +24,7 @@ use host::console_information::ConsoleInformation;
 use host::console_setup::SettingsSource;
 use host::delegation_config::DelegationPair;
 use types::WaitTerminationReason;
+use windows_sys::Win32::System::Threading::SetEvent;
 
 use crate::api_message::ApiMessage;
 use crate::api_sorter::ApiRoutines;
@@ -96,13 +97,33 @@ impl ConsoleIo<'_> {
     }
 
     /// Whether a read is queued on the input object.
-    ///
-    /// The IO loop pumps the terminal's input pipe while this is true; the
-    /// input object's queue holds only reads.
     pub fn has_pending_read(&self) -> bool {
         self.current_input
             .as_ref()
             .is_some_and(|input| !input.wait_queue().borrow().is_empty())
+    }
+
+    /// Wakes a client that waits on its console input handle.
+    ///
+    /// A blocking read is completed by the input object's wait queue, but a
+    /// client may instead wait on the handle and read only once input is
+    /// reported (Win32-OpenSSH's stdin thread does this while its session winds
+    /// down). The driver learns that input exists through the event the host
+    /// registers with `SetServerInformation`, so it is signaled whenever the
+    /// input buffer holds a record.
+    pub fn signal_input_available(&self) {
+        if self.input_event.is_null() {
+            return;
+        }
+        let Some(input) = self.current_input.as_ref() else {
+            return;
+        };
+        if input.buffer().borrow().is_empty() {
+            return;
+        }
+        // SAFETY: the event is created by the host and stays live for the
+        // console's life; the driver is the only other user.
+        unsafe { SetEvent(self.input_event) };
     }
 
     /// Raises the Ctrl events the input parser and the API queued.

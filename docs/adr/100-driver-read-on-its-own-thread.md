@@ -1,10 +1,10 @@
 # ADR 100 — The driver read runs on its own thread
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 104 (the loop polls every pass, not only while a read is queued)
 - Date: 2026-12-04
 - Related: `crates/server/src/driver_reader.rs`,
   `crates/server/src/console_loop.rs`, `crates/server/src/input_pump.rs`,
-  ADR 097, ADR 099
+  ADR 097, ADR 099, ADR 104
 
 ## Context
 

@@ -1399,8 +1399,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
   dispatchers, the delegation state and the current screen objects they need,
   and `take_handoff` for the caller's loop to relay and exit. `IoRoutines` now
   takes `&mut self`
-  - Not ported: the input event and the wait queue's completion thread, which
-    remain the application's
+  - Not ported: the wait queue's dedicated completion thread, which remains the
+    application's. The IO loop polls and signals the created input event
+    (`signal_input_available`) whenever the input buffer holds a record, so a
+    client that waits on its handle rather than blocking in a read is woken
 - [x] `crates/server/src/console_loop.rs` — `ConsoleIoThread`: read a driver IO,
   route it through `IoSorter`, write and complete the reply, and repeat until a
   disconnect or a delegation handoff; `IoLoopExit` reports which. The port
@@ -1426,6 +1428,11 @@ data first, so the layouts are pinned by tests before any FFI is written.
     rather than relaying
 - [ ] the VT I/O object and `StartConsoleForCmdLine`'s child process, the
   application and pty layer's
+- [ ] Event-driven input wake (deferred, ADR 104): replace the IO loop's
+  unconditional 1 ms driver poll with `WaitForMultipleObjects` over the overlapped
+  driver read, the pty input and the signal pipe, so an idle session blocks. The
+  poll is the current fix for a client — Win32-OpenSSH — that waits on its stdin
+  handle instead of a `ReadConsole`
 
 ### Cross-Platform PTY Abstraction
 

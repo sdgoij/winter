@@ -2,14 +2,15 @@
 //!
 //! Ported from `src/host/VtInputThread.cpp`. Upstream runs this on its own
 //! thread and shares the console under a lock; the in-process host already owns
-//! the console on one thread, so the pump runs where the driver loop would
-//! otherwise block: while a read is queued, the host polls the pty's input pipe
-//! and feeds each chunk to the input state machine.
+//! the console on one thread, so the pump runs on every pass of the driver loop,
+//! before it waits for the next request. That covers both kinds of client: one
+//! blocked in a read (whose wait queue the pump notifies) and one waiting on its
+//! input handle for input to arrive before it reads.
 //!
-//! Polling costs a millisecond of latency. The host loop polls the terminal only
-//! while a read is queued and waits on the driver between polls, so a client
-//! that reads on one thread and writes on another is served on both sides
-//! (the driver read runs on its own thread; see `DriverReader`).
+//! The driver loop polls rather than waits indefinitely, and the pump itself
+//! never blocks; polling costs a millisecond of latency. A client that reads on
+//! one thread and writes on another is served on both sides (the driver read
+//! runs on its own thread; see `DriverReader`).
 //!
 //! Windows only, behind the `conhost` feature (ADR 097).
 
@@ -19,7 +20,6 @@ use std::io::Read;
 use std::os::windows::io::AsRawHandle;
 use std::ptr;
 use std::rc::Rc;
-use std::time::Duration;
 
 use host::input_state_machine_engine::InputStateMachineEngine;
 use vt::StateMachine;
@@ -28,9 +28,6 @@ use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use crate::console_io::ConsoleIo;
 use crate::console_loop::InputSource;
 use crate::interact::{ConsoleInteractDispatch, ConsoleState};
-
-/// How long the pump waits before looking at the pipe again.
-const POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 /// How much of the pipe one pump reads.
 const READ_CHUNK: usize = 4096;
@@ -72,7 +69,8 @@ impl InputSource for InputPump {
     fn pump(&mut self, io: &mut ConsoleIo<'_>) -> bool {
         self.sync_objects(io);
         if self.state.borrow().input.is_none() {
-            return false;
+            // No client has connected yet; there is nothing to pump into.
+            return true;
         }
 
         let mut available = 0u32;
@@ -93,7 +91,6 @@ impl InputSource for InputPump {
             return false;
         }
         if available == 0 {
-            std::thread::sleep(POLL_INTERVAL);
             return true;
         }
 

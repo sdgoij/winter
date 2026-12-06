@@ -51,8 +51,8 @@ impl PaintSink for NoPaint {
     fn paint(&mut self, _io: &ConsoleIo<'_>) {}
 }
 
-/// How long the loop waits for a driver request while a read is queued, before
-/// pumping the terminal's input again.
+/// How long the loop waits for a driver request before pumping the terminal's
+/// input again.
 const INPUT_POLL: Duration = Duration::from_millis(1);
 
 /// What a [`DriverSource`] reports.
@@ -71,7 +71,7 @@ pub enum DriverEvent {
 ///
 /// A source that blocks in `ReadIo` cannot also poll the terminal. A source
 /// with a thread of its own (the in-process host's [`DriverReader`]) honours
-/// the timeout so the loop can pump input while a read is queued.
+/// the timeout so the loop can pump input between requests.
 ///
 /// [`DriverReader`]: crate::driver_reader::DriverReader
 pub trait DriverSource {
@@ -101,8 +101,8 @@ impl DriverSource for BlockingDriver {
     }
 }
 
-/// What the IO loop calls while a read is queued, so the terminal's input can
-/// reach the console.
+/// What the IO loop calls on every pass, so the terminal's input can reach the
+/// console.
 pub trait InputSource {
     /// Points the source at the console objects the client currently owns, so a
     /// read queued later can reach the active screen.
@@ -120,7 +120,7 @@ pub struct NoInput;
 
 impl InputSource for NoInput {
     fn pump(&mut self, _io: &mut ConsoleIo<'_>) -> bool {
-        false
+        true
     }
 }
 
@@ -160,9 +160,11 @@ pub fn run(
 
 /// The loop over a request source.
 ///
-/// While a read is queued the terminal's input is pumped and the driver is
-/// polled, so a client that reads on one thread and writes on another keeps
-/// making progress; upstream gets the same property from `VtInputThread`.
+/// The terminal's input is pumped before every wait, not only while a read is
+/// queued: a client that waits on its input handle (Win32-OpenSSH's stdin
+/// thread does) has nothing on the driver to wake the loop, so the poll must run
+/// regardless. A client that reads on one thread and writes on another keeps
+/// making progress too; upstream gets the same property from `VtInputThread`.
 pub fn run_with_driver(
     device_comm: &Rc<dyn IDeviceComm>,
     driver: &mut dyn DriverSource,
@@ -177,6 +179,14 @@ pub fn run_with_driver(
         if !signal.pump(io) {
             return IoLoopExit::Disconnected;
         }
+        // The terminal's input arrives independently of any request, and a
+        // client may wait on its input handle rather than block in a read, so
+        // every pass drains the pty and wakes a waiting client before the loop
+        // blocks again.
+        if !input.pump(io) {
+            return IoLoopExit::Disconnected;
+        }
+        io.signal_input_available();
         // The API routine or the input parser may have raised a Ctrl event.
         io.process_ctrl_events();
 
@@ -184,15 +194,11 @@ pub fn run_with_driver(
         // queued below echoes to the screen it names.
         input.sync(io);
 
-        // A client blocked in a read can still write from another thread, and
-        // the terminal's keystrokes only arrive while a read is queued, so both
-        // sides are served here.
-        let wait = io.has_pending_read().then_some(INPUT_POLL);
-        match driver.receive(wait) {
+        // The pump above only runs while the loop is awake, so poll even with
+        // no read queued: a client waiting on its input handle has nothing on
+        // the driver to wake the loop.
+        match driver.receive(Some(INPUT_POLL)) {
             DriverEvent::Timeout => {
-                if !input.pump(io) {
-                    return IoLoopExit::Disconnected;
-                }
                 // A cooked read echoes what the user types, so the edit line
                 // must reach the terminal while the read is still queued.
                 paint.paint(io);
@@ -224,6 +230,7 @@ pub fn run_with_driver(
                 // A DSR/DA the parser answered goes into the client's input
                 // stream.
                 io.process_vt_replies();
+                io.signal_input_available();
 
                 if let Some(success) = io.take_handoff() {
                     return IoLoopExit::HandedOff(success);
@@ -410,10 +417,12 @@ mod tests {
     /// A source that hands back a fixed sequence of events.
     struct PollingSource {
         events: Vec<DriverEvent>,
+        receives: Rc<Cell<usize>>,
     }
 
     impl DriverSource for PollingSource {
         fn receive(&mut self, _timeout: Option<Duration>) -> DriverEvent {
+            self.receives.set(self.receives.get() + 1);
             if self.events.is_empty() {
                 DriverEvent::Disconnected
             } else {
@@ -435,17 +444,14 @@ mod tests {
     }
 
     #[test]
-    fn a_poll_of_the_driver_still_pumps_the_terminal() {
+    fn every_wait_for_the_driver_pumps_the_terminal_first() {
         let device: Rc<dyn IDeviceComm> = Rc::new(TestDevice::default());
         let mut packet = ApiMessagePacket::default();
         packet.descriptor.function = 0xffff_ffff;
+        let receives = Rc::new(Cell::new(0));
         let mut driver = PollingSource {
-            events: vec![
-                DriverEvent::Timeout,
-                DriverEvent::Timeout,
-                DriverEvent::Packet(packet),
-                DriverEvent::Disconnected,
-            ],
+            events: vec![DriverEvent::Timeout, DriverEvent::Timeout, DriverEvent::Packet(packet)],
+            receives: Rc::clone(&receives),
         };
         let pumps = Rc::new(Cell::new(0));
         let mut input = CountingInput {
@@ -495,6 +501,14 @@ mod tests {
         );
 
         assert!(matches!(exit, IoLoopExit::Disconnected));
-        assert_eq!(pumps.get(), 2, "each timeout pumps the terminal's input");
+        // The events drain, then the source reports the disconnect itself: the
+        // loop waits four times (two timeouts, the request, the disconnect).
+        assert_eq!(receives.get(), 4, "the driver is polled until it disconnects");
+        assert_eq!(
+            pumps.get(),
+            receives.get(),
+            "every wait pumps the terminal's input first, so a client waiting on its input \
+             handle sees a keystroke with no read queued"
+        );
     }
 }

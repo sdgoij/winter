@@ -234,15 +234,17 @@ order:
   `ConsoleControl(ConsoleEndTask)` and wakes the queued read. The API's
   `GenerateConsoleCtrlEvent` queues the same request.
 - [x] `crates/server/src/input_pump.rs` — `InputPump`, the `VtInputThread`
-  equivalent. While a read is queued the host polls the pty's input pipe
-  (`PeekNamedPipe`, 1 ms) and feeds each chunk to the input state machine. It
-  runs on the host thread rather than a second thread, so the console's `Rc`
-  state never has to cross a thread. The driver's blocking `ReadIo` is what moves
-  to a thread (`driver_reader.rs`, ADR 100), so a client that reads on one thread
-  and writes on another is still served on both sides.
+  equivalent. On every pass of the IO loop it polls the pty's input pipe
+  (`PeekNamedPipe`) and feeds each chunk to the input state machine; the loop
+  then signals the input event, so a client waiting on its stdin handle wakes
+  too. It runs on the host thread rather than a second thread, so the console's
+  `Rc` state never has to cross a thread. The driver's blocking `ReadIo` is what
+  moves to a thread (`driver_reader.rs`, ADR 100), so a client that reads on one
+  thread and writes on another is still served on both sides. The loop polls
+  rather than blocks; an event-driven wake is the deferred follow-up (ADR 104).
 - [x] `PtySignalInputThread`: `[8, cols, rows]` resize; clear. Ported as
   `crates/server/src/signal_pump.rs`; the `SignalSource` seam on the IO loop runs
-  it at the top of an iteration and while a read is queued. Polled rather than a
+  it at the top of an iteration and on each poll timeout. Polled rather than a
   second thread, as `InputPump` is.
 - [x] `Console::InProcess` in `server::conpty`: keep the server handle, start the
   host thread, register the input event, return the `Packed` struct with a real
