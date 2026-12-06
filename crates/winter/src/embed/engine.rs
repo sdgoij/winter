@@ -58,6 +58,14 @@ impl Engine {
         self.control.pump()
     }
 
+    /// Tells the program whether the pane has focus.
+    ///
+    /// The report goes to a program that asked for one (DECSET 1004), and only
+    /// when the state changes.
+    pub fn focus(&mut self, focused: bool) {
+        self.control.focus(focused);
+    }
+
     /// Resizes the terminal to `columns` by `rows` cells.
     pub fn resize(&mut self, columns: i32, rows: i32) {
         self.control.resize(columns, rows);
@@ -297,6 +305,15 @@ mod tests {
 
         assert_eq!(engine.max_scroll(), 40);
         assert_eq!(engine.snapshot().document_height, 42);
+    }
+
+    #[test]
+    fn a_focus_change_reaches_the_program() {
+        let (mut engine, queue) = engine_with_output(20, 2, b"\x1b[?1004h");
+
+        engine.focus(true);
+
+        assert_eq!(String::from_utf8_lossy(&queue.written()), "\x1b[I");
     }
 
     #[test]

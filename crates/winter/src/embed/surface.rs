@@ -147,6 +147,14 @@ impl Surface {
         self.engine.control.is_tracking_mouse()
     }
 
+    /// Tells the program whether the pane has focus.
+    ///
+    /// A host calls this from its window's focus change; a program that asked
+    /// for focus reporting (DECSET 1004) hears about it once per change.
+    pub fn focus(&mut self, focused: bool) {
+        self.engine.focus(focused);
+    }
+
     /// Scrolls the view by `lines`, clamped to the history there is.
     pub fn scroll_by(&mut self, lines: i32) {
         let max = self.engine.control.max_scroll();
@@ -568,6 +576,17 @@ mod tests {
         surface.render(true).expect("a frame");
 
         assert_eq!(surface.title(), Some("a title"));
+    }
+
+    #[test]
+    fn a_focus_change_reaches_the_program() {
+        let (mut surface, queue) = surface(20, 2);
+        queue.feed(b"\x1b[?1004h");
+        surface.render(true).expect("a frame");
+
+        surface.focus(true);
+
+        assert_eq!(String::from_utf8_lossy(&queue.written()), "\x1b[I");
     }
 
     #[test]

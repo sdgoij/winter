@@ -1741,8 +1741,8 @@ profile by name. The rest of `src/cascadia` remains.
     and body, an exit is reported once, typed text and a paste reach the
     connection, a resize reaches both the terminal and the connection, the
     title is kept until the program sets another, a response goes back to the
-    program, the cell count is clamped, and the scrollback limit is a
-    construction option (ADR 036).
+    program, the cell count is clamped, a focus change reaches a program that
+    asked for one, and the scrollback limit is a construction option (ADR 036).
 - [x] `crates/winter/src/term_connection.rs` — Terminal-backend connection
   - Upstream's `ITerminalConnection` as a trait: drain, write, resize, `exited`
     and close. `session::Session` is the pty implementation; the control takes

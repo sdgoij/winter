@@ -277,6 +277,17 @@ impl Control {
         }
     }
 
+    /// Tells the program whether the pane has focus.
+    ///
+    /// Only a program that asked for focus reporting (DECSET 1004) gets a
+    /// report, and only on a change: a repeat of the state the terminal already
+    /// sent produces nothing, which is upstream's `Terminal::FocusChanged`.
+    pub fn focus(&mut self, focused: bool) {
+        if let Some(bytes) = self.terminal.handle_focus(focused) {
+            self.write(&bytes);
+        }
+    }
+
     /// The terminal's input modes.
     ///
     /// The shell asks whether the pty wants Win32 input records, because that
@@ -830,6 +841,32 @@ mod tests {
         let written = String::from_utf8_lossy(&connection.written()).to_string();
         assert!(written.starts_with("ls\r"), "{written:?}");
         assert!(written.ends_with("pasted"), "{written:?}");
+    }
+
+    #[test]
+    fn a_focus_change_reaches_a_program_that_asked_for_it() {
+        let (mut control, connection) = control_with(b"\x1b[?1004h");
+        control.pump();
+        let written = || String::from_utf8_lossy(&connection.written()).to_string();
+
+        control.focus(true);
+        assert_eq!(written(), "\x1b[I");
+
+        // A repeat of the state the program already heard is not an event.
+        control.focus(true);
+        assert_eq!(written(), "\x1b[I");
+
+        control.focus(false);
+        assert_eq!(written(), "\x1b[I\x1b[O");
+    }
+
+    #[test]
+    fn a_focus_change_is_not_sent_unless_the_program_asked() {
+        let (mut control, connection) = control_with(b"");
+
+        control.focus(true);
+
+        assert!(connection.written().is_empty());
     }
 
     #[test]
