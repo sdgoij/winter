@@ -46,6 +46,10 @@ pub const API_NUMBER_READCONSOLE: u32 = 0x0100_0005;
 pub const API_NUMBER_WRITECONSOLE: u32 = 0x0100_0006;
 
 /// One upstream `ApiDispatchers::Server*` routine.
+#[allow(
+    clippy::enum_variant_names,
+    reason = "the variants are the upstream `ApiDispatchers::Server*` names"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleApiRoutine {
     /// `ServerGetConsoleCP`.
