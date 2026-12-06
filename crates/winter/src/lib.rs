@@ -76,3 +76,12 @@ pub mod terminal_render;
 pub mod trace;
 pub mod view;
 pub mod visual_bell;
+
+// The foreign types an embedding names at its own boundary, re-exported so a
+// host takes no direct dependency on Winter's internal crates — and so the
+// `buffer` package name does not collide with a host that has one of its own.
+pub use buffer::TextMatch;
+pub use links::Link;
+pub use types::color_table::{ColorAlias, ColorTable};
+pub use types::{CursorType, InputModes, TextAttribute, TextColor};
+pub use view::Selection;

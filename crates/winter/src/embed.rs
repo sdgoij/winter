@@ -32,6 +32,22 @@
 //! The viewport, so `Surface::scroll_by` means something without the host
 //! tracking a document position. Not the selection: a host that draws its own
 //! chrome has its own pointer, and the selection is application state (ADR 019).
+//!
+//! # Naming what a host gets back
+//!
+//! The types an embedding hands back — a match, the input modes, the palette, a
+//! link, a selection — are re-exported at the crate root, so a host paints the
+//! screen without depending on `buffer` or `types` itself:
+//!
+//! ```
+//! use winter::{ColorAlias, ColorTable, InputModes, Link, Selection, TextAttribute, TextMatch};
+//!
+//! let _: (Option<TextMatch>, Option<Link>, Option<Selection>) = (None, None, None);
+//! let _: Option<ColorTable> = None;
+//! let _: Option<InputModes> = None;
+//! let _: Option<TextAttribute> = None;
+//! let _: Option<ColorAlias> = None;
+//! ```
 
 mod engine;
 #[cfg(feature = "render")]
