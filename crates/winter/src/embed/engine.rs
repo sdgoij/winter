@@ -18,6 +18,7 @@ use crate::input;
 use crate::term_connection::Connection;
 use crate::term_control::{Control, SearchHandle};
 use crate::term_events::TerminalEvent;
+use crate::vi::{ViCursor, ViMotion};
 use crate::view::{Selection, SelectionKind, SelectionSide, View};
 
 /// A terminal and its viewport, without a renderer.
@@ -30,6 +31,8 @@ pub struct Engine {
     /// The seed of the selection gesture in progress, so a drag can re-expand
     /// it the way its kind requires.
     gesture: Option<Gesture>,
+    /// The vi-mode cursor, when vi mode is on.
+    vi_cursor: Option<ViCursor>,
 }
 
 /// A selection gesture's anchor and granularity.
@@ -65,6 +68,7 @@ impl Engine {
             size: (columns, rows),
             sides: input::ModifierSides::default(),
             gesture: None,
+            vi_cursor: None,
         }
     }
 
@@ -414,6 +418,84 @@ impl Engine {
         self.control.selections_changed();
     }
 
+    /// The vi-mode cursor's document cell, when vi mode is on.
+    pub fn vi_cursor(&self) -> Option<(i32, i32)> {
+        self.vi_cursor.map(ViCursor::point)
+    }
+
+    /// Turns vi mode on at the terminal cursor, or off.
+    pub fn toggle_vi_mode(&mut self) {
+        self.vi_cursor = match self.vi_cursor {
+            Some(_) => None,
+            None => {
+                let (column, row, _) = self.control.cursor_at(self.view.scroll());
+                Some(ViCursor::new((column, self.document_row(row))))
+            }
+        };
+    }
+
+    /// Moves the vi cursor to a screen cell, if vi mode is on.
+    pub fn vi_goto_point(&mut self, cell: (i32, i32)) {
+        if self.vi_cursor.is_some() {
+            self.vi_cursor = Some(ViCursor::new((cell.0, self.document_row(cell.1))));
+        }
+    }
+
+    /// Applies a motion to the vi cursor.
+    pub fn vi_motion(&mut self, motion: ViMotion) {
+        let Some(cursor) = self.vi_cursor else {
+            return;
+        };
+        if let Some(point) = self.moved(cursor.point(), motion) {
+            self.vi_cursor = Some(ViCursor::new(point));
+        }
+    }
+
+    fn moved(&mut self, point: (i32, i32), motion: ViMotion) -> Option<(i32, i32)> {
+        let height = self.control.document_height();
+        if height <= 0 {
+            return None;
+        }
+        let mut point = point;
+        match motion {
+            ViMotion::Up => point.1 = (point.1 - 1).max(0),
+            ViMotion::Down => point.1 = (point.1 + 1).min(height - 1),
+            ViMotion::Left => {
+                if point.0 > 0 {
+                    point.0 -= 1;
+                } else if point.1 > 0 {
+                    point.1 -= 1;
+                    point.0 = (self.line_len(point.1) - 1).max(0);
+                }
+            }
+            ViMotion::Right => {
+                if point.0 + 1 < self.line_len(point.1) {
+                    point.0 += 1;
+                } else if point.1 + 1 < height {
+                    point.1 += 1;
+                    point.0 = 0;
+                }
+            }
+            ViMotion::First => point.0 = 0,
+            ViMotion::Last => point.0 = (self.line_len(point.1) - 1).max(0),
+            ViMotion::FirstOccupied => point.0 = self.first_occupied(point.1),
+            _ => return None,
+        }
+        Some(point)
+    }
+
+    fn line_len(&mut self, row: i32) -> i32 {
+        self.control.row_text(row).chars().count() as i32
+    }
+
+    fn first_occupied(&mut self, row: i32) -> i32 {
+        self.control
+            .row_text(row)
+            .chars()
+            .position(|character| character != ' ')
+            .map_or(0, |index| index as i32)
+    }
+
     /// Scrolls while a drag holds the pointer outside the pane.
     ///
     /// `outside` is negative above the grid, positive below it and zero inside;
@@ -589,6 +671,27 @@ mod tests {
         let selection = *engine.selection().expect("a line selection");
         assert_eq!(selection.anchor, (0, 0));
         assert_eq!(selection.end, (4, 1));
+    }
+
+    #[test]
+    fn vi_mode_starts_at_the_cursor_and_moves() {
+        let (mut engine, _queue) = engine_with_output(10, 3, b"abc\r\ndef\r\n");
+
+        engine.toggle_vi_mode();
+        assert!(engine.vi_cursor().is_some());
+
+        engine.vi_goto_point((0, 0));
+        engine.vi_motion(ViMotion::Right);
+        assert_eq!(engine.vi_cursor(), Some((1, 0)));
+
+        engine.vi_motion(ViMotion::Last);
+        assert_eq!(engine.vi_cursor(), Some((2, 0)));
+
+        engine.vi_motion(ViMotion::Down);
+        assert_eq!(engine.vi_cursor(), Some((2, 1)));
+
+        engine.toggle_vi_mode();
+        assert_eq!(engine.vi_cursor(), None);
     }
 
     #[test]

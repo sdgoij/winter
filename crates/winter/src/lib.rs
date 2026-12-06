@@ -74,6 +74,7 @@ pub mod term_settings;
 #[cfg(feature = "render")]
 pub mod terminal_render;
 pub mod trace;
+pub mod vi;
 pub mod view;
 pub mod visual_bell;
 

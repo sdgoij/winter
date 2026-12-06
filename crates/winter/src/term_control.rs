@@ -732,6 +732,11 @@ impl Control {
     }
 
     /// The document height and its prompt ticks, read under one lock.
+    /// The document height in rows, history included.
+    pub fn document_height(&mut self) -> i32 {
+        self.scroll_facts().0
+    }
+
     pub fn scroll_facts(&mut self) -> (i32, Vec<grid::MarkTick>) {
         let buffer = self.terminal.page_manager_mut().active_page().buffer();
         let buffer = buffer.read().unwrap_or_else(|poisoned| poisoned.into_inner());
