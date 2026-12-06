@@ -1742,7 +1742,10 @@ profile by name. The rest of `src/cascadia` remains.
     connection, a resize reaches both the terminal and the connection, the
     title is kept until the program sets another, a response goes back to the
     program, the cell count is clamped, a focus change reaches a program that
-    asked for one, and the scrollback limit is a construction option (ADR 036).
+    asked for one, an alternate-scroll setting reaches the input modes, a
+    default cursor shape stands in until DECSCUSR picks one, a cleared screen
+    keeps the cursor's line at the top, shrinking drops the trailing blank
+    history, and the scrollback limit is a construction option (ADR 036).
 - [x] `crates/winter/src/term_connection.rs` — Terminal-backend connection
   - Upstream's `ITerminalConnection` as a trait: drain, write, resize, `exited`
     and close. `session::Session` is the pty implementation; the control takes

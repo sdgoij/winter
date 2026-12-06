@@ -155,6 +155,29 @@ impl Surface {
         self.engine.focus(focused);
     }
 
+    /// Sets the shape the cursor is drawn with until the program picks one.
+    pub fn set_default_cursor_style(&mut self, shape: types::CursorType) {
+        self.engine.set_default_cursor_style(shape);
+        self.dirty = true;
+    }
+
+    /// Turns the alternate screen's wheel into cursor keys, or off.
+    pub fn set_alternate_scroll(&mut self, enabled: bool) {
+        self.engine.set_alternate_scroll(enabled);
+    }
+
+    /// Drops the history and lifts the cursor's line to the top of the screen.
+    pub fn clear_saved_screen(&mut self) {
+        self.engine.clear_saved_screen();
+        self.dirty = true;
+    }
+
+    /// Drops the blank history rows a finished program left behind.
+    pub fn shrink_to_used(&mut self) {
+        self.engine.shrink_to_used();
+        self.dirty = true;
+    }
+
     /// Scrolls the view by `lines`, clamped to the history there is.
     pub fn scroll_by(&mut self, lines: i32) {
         let max = self.engine.control.max_scroll();

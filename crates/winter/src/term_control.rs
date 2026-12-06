@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use term::Terminal;
 use term::input::{KeyEvent, MouseEvent};
-use types::InputModes;
 use types::color_table::{ColorAlias, ColorTable};
+use types::{CursorStyle, CursorType, InputModes};
 
 use crate::term_connection::Connection;
 use crate::term_events::TerminalEvent;
@@ -57,6 +57,8 @@ pub struct Control {
     last_cursor_blinking: Option<bool>,
     /// The grid size the terminal and the connection were last told about.
     size: (i32, i32),
+    /// The shape the cursor is drawn with until the program picks one.
+    default_cursor_style: CursorType,
     /// The output stream ended.
     exited: bool,
     /// The exit code the backend reported, when it did.
@@ -102,6 +104,7 @@ impl Control {
             working_directory: None,
             last_cursor_blinking: None,
             size,
+            default_cursor_style: CursorType::Legacy,
             exited: false,
             exit_code: None,
             exit_reported: false,
@@ -288,6 +291,36 @@ impl Control {
         }
     }
 
+    /// Sets the shape the cursor is drawn with until the program picks one.
+    ///
+    /// A program that never sends DECSCUSR leaves the choice to the host, and
+    /// the [`grid::Screen`] snapshot says which of the two is in force.
+    pub fn set_default_cursor_style(&mut self, shape: CursorType) {
+        self.default_cursor_style = shape;
+    }
+
+    /// Turns the alternate screen's wheel into cursor keys, or off.
+    ///
+    /// DECSET 1007 is the host's setting in this port, so a shell can turn it
+    /// off when the user asked the wheel to reach the program instead.
+    pub fn set_alternate_scroll(&mut self, enabled: bool) {
+        self.terminal.set_alternate_scroll(enabled);
+    }
+
+    /// Drops the history and lifts the cursor's line to the top of the screen.
+    pub fn clear_saved_screen(&mut self) {
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        let mut buffer = buffer.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        buffer.clear_saved_screen();
+    }
+
+    /// Drops the blank history rows a finished program left behind.
+    pub fn shrink_to_used(&mut self) {
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        let mut buffer = buffer.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        buffer.shrink_to_used();
+    }
+
     /// The terminal's input modes.
     ///
     /// The shell asks whether the pty wants Win32 input records, because that
@@ -444,10 +477,17 @@ impl Control {
     pub fn snapshot(&mut self, view: &View) -> grid::Screen {
         let scroll = view.scroll();
         let buffer = self.terminal.page_manager_mut().active_page().buffer();
-        match buffer.read() {
+        let mut screen = match buffer.read() {
             Ok(buffer) => grid::snapshot_at(&buffer, scroll),
             Err(_) => grid::Screen::default(),
-        }
+        };
+
+        // DECSCUSR is the only cursor shape the terminal keeps; the host's
+        // configured default stands in until the program picks one.
+        let explicit = cursor_type(self.terminal.dispatch().cursor_style());
+        screen.cursor_shape = explicit.unwrap_or(self.default_cursor_style);
+        screen.cursor_shape_explicit = explicit.is_some();
+        screen
     }
 
     /// Copies the visible rows, history included, into `target`.
@@ -580,6 +620,16 @@ impl Control {
         let buffer = self.terminal.page_manager_mut().active_page().buffer();
         let buffer = buffer.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         (buffer.document_height(), grid::mark_ticks(&buffer))
+    }
+}
+
+/// The shape DECSCUSR named, or `None` when it named the user's default.
+fn cursor_type(style: CursorStyle) -> Option<CursorType> {
+    match style {
+        CursorStyle::UserDefault => None,
+        CursorStyle::BlinkingBlock | CursorStyle::SteadyBlock => Some(CursorType::FullBox),
+        CursorStyle::BlinkingUnderline | CursorStyle::SteadyUnderline => Some(CursorType::Underscore),
+        CursorStyle::BlinkingBar | CursorStyle::SteadyBar => Some(CursorType::VerticalBar),
     }
 }
 
@@ -867,6 +917,85 @@ mod tests {
         control.focus(true);
 
         assert!(connection.written().is_empty());
+    }
+
+    #[test]
+    fn alternate_scroll_is_a_host_setting() {
+        let (mut control, _) = control_with(b"");
+        assert!(control.input_modes().alternate_scroll);
+
+        control.set_alternate_scroll(false);
+        assert!(!control.input_modes().alternate_scroll);
+
+        control.set_alternate_scroll(true);
+        assert!(control.input_modes().alternate_scroll);
+    }
+
+    #[test]
+    fn alternate_scroll_off_leaves_the_wheel_to_the_host() {
+        let (mut control, connection) = control_with(b"\x1b[?1049h");
+        control.pump();
+        let wheel = MouseEvent::wheel((3, 2), WheelAxis::Vertical, 120);
+
+        assert!(control.send_mouse(&wheel));
+        assert!(!connection.written().is_empty());
+
+        control.set_alternate_scroll(false);
+        assert!(!control.send_mouse(&wheel));
+    }
+
+    #[test]
+    fn a_default_cursor_style_is_reported_until_the_program_sets_one() {
+        let (mut control, connection) = control_with(b"");
+        let view = View::new();
+        control.set_default_cursor_style(CursorType::VerticalBar);
+
+        let screen = control.snapshot(&view);
+        assert_eq!(screen.cursor_shape, CursorType::VerticalBar);
+        assert!(!screen.cursor_shape_explicit);
+
+        connection.feed(b"\x1b[2 q");
+        control.pump();
+
+        let screen = control.snapshot(&view);
+        assert_eq!(screen.cursor_shape, CursorType::FullBox);
+        assert!(screen.cursor_shape_explicit);
+    }
+
+    #[test]
+    fn a_cleared_screen_keeps_the_current_line_at_the_top() {
+        let output = (0..6)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let connection = Queue::with_output(output.as_bytes());
+        let mut control = Control::new(Box::new(connection), (10, 2));
+        control.pump();
+        assert!(control.max_scroll() > 0);
+
+        control.clear_saved_screen();
+
+        let screen = control.snapshot(&View::new());
+        assert_eq!(control.max_scroll(), 0);
+        assert_eq!(screen.cursor.1, 0);
+        let first: String = screen.rows[0].runs.iter().map(|run| run.text.as_str()).collect();
+        assert!(first.starts_with("line 5"), "{first:?}");
+        let second: String = screen.rows[1].runs.iter().map(|run| run.text.as_str()).collect();
+        assert!(second.trim().is_empty(), "{second:?}");
+    }
+
+    #[test]
+    fn shrinking_drops_only_the_unused_rows() {
+        let connection = Queue::with_output(b"one\r\ntwo\r\n\r\n\r\n\r\n");
+        let mut control = Control::new(Box::new(connection), (10, 2));
+        control.pump();
+        let before = control.scroll_facts().0;
+
+        control.shrink_to_used();
+
+        let after = control.scroll_facts().0;
+        assert!(after < before, "{before} -> {after}");
+        assert_eq!(control.row_text(0).trim_end(), "one");
     }
 
     #[test]

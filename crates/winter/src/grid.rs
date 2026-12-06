@@ -62,6 +62,8 @@ pub struct Screen {
     pub cursor_visible: bool,
     /// The shape the cursor is drawn with.
     pub cursor_shape: CursorType,
+    /// Whether the program chose the shape, rather than the host.
+    pub cursor_shape_explicit: bool,
     /// Whether the cursor is blinking.
     pub cursor_blinking: bool,
 }
@@ -110,6 +112,7 @@ pub fn snapshot_at(buffer: &TextBuffer, scroll: i32) -> Screen {
         cursor: (column, row),
         cursor_visible: cursor.is_visible() && scroll == 0,
         cursor_shape: cursor.shape(),
+        cursor_shape_explicit: false,
         cursor_blinking: cursor.is_blinking(),
     }
 }

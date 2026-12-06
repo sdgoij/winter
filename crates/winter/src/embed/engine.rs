@@ -66,6 +66,28 @@ impl Engine {
         self.control.focus(focused);
     }
 
+    /// Sets the shape the cursor is drawn with until the program picks one.
+    pub fn set_default_cursor_style(&mut self, shape: types::CursorType) {
+        self.control.set_default_cursor_style(shape);
+    }
+
+    /// Turns the alternate screen's wheel into cursor keys, or off.
+    pub fn set_alternate_scroll(&mut self, enabled: bool) {
+        self.control.set_alternate_scroll(enabled);
+    }
+
+    /// Drops the history and lifts the cursor's line to the top of the screen.
+    pub fn clear_saved_screen(&mut self) {
+        self.control.clear_saved_screen();
+        self.view.scroll_to_bottom();
+    }
+
+    /// Drops the blank history rows a finished program left behind.
+    pub fn shrink_to_used(&mut self) {
+        self.control.shrink_to_used();
+        self.view.scroll_to_bottom();
+    }
+
     /// Resizes the terminal to `columns` by `rows` cells.
     pub fn resize(&mut self, columns: i32, rows: i32) {
         self.control.resize(columns, rows);
@@ -314,6 +336,20 @@ mod tests {
         engine.focus(true);
 
         assert_eq!(String::from_utf8_lossy(&queue.written()), "\x1b[I");
+    }
+
+    #[test]
+    fn a_default_cursor_style_reaches_the_snapshot() {
+        let (mut engine, queue) = engine(4, 2);
+        engine.set_default_cursor_style(types::CursorType::Underscore);
+        assert_eq!(engine.snapshot().cursor_shape, types::CursorType::Underscore);
+        assert!(!engine.snapshot().cursor_shape_explicit);
+
+        queue.feed(b"\x1b[5 q");
+        engine.pump();
+
+        assert_eq!(engine.snapshot().cursor_shape, types::CursorType::VerticalBar);
+        assert!(engine.snapshot().cursor_shape_explicit);
     }
 
     #[test]

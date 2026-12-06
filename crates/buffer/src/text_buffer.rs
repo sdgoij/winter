@@ -809,6 +809,47 @@ impl TextBuffer {
         self.mutation_id += 1;
     }
 
+    /// Discards the scrollback and lifts the cursor's row to the top of the
+    /// screen, blanking everything else.
+    ///
+    /// `ED 3` alone leaves the prompt where it sat; a host that treats the
+    /// cleared screen as a fresh document wants the line the cursor is on to be
+    /// the first one, which is what an editor's clear does.
+    pub fn clear_saved_screen(&mut self) {
+        let (row, column) = self.cursor.position();
+        self.scrollback.clear();
+        self.copy_row(0, row);
+        for screen_line in 1..self.screen_height {
+            if let Some(line) = self.get_row_at_screen_line_mut(screen_line) {
+                line.blank();
+            }
+        }
+        self.cursor.set_position(0, column);
+        self.mutation_id += 1;
+    }
+
+    /// Drops the blank rows at the end of the history.
+    ///
+    /// A program whose output ends with blank lines leaves them behind; once it
+    /// has exited nothing reads them again. The screen is the host's grid and
+    /// keeps its blank rows, so only the history — the storage this buffer owns
+    /// — shrinks.
+    pub fn shrink_to_used(&mut self) {
+        let mut kept = self.scrollback.len();
+        while kept > 0
+            && self
+                .scrollback
+                .get(kept - 1)
+                .is_none_or(|row| row.get_text().trim().is_empty())
+        {
+            kept -= 1;
+        }
+        if kept < self.scrollback.len() {
+            self.scrollback.truncate(kept);
+            self.mutation_id += 1;
+        }
+    }
+
     /// Resizes the buffer, rewrapping the text into the new width.
     ///
     /// Ported from `TextBuffer::Reflow`: logical lines are rewrapped at the new
@@ -1906,6 +1947,39 @@ mod tests {
 
         buffer.clear_scrollback();
         assert_eq!(buffer.scrollback_len(), 0);
+    }
+
+    #[test]
+    fn clearing_the_saved_screen_lifts_the_cursor_row_to_the_top() {
+        let mut buffer = TextBuffer::with_dimensions(6, 3, 3);
+        write_text_at(&mut buffer, 0, 0, "one");
+        write_text_at(&mut buffer, 1, 0, "two");
+        write_text_at(&mut buffer, 2, 0, "three");
+        buffer.scroll_region_up(0, 2);
+        assert_eq!(buffer.scrollback_len(), 1);
+        write_text_at(&mut buffer, 2, 0, "four");
+        buffer.cursor_mut().set_position(2, 4);
+
+        buffer.clear_saved_screen();
+
+        assert_eq!(buffer.scrollback_len(), 0);
+        assert_eq!(buffer.get_row_at_screen_line(0).unwrap().get_text().trim_end(), "four");
+        assert!(buffer.get_row_at_screen_line(1).unwrap().get_text().trim().is_empty());
+        assert_eq!(buffer.cursor().position(), (0, 4));
+    }
+
+    #[test]
+    fn shrinking_drops_only_the_unused_rows() {
+        let mut buffer = TextBuffer::with_dimensions(4, 2, 4);
+        write_text_at(&mut buffer, 0, 0, "one");
+        buffer.scroll_region_up(0, 1);
+        buffer.scroll_region_up(0, 1);
+        assert_eq!(buffer.scrollback_len(), 2);
+
+        buffer.shrink_to_used();
+
+        assert_eq!(buffer.scrollback_len(), 1);
+        assert_eq!(buffer.scrollback_row_text(0).unwrap().trim_end(), "one");
     }
 
     #[test]

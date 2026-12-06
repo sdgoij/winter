@@ -4,6 +4,7 @@
 //! host-facing queues with the `take_*` methods. `Terminal` owns no I/O: a pty
 //! writer, a window and a renderer are the caller's.
 
+use adapter::adapt_dispatch::ModeFlags;
 use adapter::term_dispatch::OptionalFeature;
 use adapter::{AdaptDispatch, ITermDispatch, PageManager};
 use types::VTInt;
@@ -147,6 +148,14 @@ impl Terminal {
 
         let modes = self.dispatch().input_modes();
         self.input.handle_focus(focused, &modes)
+    }
+
+    /// Turns the alternate screen's wheel into cursor keys, or off.
+    ///
+    /// This is DECSET 1007: a host sets it from its settings rather than a
+    /// program asking for it, so it is not a byte the stream carries.
+    pub fn set_alternate_scroll(&mut self, enabled: bool) {
+        self.dispatch_mut().set_mode_flag(ModeFlags::ALTERNATE_SCROLL, enabled);
     }
 
     /// Processes a chunk of terminal output.
