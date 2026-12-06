@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use server::pty::Pty;
+#[cfg(unix)]
+pub use server::pty::SignalMask;
 pub use server::pty::{PtyCommand, PtySize};
 
 /// The output stream of a session.
@@ -360,7 +362,7 @@ mod tests {
         #[cfg(windows)]
         let command = PtyCommand::new(shell()).args(["/d", "/c", "pause"]);
         #[cfg(unix)]
-        let command = PtyCommand::new("/bin/sh").args(["-c", "sleep 5"]);
+        let command = PtyCommand::new(shell()).args(["-c", "sleep 5"]);
 
         let mut session = Session::spawn(&command, PtySize::default()).expect("spawn");
         assert!(!session.exited(), "the client is still running");
@@ -373,7 +375,7 @@ mod tests {
         #[cfg(windows)]
         let command = PtyCommand::new(shell()).args(["/d", "/c", "echo session-ok"]);
         #[cfg(unix)]
-        let command = PtyCommand::new("/bin/sh").args(["-c", "printf session-ok"]);
+        let command = PtyCommand::new(shell()).args(["-c", "printf session-ok"]);
 
         let mut session = Session::spawn(&command, PtySize::default()).expect("spawn");
         let status = session.wait().expect("wait");

@@ -16,7 +16,7 @@ pub use crate::device_comm::DeviceComm;
 #[cfg(windows)]
 pub use crate::conpty::{Pty, PtyReader, wait_for_exit};
 #[cfg(unix)]
-pub use crate::posix_pty::{Pty, PtyReader};
+pub use crate::posix_pty::{Pty, PtyReader, SignalMask};
 
 /// The size of a pseudo terminal, in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,8 @@ pub struct PtyCommand {
     current_dir: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
     clear_environment: bool,
+    #[cfg(unix)]
+    signal_mask: Option<SignalMask>,
 }
 
 impl PtyCommand {
@@ -67,6 +69,8 @@ impl PtyCommand {
             current_dir: None,
             environment: Vec::new(),
             clear_environment: false,
+            #[cfg(unix)]
+            signal_mask: None,
         }
     }
 
@@ -116,6 +120,22 @@ impl PtyCommand {
     pub fn env_clear(mut self) -> Self {
         self.clear_environment = true;
         self
+    }
+
+    /// Starts the client with `mask` instead of the calling thread's mask.
+    ///
+    /// This is for a host that spawns on a worker thread but wants the client
+    /// to have the signals the foreground thread has.
+    #[cfg(unix)]
+    pub fn signal_mask(mut self, mask: SignalMask) -> Self {
+        self.signal_mask = Some(mask);
+        self
+    }
+
+    /// Returns the mask the client should start with, if one was set.
+    #[cfg(unix)]
+    pub fn child_signal_mask(&self) -> Option<&SignalMask> {
+        self.signal_mask.as_ref()
     }
 
     /// Returns the program.
@@ -192,5 +212,20 @@ mod tests {
     #[test]
     fn the_default_size_is_eighty_by_twenty_four() {
         assert_eq!(PtySize::default(), PtySize::new(80, 24));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_has_no_signal_mask_by_default() {
+        assert!(PtyCommand::new("sh").child_signal_mask().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_carries_a_signal_mask() {
+        let mask = SignalMask::current().expect("a mask");
+        let command = PtyCommand::new("sh").signal_mask(mask);
+
+        assert_eq!(command.child_signal_mask(), Some(&mask));
     }
 }

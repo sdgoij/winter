@@ -37,6 +37,64 @@ const TERM: &str = "xterm-256color";
 /// whether they may send direct `38;2;r;g;b` colours, which the renderer draws.
 const TRUE_COLOR: &str = "truecolor";
 
+/// A thread's signal mask, captured so a client can start with it.
+///
+/// The pty forks from the calling thread, and a child inherits that thread's
+/// mask. A host whose spawn runs on a worker thread — an executor that blocks
+/// terminal signals, say — passes the mask it wants the client to have instead
+/// of handing the client the worker's blocked set.
+#[derive(Clone, Copy)]
+pub struct SignalMask(libc::sigset_t);
+
+impl std::fmt::Debug for SignalMask {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SignalMask")
+    }
+}
+
+impl SignalMask {
+    /// Captures the calling thread's current mask.
+    pub fn current() -> io::Result<Self> {
+        let mut mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+        // `pthread_sigmask` only writes the kernel-relevant part of `sigset_t`;
+        // zero the padding first so the mask is deterministic.
+        if unsafe { libc::sigemptyset(&mut mask) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let result = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask) };
+        if result != 0 {
+            return Err(io::Error::from_raw_os_error(result));
+        }
+        Ok(Self(mask))
+    }
+
+    /// Installs this mask on the calling thread, returning the previous one.
+    pub(crate) fn apply(&self) -> io::Result<Self> {
+        let mut previous = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+        let result = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, &mut previous) };
+        if result != 0 {
+            return Err(io::Error::from_raw_os_error(result));
+        }
+        Ok(Self(previous))
+    }
+}
+
+/// Compares two masks by membership.
+///
+/// `sigset_t`'s bytes include padding that `pthread_sigmask` does not write, so
+/// a byte comparison would be undefined and could differ spuriously.
+impl PartialEq for SignalMask {
+    fn eq(&self, other: &Self) -> bool {
+        (1..=64).all(|signal| {
+            // SAFETY: both sets are live; an out-of-range signal reports -1 for
+            // both sides, which still compares equal.
+            unsafe { libc::sigismember(&self.0, signal) == libc::sigismember(&other.0, signal) }
+        })
+    }
+}
+
+impl Eq for SignalMask {}
+
 /// A running client attached to a pty.
 pub struct Pty {
     /// The master side; reads are the client's output, writes its input.
@@ -55,6 +113,23 @@ pub struct Pty {
 /// CI hit exactly that as a flake in `the_exit_status_is_reported`. The lock
 /// covers only the naming; the child starts outside it.
 static NAMING: Mutex<()> = Mutex::new(());
+
+/// Restores the calling thread's signal mask when dropped.
+///
+/// The mask is installed around the fork so the client inherits it; the guard
+/// puts the thread back however the spawn ends.
+struct RestoredMask(Option<SignalMask>);
+
+impl Drop for RestoredMask {
+    fn drop(&mut self) {
+        if let Some(mask) = self.0.take() {
+            // The mask came from this thread, and the spawn result already
+            // decides what the caller sees; a failure to restore cannot be
+            // reported through it.
+            let _ = mask.apply();
+        }
+    }
+}
 
 impl Pty {
     /// Starts `command` on a new pty of `size`.
@@ -137,6 +212,9 @@ impl Pty {
             });
         }
 
+        // The fork inherits the calling thread's mask, so install the command's
+        // for the duration of the spawn and put the thread back afterwards.
+        let _restore_mask = RestoredMask(command.child_signal_mask().map(SignalMask::apply).transpose()?);
         let child = child_command.spawn()?;
         let mut pty = Self {
             master,
@@ -465,5 +543,54 @@ mod tests {
         pty.write_all(b"\n").expect("write");
         let _ = read_to_string(&mut pty);
         pty.wait().expect("wait");
+    }
+
+    /// The client is forked from the spawning thread, so the mask given to the
+    /// command is the one it inherits — and the thread keeps its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_client_inherits_the_signal_mask_it_was_given() {
+        // Block SIGINT on this thread, capture that mask, then restore the
+        // thread so the only way the client can have it is from the command.
+        let mut blocked = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+        // SAFETY: the set is zeroed and both calls only touch it.
+        unsafe {
+            libc::sigemptyset(&mut blocked);
+            libc::sigaddset(&mut blocked, libc::SIGINT);
+        }
+        let mut previous = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+        // SAFETY: both sets are valid out-pointers.
+        assert_eq!(
+            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut previous) },
+            0
+        );
+        let mask = SignalMask::current().expect("a mask");
+        // SAFETY: `previous` is the mask `pthread_sigmask` wrote.
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut()) };
+
+        let before = SignalMask::current().expect("a mask");
+        let mut pty = Pty::spawn(
+            &PtyCommand::new(shell())
+                .args(["-c", "grep '^SigBlk:' /proc/self/status"])
+                .signal_mask(mask),
+            PtySize::default(),
+        )
+        .expect("spawn");
+
+        assert_eq!(
+            SignalMask::current().expect("a mask"),
+            before,
+            "the spawning thread's mask is restored"
+        );
+
+        let status = read_to_string(&mut pty);
+        let blocked = status
+            .split_whitespace()
+            .nth(1)
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+            .unwrap_or_else(|| panic!("no SigBlk line in {status:?}"));
+        // SIGINT is signal 2; its bit is the second.
+        assert_ne!(blocked & (1 << 1), 0, "SigBlk was {status:?}");
+        assert!(pty.wait().expect("wait").success());
     }
 }
