@@ -6,7 +6,8 @@
 //! — printable keys arrive twice, modifier sides, the AltGr chord — are written
 //! once.
 
-use term::input::{Key, KeyEvent, Modifiers as KeyModifiers, MouseButtons};
+use term::input::Modifiers as KeyModifiers;
+pub use term::input::{Key, KeyEvent, MouseButton, MouseButtons, MouseEvent, WHEEL_DELTA, WheelAxis};
 
 /// One event a window toolkit produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
