@@ -291,7 +291,12 @@ impl Engine {
                 let (first, last) = self.control.logical_line_bounds(document.1);
                 self.view.select_rows(first, last, self.size.0.max(1));
             }
-            SelectionKind::Simple => self.apply_gesture(document, side),
+            SelectionKind::Simple => {
+                // A press selects the cell it landed on; the drag expands from
+                // the seed. Going through `apply_gesture` here would drop the
+                // selection, because its anchor and end coincide.
+                self.view.select(document, false);
+            }
         }
         self.control.selections_changed();
     }
@@ -1059,6 +1064,15 @@ mod tests {
         engine.select_row_at((0, 0));
         let text = engine.selection_text().expect("a row selection");
         assert!(text.starts_with("hello world"), "{text:?}");
+    }
+
+    #[test]
+    fn a_press_selects_the_cell_it_landed_on() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"hello");
+
+        engine.press((1, 0), Instant::now());
+
+        assert_eq!(engine.selection_text().as_deref(), Some("e"));
     }
 
     #[test]
