@@ -665,6 +665,35 @@ impl Control {
         crate::links::at(&row.get_text(), column)
     }
 
+    /// The link at `(document_row, column)`, with `find` resolving anything
+    /// that is not an OSC 8 hyperlink.
+    ///
+    /// `find` receives the logical line's cell-accurate text and the hovered
+    /// character offset, and returns the character range of the link, the text
+    /// to open and whether it is a URL. Wrapped rows are joined, so the host can
+    /// reproduce its own URL and path detection without alacritty.
+    pub fn link_at_with<F>(&mut self, document_row: i32, column: i32, find: F) -> Option<buffer::LinkMatch>
+    where
+        F: FnMut(&str, usize) -> Option<(usize, usize, String, bool)>,
+    {
+        if column < 0 {
+            return None;
+        }
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        let buffer = buffer.read().ok()?;
+        if let Some(link) = hyperlink_at(&buffer, document_row, column) {
+            return Some(buffer::LinkMatch {
+                url: link.url,
+                is_url: true,
+                start_row: document_row,
+                start_column: link.start,
+                end_row: document_row,
+                end_column: link.end,
+            });
+        }
+        buffer.link_at_with(document_row, column, find)
+    }
+
     /// The text of up to `lines` document rows ending just before `end`.
     ///
     /// `end` is the document row at the top of the on-screen area, so the walk

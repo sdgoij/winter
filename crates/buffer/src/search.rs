@@ -52,6 +52,25 @@ impl TextMatch {
     }
 }
 
+/// A link a host matcher found, in document coordinates.
+///
+/// `start_column` and `end_column` are inclusive cells on their rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkMatch {
+    /// The text to open.
+    pub url: String,
+    /// Whether `url` is a URL rather than a path.
+    pub is_url: bool,
+    /// The document row of the first cell.
+    pub start_row: i32,
+    /// The first cell's column.
+    pub start_column: i32,
+    /// The document row of the last cell.
+    pub end_row: i32,
+    /// The last cell's column, inclusive.
+    pub end_column: i32,
+}
+
 /// One document row as the search reads it.
 struct RowSpan {
     /// The index into the rows the caller passed.

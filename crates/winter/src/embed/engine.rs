@@ -458,6 +458,19 @@ impl Engine {
         self.control.link_at(document, cell.0)
     }
 
+    /// The link under a screen cell, with `find` resolving text links.
+    ///
+    /// An OSC 8 hyperlink still wins; otherwise `find` receives the logical
+    /// line's text and the hovered character offset and returns the link's
+    /// range, text and whether it is a URL.
+    pub fn link_at_with<F>(&mut self, cell: (i32, i32), find: F) -> Option<buffer::LinkMatch>
+    where
+        F: FnMut(&str, usize) -> Option<(usize, usize, String, bool)>,
+    {
+        let document = self.document_row(cell.1);
+        self.control.link_at_with(document, cell.0, find)
+    }
+
     /// The text of one document row.
     pub fn row_text(&mut self, document_row: i32) -> String {
         self.control.row_text(document_row)
@@ -718,6 +731,25 @@ mod tests {
         assert_eq!(link.url, "https://example.com");
         assert_eq!((link.start, link.end), (4, 22));
         assert!(engine.link_at((3, 0)).is_none());
+    }
+
+    #[test]
+    fn a_host_matcher_finds_a_link() {
+        let (mut engine, _queue) = engine_with_output(30, 2, b"see https://example.com");
+        let needle = "https://example.com";
+
+        let link = engine
+            .link_at_with((6, 0), |text, hovered| {
+                let start = text.find(needle)?;
+                let end = start + needle.chars().count();
+                (start <= hovered && hovered < end).then(|| (start, end, needle.to_string(), true))
+            })
+            .expect("a link");
+
+        assert_eq!(link.url, needle);
+        assert!(link.is_url);
+        assert_eq!((link.start_row, link.start_column), (0, 4));
+        assert_eq!((link.end_row, link.end_column), (0, 22));
     }
 
     #[test]

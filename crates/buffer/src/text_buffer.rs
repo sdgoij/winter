@@ -891,6 +891,75 @@ impl TextBuffer {
         }
     }
 
+    /// Finds the link covering `(line, column)` with a host matcher.
+    ///
+    /// The logical line is flattened into a cell-accurate string — a tab or a
+    /// blank is one space — and `find` receives it with the hovered character's
+    /// offset. It returns the character range of the link, the text to open and
+    /// whether it is a URL. Wrapped rows are joined and trailing blanks drop, so
+    /// a URL or path may span an autowrap. This is the extension point for a
+    /// host that owns its own link syntax (URL and path regular expressions), as
+    /// `find_text_with` is for search.
+    pub fn link_at_with<F>(&self, line: i32, column: i32, mut find: F) -> Option<crate::search::LinkMatch>
+    where
+        F: FnMut(&str, usize) -> Option<(usize, usize, String, bool)>,
+    {
+        let (first, last) = self.logical_line_bounds(line)?;
+        let mut text = String::new();
+        let mut cells: Vec<(i32, i32)> = Vec::new();
+        let mut hovered = None;
+
+        for row_number in first..=last {
+            let row = self.get_row_by_document_line(row_number)?;
+            for cell_column in 0..row.width() {
+                if row.is_trailing_half(cell_column) {
+                    continue;
+                }
+                let mut cell_text: String = row
+                    .get_cell(cell_column)
+                    .chars()
+                    .chars()
+                    .map(|character| if character == '\t' { ' ' } else { character })
+                    .collect();
+                if cell_text.is_empty() {
+                    cell_text.push(' ');
+                }
+                if row_number == line && cell_column == column {
+                    hovered = Some(cells.len());
+                }
+                for _ in cell_text.chars() {
+                    cells.push((row_number, cell_column));
+                }
+                text.push_str(&cell_text);
+            }
+        }
+
+        while text.ends_with(' ') {
+            text.pop();
+            cells.pop();
+        }
+
+        let hovered = hovered?;
+        if hovered >= cells.len() {
+            return None;
+        }
+
+        let (start, end, url, is_url) = find(&text, hovered)?;
+        if end <= start || end > cells.len() {
+            return None;
+        }
+        let (start_row, start_column) = *cells.get(start)?;
+        let (end_row, end_column) = *cells.get(end - 1)?;
+        Some(crate::search::LinkMatch {
+            url,
+            is_url,
+            start_row,
+            start_column,
+            end_row,
+            end_column,
+        })
+    }
+
     fn row_is_wrap(&self, line: i32) -> bool {
         self.get_row_by_document_line(line).is_some_and(Row::is_wrap)
     }
@@ -2471,6 +2540,43 @@ mod tests {
         assert_eq!(buffer.bracket_match(0, 1), Some((0, 7)));
         assert_eq!(buffer.bracket_match(0, 3), Some((0, 5)));
         assert_eq!(buffer.bracket_match(0, 0), None);
+    }
+
+    #[test]
+    fn link_at_with_maps_a_match_to_cells() {
+        let mut buffer = TextBuffer::with_dimensions(30, 2, 0);
+        buffer.write_string("see https://example.com now");
+        let needle = "https://example.com";
+
+        let link = buffer
+            .link_at_with(0, 6, |text, hovered| {
+                let start = text.find(needle)?;
+                let end = start + needle.chars().count();
+                (start <= hovered && hovered < end).then(|| (start, end, needle.to_string(), true))
+            })
+            .expect("a link");
+
+        assert_eq!(link.url, "https://example.com");
+        assert!(link.is_url);
+        assert_eq!((link.start_row, link.start_column), (0, 4));
+        assert_eq!((link.end_row, link.end_column), (0, 22));
+    }
+
+    #[test]
+    fn link_at_with_joins_a_wrapped_url() {
+        let buffer = buffer_with_rows(5, 3, &[("https", true), ("://ab", false), ("     ", false)], (0, 0));
+        let needle = "https://ab";
+
+        let link = buffer
+            .link_at_with(0, 0, |text, hovered| {
+                let start = text.find(needle)?;
+                let end = start + needle.chars().count();
+                (start <= hovered && hovered < end).then(|| (start, end, needle.to_string(), true))
+            })
+            .expect("a link");
+
+        assert_eq!((link.start_row, link.start_column), (0, 0));
+        assert_eq!((link.end_row, link.end_column), (1, 4));
     }
 
     #[test]
