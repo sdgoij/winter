@@ -40,13 +40,19 @@
 //! screen without depending on `buffer` or `types` itself:
 //!
 //! ```
-//! use winter::{ColorAlias, ColorTable, InputModes, Link, Selection, TextAttribute, TextMatch};
+//! use winter::{
+//!     ColorAlias, ColorTable, ColorType, InputModes, Link, Selection, TextAttribute, TextColor,
+//!     TextMatch, UnderlineStyle,
+//! };
 //!
 //! let _: (Option<TextMatch>, Option<Link>, Option<Selection>) = (None, None, None);
 //! let _: Option<ColorTable> = None;
 //! let _: Option<InputModes> = None;
 //! let _: Option<TextAttribute> = None;
 //! let _: Option<ColorAlias> = None;
+//! let _: Option<ColorType> = None;
+//! let _: Option<TextColor> = None;
+//! let _: Option<UnderlineStyle> = None;
 //! ```
 
 mod engine;

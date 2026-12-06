@@ -1773,10 +1773,12 @@ profile by name. The rest of `src/cascadia` remains.
     uses the engine and needs no font. The `render` feature gates `Surface` and
     `terminal_render`, so that host leaves `renderer` out. The foreign types an
     embedding names — a match, the input modes, the palette, a link, a
-    selection — are re-exported at the crate root. **Tests:** a fed frame
-    reaches the snapshot, the cursor, scroll, selection, search, links and a
-    resize are visible, a pump with no bytes reports nothing, and a doc test
-    names the re-exports; the existing surface tests cover the pixels.
+    selection — are re-exported at the crate root, as are the underline style and
+    colour type their accessors return. **Tests:** a fed frame reaches the
+    snapshot, the cursor, scroll, selection, search, links and a resize are
+    visible, a pump with no bytes reports nothing, text, bytes, a key event and
+    the wheel reach the connection, and a doc test names the re-exports; the
+    existing surface tests cover the pixels.
 
 ---
 

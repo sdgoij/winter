@@ -83,5 +83,5 @@ pub mod visual_bell;
 pub use buffer::TextMatch;
 pub use links::Link;
 pub use types::color_table::{ColorAlias, ColorTable};
-pub use types::{CursorType, InputModes, TextAttribute, TextColor};
+pub use types::{ColorType, CursorType, InputModes, TextAttribute, TextColor, UnderlineStyle};
 pub use view::Selection;
