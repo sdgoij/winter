@@ -898,7 +898,7 @@ impl Shell {
                 notes.extend(pane.control.take_sounds());
                 for event in pane.control.take_events(now) {
                     match event {
-                        TerminalEvent::Exited => exited.push((index, pane.id, pane.remote)),
+                        TerminalEvent::Exited { .. } => exited.push((index, pane.id, pane.remote)),
                         TerminalEvent::Bell => {
                             tick.bell = true;
                             observed.push(extensions::Event::Bell);
@@ -910,6 +910,7 @@ impl Shell {
                             });
                             tick.notifications.push((title, body));
                         }
+                        _ => {}
                     }
                 }
                 if let Some(title) = pane.control.title().map(str::to_string)

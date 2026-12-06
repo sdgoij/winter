@@ -286,10 +286,35 @@ impl Terminal {
                     title: Some(title),
                     body: Some(body),
                 },
-                TerminalEvent::Exited => EventReport {
-                    kind: "exited".to_string(),
+                TerminalEvent::TitleChanged(title) => EventReport {
+                    kind: "title".to_string(),
+                    title: None,
+                    body: Some(title),
+                },
+                TerminalEvent::WorkingDirectoryChanged(directory) => EventReport {
+                    kind: "working_directory".to_string(),
+                    title: None,
+                    body: directory,
+                },
+                TerminalEvent::CursorBlinkingChanged(blinking) => EventReport {
+                    kind: "cursor_blinking".to_string(),
+                    title: None,
+                    body: Some(blinking.to_string()),
+                },
+                TerminalEvent::ClipboardStore(text) => EventReport {
+                    kind: "clipboard".to_string(),
+                    title: None,
+                    body: Some(text),
+                },
+                TerminalEvent::SelectionsChanged => EventReport {
+                    kind: "selection".to_string(),
                     title: None,
                     body: None,
+                },
+                TerminalEvent::Exited { code } => EventReport {
+                    kind: "exited".to_string(),
+                    title: None,
+                    body: code.map(|code| code.to_string()),
                 },
             })
             .collect()

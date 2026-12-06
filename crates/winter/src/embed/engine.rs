@@ -106,6 +106,7 @@ impl Engine {
     /// Replaces the selection, as a search jump or a host-set selection does.
     pub fn set_selection(&mut self, selection: Option<Selection>) {
         self.view.set_selection(selection);
+        self.control.selections_changed();
     }
 
     /// The selected text, copied through the buffer's own copy path.
@@ -117,6 +118,7 @@ impl Engine {
     /// Drops the selection.
     pub fn clear_selection(&mut self) {
         self.view.clear_selection();
+        self.control.selections_changed();
     }
 
     /// Selects the whole document, history included.
@@ -125,6 +127,7 @@ impl Engine {
         let width = self.control.screen_width();
         self.view.select((0, 0), false);
         self.view.extend(((width - 1).max(0), (document_height - 1).max(0)));
+        self.control.selections_changed();
     }
 
     /// Selects the word under a screen cell.
@@ -132,6 +135,7 @@ impl Engine {
         let document = self.document_row(cell.1);
         let text = self.control.row_text(document);
         self.view.select_word(&text, (cell.0, document));
+        self.control.selections_changed();
     }
 
     /// Selects the whole row under a screen cell.
@@ -139,6 +143,7 @@ impl Engine {
         let document = self.document_row(cell.1);
         let width = self.control.screen_width();
         self.view.select_line(document, width);
+        self.control.selections_changed();
     }
 
     /// Finds every match for `query`, in document order.
@@ -188,7 +193,16 @@ impl Engine {
         self.control.title()
     }
 
-    /// What the terminal did since the last call: a bell, a notification, an exit.
+    /// The working directory the program reported, if it reported one.
+    pub fn working_directory(&self) -> Option<&str> {
+        self.control.working_directory()
+    }
+
+    /// Takes what the terminal did since the last call.
+    ///
+    /// A bell, notification, title, working directory, clipboard store, blink
+    /// change, selection change and exit are data; the host decides what each
+    /// means (ADR 036).
     pub fn take_events(&mut self, now: std::time::Instant) -> Vec<TerminalEvent> {
         self.control.take_events(now)
     }
@@ -202,6 +216,8 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use crate::term_connection::Queue;
 
     use super::*;
@@ -362,5 +378,72 @@ mod tests {
 
         let (mut hidden, _queue) = engine_with_output(4, 2, b"\x1b[?25l");
         assert!(!hidden.cursor_visible());
+    }
+
+    #[test]
+    fn a_title_is_reported_once_when_it_changes() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"\x1b]0;a title\x07");
+        let now = Instant::now();
+
+        assert_eq!(
+            engine.take_events(now),
+            [TerminalEvent::TitleChanged("a title".to_string())]
+        );
+        assert!(engine.take_events(now).is_empty());
+    }
+
+    #[test]
+    fn osc7_reports_the_working_directory() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"\x1b]7;file:///tmp\x07");
+
+        assert_eq!(
+            engine.take_events(Instant::now()),
+            [TerminalEvent::WorkingDirectoryChanged(Some("file:///tmp".to_string()))]
+        );
+    }
+
+    #[test]
+    fn osc52_stores_clipboard_content_once() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"\x1b]52;c;aGVsbG8=\x07");
+        let now = Instant::now();
+
+        assert_eq!(
+            engine.take_events(now),
+            [TerminalEvent::ClipboardStore("hello".to_string())]
+        );
+        assert!(engine.take_events(now).is_empty());
+    }
+
+    #[test]
+    fn an_exit_reports_the_code_the_queue_ended_with() {
+        let queue = Queue::ended_with_code(7);
+        let mut engine = Engine::new(Box::new(queue.clone()), 80, 24);
+        let now = Instant::now();
+
+        assert!(!engine.pump());
+        assert_eq!(engine.take_events(now), [TerminalEvent::Exited { code: Some(7) }]);
+        assert!(engine.take_events(now).is_empty());
+    }
+
+    #[test]
+    fn a_cursor_blink_change_is_reported() {
+        let (mut engine, queue) = engine_with_output(4, 2, b"x");
+        let now = Instant::now();
+        assert!(engine.take_events(now).is_empty());
+
+        queue.feed(b"\x1b[?12h");
+        assert!(engine.pump());
+
+        assert_eq!(engine.take_events(now), [TerminalEvent::CursorBlinkingChanged(true)]);
+    }
+
+    #[test]
+    fn a_selection_change_is_reported() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"hello");
+        let now = Instant::now();
+
+        engine.select_word_at((0, 0));
+
+        assert_eq!(engine.take_events(now), [TerminalEvent::SelectionsChanged]);
     }
 }

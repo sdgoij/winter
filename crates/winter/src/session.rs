@@ -104,6 +104,11 @@ impl Session {
         self.pty.try_wait().ok().flatten().is_some()
     }
 
+    /// The client's exit code, when it has exited and the platform reports one.
+    pub fn exit_status(&mut self) -> Option<i32> {
+        self.pty.try_wait().ok().flatten().and_then(|status| status.code())
+    }
+
     /// Waits for the client to exit.
     ///
     /// On Windows the pseudoconsole keeps the output pipe open after the

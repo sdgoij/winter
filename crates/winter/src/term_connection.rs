@@ -51,6 +51,15 @@ pub trait Connection {
     /// after the client exits, so the backend asks its process instead.
     fn exited(&mut self) -> bool;
 
+    /// The shell's exit code, when the backend knows it.
+    ///
+    /// The default is `None`, which is also what a stream that ended without a
+    /// process reports. A pty session reports its child's code; an embedding
+    /// that owns the process can report its own.
+    fn exit_status(&mut self) -> Option<i32> {
+        None
+    }
+
     /// Ends the connection and releases what it holds.
     fn close(&mut self);
 }
@@ -77,6 +86,10 @@ impl Connection for Session {
         Session::exited(self)
     }
 
+    fn exit_status(&mut self) -> Option<i32> {
+        Session::exit_status(self)
+    }
+
     fn close(&mut self) {
         Session::close(self);
     }
@@ -89,6 +102,8 @@ struct Seen {
     output: Vec<u8>,
     /// Whether the stream has ended.
     ended: bool,
+    /// The exit code the host ended the stream with, when it named one.
+    exit_code: Option<i32>,
     /// Everything the terminal sent.
     written: Vec<u8>,
     /// The sizes the terminal asked for, in cells.
@@ -122,6 +137,17 @@ impl Queue {
     pub fn ended() -> Self {
         let queue = Self::default();
         queue.seen.lock().expect("lock").ended = true;
+        queue
+    }
+
+    /// A connection whose stream has ended with `code`.
+    pub fn ended_with_code(code: i32) -> Self {
+        let queue = Self::default();
+        {
+            let mut seen = queue.seen.lock().expect("lock");
+            seen.ended = true;
+            seen.exit_code = Some(code);
+        }
         queue
     }
 
@@ -173,6 +199,10 @@ impl Connection for Queue {
 
     fn exited(&mut self) -> bool {
         self.seen.lock().expect("lock").ended
+    }
+
+    fn exit_status(&mut self) -> Option<i32> {
+        self.seen.lock().expect("lock").exit_code
     }
 
     fn close(&mut self) {
@@ -231,6 +261,20 @@ mod tests {
         assert!(connection.drain_into(&mut out));
         assert!(out.is_empty());
         assert!(connection.exited());
+    }
+
+    #[test]
+    fn an_ended_queue_reports_the_code_it_was_ended_with() {
+        let queue = Queue::ended_with_code(7);
+        let mut connection: Box<dyn Connection> = Box::new(queue.clone());
+
+        assert!(connection.exited());
+        assert_eq!(connection.exit_status(), Some(7));
+
+        // A stream that ended without a process names no code.
+        let queue = Queue::ended();
+        let mut connection: Box<dyn Connection> = Box::new(queue.clone());
+        assert_eq!(connection.exit_status(), None);
     }
 
     #[test]

@@ -51,10 +51,16 @@ pub struct Control {
     events: Vec<TerminalEvent>,
     /// The title the program set with OSC 0/2.
     title: Option<String>,
+    /// The working directory the program reported, when it named one.
+    working_directory: Option<String>,
+    /// The cursor blink state last observed, so a change is one event.
+    last_cursor_blinking: Option<bool>,
     /// The grid size the terminal and the connection were last told about.
     size: (i32, i32),
     /// The output stream ended.
     exited: bool,
+    /// The exit code the backend reported, when it did.
+    exit_code: Option<i32>,
     /// Whether the end has already been reported as an event.
     exit_reported: bool,
     /// Whether the terminal answers the program's queries.
@@ -66,10 +72,12 @@ impl Control {
     pub fn new(connection: Box<dyn Connection>, size: (i32, i32)) -> Self {
         let mut terminal = Terminal::new();
         terminal.resize(size.0, size.1);
-        // OSC 777 is ignored unless the application asks for it, which is
-        // upstream's `DesktopNotification` optional feature.
+        // OSC 777 and OSC 52 are ignored unless the application asks for them,
+        // which is upstream's `DesktopNotification` and `ClipboardWrite`
+        // optional features.
         terminal.set_optional_features(std::collections::HashSet::from([
             term::OptionalFeature::DesktopNotification,
+            term::OptionalFeature::ClipboardWrite,
         ]));
 
         Self {
@@ -78,8 +86,11 @@ impl Control {
             bell: VisualBell::default(),
             events: Vec::new(),
             title: None,
+            working_directory: None,
+            last_cursor_blinking: None,
             size,
             exited: false,
+            exit_code: None,
             exit_reported: false,
             answer_queries: true,
         }
@@ -149,7 +160,10 @@ impl Control {
         }
         // The stream does not always end when the shell does: a ConPTY keeps
         // its pipe open, so the backend's process is asked too.
-        if self.connection.exited() {
+        if let Some(code) = self.connection.exit_status() {
+            self.exited = true;
+            self.exit_code = Some(code);
+        } else if self.connection.exited() {
             self.exited = true;
         }
         if bytes.is_empty() {
@@ -165,13 +179,57 @@ impl Control {
             }
         }
 
-        if let Some(title) = self.terminal.window_title()
-            && self.title.as_deref() != Some(title)
-        {
-            self.title = Some(title.to_string());
-        }
+        self.note_title();
+        self.note_working_directory();
+        self.note_clipboard();
+        self.note_cursor_blinking();
 
         true
+    }
+
+    /// Records a title change as one event.
+    fn note_title(&mut self) {
+        let title = self.terminal.window_title().map(str::to_string);
+        if let Some(title) = title
+            && self.title.as_deref() != Some(title.as_str())
+        {
+            self.title = Some(title.clone());
+            self.events.push(TerminalEvent::TitleChanged(title));
+        }
+    }
+
+    /// Records the working directory the program reported, when it changed.
+    fn note_working_directory(&mut self) {
+        let directory = self
+            .terminal
+            .take_conemu_working_directory()
+            .or_else(|| self.terminal.current_working_directory().map(str::to_string));
+        if directory != self.working_directory {
+            self.working_directory = directory.clone();
+            self.events.push(TerminalEvent::WorkingDirectoryChanged(directory));
+        }
+    }
+
+    /// Takes any clipboard text the program asked the host to store.
+    fn note_clipboard(&mut self) {
+        if let Some(text) = self.terminal.take_clipboard_content() {
+            self.events.push(TerminalEvent::ClipboardStore(text));
+        }
+    }
+
+    /// Records a change in whether the program wants the cursor to blink.
+    fn note_cursor_blinking(&mut self) {
+        let blinking = {
+            let buffer = self.terminal.page_manager_mut().active_page().buffer();
+            let buffer = buffer.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+            buffer.cursor().is_blinking()
+        };
+        if let Some(previous) = self.last_cursor_blinking
+            && previous != blinking
+        {
+            self.events.push(TerminalEvent::CursorBlinkingChanged(blinking));
+        }
+        self.last_cursor_blinking = Some(blinking);
     }
 
     /// Sends text to the program, as if it had been typed.
@@ -298,6 +356,16 @@ impl Control {
         self.title.as_deref()
     }
 
+    /// The working directory the program reported, if it reported one.
+    pub fn working_directory(&self) -> Option<&str> {
+        self.working_directory.as_deref()
+    }
+
+    /// Records that the application's selection changed.
+    pub(crate) fn selections_changed(&mut self) {
+        self.events.push(TerminalEvent::SelectionsChanged);
+    }
+
     /// Whether the program is tracking the mouse.
     pub fn is_tracking_mouse(&self) -> bool {
         self.terminal.is_tracking_mouse_input()
@@ -319,7 +387,7 @@ impl Control {
         }
         if self.exited && !self.exit_reported {
             self.exit_reported = true;
-            events.push(TerminalEvent::Exited);
+            events.push(TerminalEvent::Exited { code: self.exit_code });
         }
 
         events
@@ -670,10 +738,73 @@ mod tests {
         let mut control = Control::new(Box::new(connection), (80, 24));
 
         control.pump();
-        assert_eq!(control.take_events(Instant::now()), [TerminalEvent::Exited]);
+        assert_eq!(
+            control.take_events(Instant::now()),
+            [TerminalEvent::Exited { code: None }]
+        );
 
         control.pump();
         assert_eq!(control.take_events(Instant::now()), []);
+    }
+
+    #[test]
+    fn an_exit_reports_the_code_the_queue_ended_with() {
+        let connection = Queue::ended_with_code(7);
+        let mut control = Control::new(Box::new(connection), (80, 24));
+
+        control.pump();
+        assert_eq!(
+            control.take_events(Instant::now()),
+            [TerminalEvent::Exited { code: Some(7) }]
+        );
+    }
+
+    #[test]
+    fn a_title_is_reported_once_when_it_changes() {
+        let (mut control, _) = control_with(b"\x1b]0;a title\x07");
+        let now = Instant::now();
+
+        control.pump();
+        assert_eq!(
+            control.take_events(now),
+            [TerminalEvent::TitleChanged("a title".to_string())]
+        );
+
+        control.pump();
+        assert!(control.take_events(now).is_empty());
+    }
+
+    #[test]
+    fn osc7_reports_the_working_directory() {
+        let (mut control, _) = control_with(b"\x1b]7;file:///tmp\x07");
+
+        control.pump();
+        assert_eq!(
+            control.take_events(Instant::now()),
+            [TerminalEvent::WorkingDirectoryChanged(Some("file:///tmp".to_string()))]
+        );
+    }
+
+    #[test]
+    fn osc52_stores_clipboard_content_once() {
+        let (mut control, _) = control_with(b"\x1b]52;c;aGVsbG8=\x07");
+        let now = Instant::now();
+
+        control.pump();
+        assert_eq!(
+            control.take_events(now),
+            [TerminalEvent::ClipboardStore("hello".to_string())]
+        );
+        assert!(control.take_events(now).is_empty());
+    }
+
+    #[test]
+    fn a_selection_change_is_reported() {
+        let (mut control, _) = control_with(b"");
+
+        control.selections_changed();
+
+        assert_eq!(control.take_events(Instant::now()), [TerminalEvent::SelectionsChanged]);
     }
 
     #[test]

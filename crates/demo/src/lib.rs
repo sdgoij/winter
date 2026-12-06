@@ -412,7 +412,11 @@ pub fn serve(input: impl BufRead, output: &mut impl Write, surface: &mut Surface
                 // nothing, and a host that waits for the reply would wait
                 // forever if this only flushed when the pane had changed.
                 output.flush()?;
-                if surface.take_events(now).contains(&TerminalEvent::Exited) {
+                if surface
+                    .take_events(now)
+                    .iter()
+                    .any(|event| matches!(event, TerminalEvent::Exited { .. }))
+                {
                     break;
                 }
             }

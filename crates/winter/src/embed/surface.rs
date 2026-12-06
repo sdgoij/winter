@@ -185,6 +185,7 @@ impl Surface {
             _ => self.engine.view.select(position, false),
         }
         self.dirty = true;
+        self.engine.control.selections_changed();
         clicks
     }
 
@@ -193,6 +194,7 @@ impl Surface {
         let end = (cell.0, self.document_row(cell.1));
         self.engine.view.extend(end);
         self.dirty = true;
+        self.engine.control.selections_changed();
     }
 
     /// Scrolls while a drag holds the pointer outside the pane.
@@ -209,6 +211,7 @@ impl Surface {
     pub fn clear_selection(&mut self) {
         self.engine.view.clear_selection();
         self.dirty = true;
+        self.engine.control.selections_changed();
     }
 
     /// The selected text, copied through the buffer's own copy path.

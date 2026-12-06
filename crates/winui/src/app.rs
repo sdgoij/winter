@@ -1778,7 +1778,7 @@ impl Shell {
                 let mut done = false;
                 for event in pane.control.take_events(now) {
                     match event {
-                        TerminalEvent::Exited => {
+                        TerminalEvent::Exited { .. } => {
                             observed.push(extensions::Event::PaneExited {
                                 tab: index,
                                 pane: pane.id.0.to_string(),
@@ -1792,6 +1792,7 @@ impl Shell {
                             });
                         }
                         TerminalEvent::Bell => observed.push(extensions::Event::Bell),
+                        _ => {}
                     }
                 }
 

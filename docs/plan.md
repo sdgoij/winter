@@ -1755,11 +1755,13 @@ profile by name. The rest of `src/cascadia` remains.
     the default profile's command and title, a named profile, a profile title
     overriding the program name, the scheme, and a program with no stem.
 - [x] `crates/winter/src/term_events.rs` — Event callbacks
-  - `TerminalEvent::{Bell, Notification, Exited}`, drained once a frame.
-    Upstream raises the title too; this shell reads it every frame instead, so
-    there is no event for it (ADR 036). An exit closes the tab and the last tab
-    closes the window, which is upstream's `closeOnExit`; the bell asks for
-    attention and rings the console host's tone.
+  - `TerminalEvent::{Bell, Notification, TitleChanged, WorkingDirectoryChanged,
+    CursorBlinkingChanged, ClipboardStore, SelectionsChanged, Exited { code }}`,
+    drained once a frame. The title is an event now because an embedding paints
+    its own chrome; a shell may still read it directly. An exit carries the
+    backend's code when it has one; it closes the tab and the last tab closes the
+    window (ADR 036); the bell asks for attention and rings the console host's
+    tone.
 - [x] `crates/winter/src/embed.rs` — the embedding composition (ADRs 082, 105)
   - `Engine` is `Control` + `View` and returns a `grid::Screen` plus the
     scroll, selection, search, link and row/history facts; `Surface` adds the

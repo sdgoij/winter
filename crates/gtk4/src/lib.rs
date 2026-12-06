@@ -1720,7 +1720,7 @@ impl Shell {
 
                 for event in pane.control.take_events(now) {
                     match event {
-                        TerminalEvent::Exited => {
+                        TerminalEvent::Exited { .. } => {
                             observed.push(extensions::Event::PaneExited {
                                 tab: index,
                                 pane: pane.id.0.to_string(),
@@ -1737,6 +1737,7 @@ impl Shell {
                         // The flash is read from the control while it paints, so a
                         // bell needs no state of its own here.
                         TerminalEvent::Bell => observed.push(extensions::Event::Bell),
+                        _ => {}
                     }
                 }
             }
