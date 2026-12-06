@@ -451,6 +451,71 @@ impl Engine {
         }
     }
 
+    /// Starts a vi visual selection at the vi cursor.
+    pub fn vi_start_selection(&mut self, kind: SelectionKind) {
+        let Some(cursor) = self.vi_cursor else {
+            return;
+        };
+        let point = cursor.point();
+        self.gesture = Some(Gesture {
+            anchor: point,
+            anchor_side: SelectionSide::Left,
+            kind,
+        });
+        self.apply_gesture(point, SelectionSide::Left);
+        self.control.selections_changed();
+    }
+
+    /// Extends the current selection to the vi cursor, returning its cell.
+    ///
+    /// This is the bridge a host calls after a motion so the visual selection
+    /// follows the cursor; it returns `None` when there is no selection to grow.
+    pub fn vi_extend_selection(&mut self) -> Option<(i32, i32)> {
+        let cursor = self.vi_cursor?.point();
+        if self.gesture.is_none() {
+            return None;
+        }
+        self.apply_gesture(cursor, SelectionSide::Right);
+        self.control.selections_changed();
+        Some(cursor)
+    }
+
+    /// Moves the vi cursor `lines` rows up (positive) or down (negative).
+    ///
+    /// The column resets to the first occupied cell, as alacritty's vi scroll
+    /// does; the view scroll is the host's to perform.
+    pub fn vi_scroll(&mut self, lines: i32) {
+        let Some(cursor) = self.vi_cursor else {
+            return;
+        };
+        let height = self.control.document_height();
+        if height <= 0 {
+            return;
+        }
+        let row = (cursor.point().1 - lines).clamp(0, height - 1);
+        let column = self.first_occupied(row);
+        self.vi_cursor = Some(ViCursor::new((column, row)));
+    }
+
+    /// Moves the vi cursor to the first row of the document.
+    pub fn vi_scroll_to_top(&mut self) {
+        self.vi_set_row(0);
+    }
+
+    /// Moves the vi cursor to the last row of the document.
+    pub fn vi_scroll_to_bottom(&mut self) {
+        let height = self.control.document_height();
+        if height > 0 {
+            self.vi_set_row(height - 1);
+        }
+    }
+
+    fn vi_set_row(&mut self, row: i32) {
+        if self.vi_cursor.is_some() {
+            self.vi_cursor = Some(ViCursor::new((0, row.max(0))));
+        }
+    }
+
     fn moved(&mut self, point: (i32, i32), motion: ViMotion) -> Option<(i32, i32)> {
         let height = self.control.document_height();
         if height <= 0 {
@@ -785,6 +850,31 @@ mod tests {
         engine.vi_motion(ViMotion::ParagraphDown);
 
         assert_eq!(engine.vi_cursor().map(|(_, row)| row), Some(1));
+    }
+
+    #[test]
+    fn a_vi_selection_extends_to_the_cursor() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"hello world");
+        engine.toggle_vi_mode();
+
+        engine.vi_goto_point((0, 0));
+        engine.vi_start_selection(SelectionKind::Simple);
+        engine.vi_motion(ViMotion::Right);
+        engine.vi_motion(ViMotion::Right);
+
+        assert_eq!(engine.vi_extend_selection(), Some((2, 0)));
+        assert_eq!(engine.selection_text().as_deref(), Some("hel"));
+    }
+
+    #[test]
+    fn a_vi_scroll_moves_the_cursor_to_the_first_occupied_cell() {
+        let (mut engine, _queue) = engine_with_output(10, 3, b"one\r\n  two\r\nthree");
+        engine.toggle_vi_mode();
+
+        engine.vi_goto_point((0, 0));
+        engine.vi_scroll(-1);
+
+        assert_eq!(engine.vi_cursor(), Some((2, 1)));
     }
 
     #[test]
