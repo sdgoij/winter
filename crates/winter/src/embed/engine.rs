@@ -477,9 +477,7 @@ impl Engine {
     /// follows the cursor; it returns `None` when there is no selection to grow.
     pub fn vi_extend_selection(&mut self) -> Option<(i32, i32)> {
         let cursor = self.vi_cursor?.point();
-        if self.gesture.is_none() {
-            return None;
-        }
+        self.gesture?;
         self.apply_gesture(cursor, SelectionSide::Right);
         self.control.selections_changed();
         Some(cursor)
