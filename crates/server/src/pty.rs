@@ -9,6 +9,7 @@
 //! layer rather than here.
 
 use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 
 pub use crate::device_comm::DeviceComm;
 
@@ -44,16 +45,17 @@ impl Default for PtySize {
 
 /// The program and arguments to run in the pseudo terminal.
 ///
-/// The working directory and the environment are inherited from this process,
-/// which is what a terminal wants when it starts a shell. `TERM` and
-/// `COLORTERM` are the exceptions: the pty sets them to describe the terminal
-/// the client is drawing for, since the inherited values (or none at all)
-/// describe some other terminal. Env fields become fields here if a caller
-/// needs to change them.
+/// The working directory and the environment are inherited from this process
+/// unless the caller sets them. `TERM` and `COLORTERM` are always set: the pty
+/// describes the terminal the client is drawing for, since the inherited values
+/// (or none at all) describe some other terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PtyCommand {
     program: OsString,
     args: Vec<OsString>,
+    current_dir: Option<PathBuf>,
+    environment: Vec<(OsString, OsString)>,
+    clear_environment: bool,
 }
 
 impl PtyCommand {
@@ -62,6 +64,9 @@ impl PtyCommand {
         Self {
             program: program.into(),
             args: Vec::new(),
+            current_dir: None,
+            environment: Vec::new(),
+            clear_environment: false,
         }
     }
 
@@ -81,6 +86,38 @@ impl PtyCommand {
         self
     }
 
+    /// Runs the client in `directory` instead of the inherited one.
+    pub fn current_dir(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.current_dir = Some(directory.into());
+        self
+    }
+
+    /// Sets one environment variable for the client, overriding the inherited
+    /// value if there is one.
+    pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.environment.push((key.into(), value.into()));
+        self
+    }
+
+    /// Adds several environment variables.
+    pub fn envs<I, K, V>(mut self, environment: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        self.environment
+            .extend(environment.into_iter().map(|(key, value)| (key.into(), value.into())));
+        self
+    }
+
+    /// Starts the client with only the variables set on this command, rather
+    /// than inheriting this process's environment.
+    pub fn env_clear(mut self) -> Self {
+        self.clear_environment = true;
+        self
+    }
+
     /// Returns the program.
     pub fn program(&self) -> &OsStr {
         &self.program
@@ -89,6 +126,28 @@ impl PtyCommand {
     /// Returns the arguments.
     pub fn arguments(&self) -> impl Iterator<Item = &OsStr> {
         self.args.iter().map(OsString::as_os_str)
+    }
+
+    /// Returns the working directory, if one was set.
+    pub fn working_directory(&self) -> Option<&Path> {
+        self.current_dir.as_deref()
+    }
+
+    /// Returns the variables set on this command, in insertion order.
+    pub fn environment(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.environment
+            .iter()
+            .map(|(key, value)| (key.as_os_str(), value.as_os_str()))
+    }
+
+    /// Whether the client inherits this process's environment.
+    pub fn inherits_environment(&self) -> bool {
+        !self.clear_environment
+    }
+
+    /// Whether any variable was set on this command.
+    pub fn has_environment(&self) -> bool {
+        !self.environment.is_empty()
     }
 }
 
@@ -104,6 +163,30 @@ mod tests {
             command.arguments().collect::<Vec<_>>(),
             vec![OsStr::new("-c"), OsStr::new("echo hi")]
         );
+    }
+
+    #[test]
+    fn a_command_carries_its_directory_and_environment() {
+        let command = PtyCommand::new("sh")
+            .current_dir("/tmp")
+            .env("A", "1")
+            .envs([("B", "2")]);
+
+        assert_eq!(command.working_directory(), Some(std::path::Path::new("/tmp")));
+        assert_eq!(
+            command.environment().collect::<Vec<_>>(),
+            vec![(OsStr::new("A"), OsStr::new("1")), (OsStr::new("B"), OsStr::new("2"))]
+        );
+        assert!(command.inherits_environment());
+        assert!(command.has_environment());
+    }
+
+    #[test]
+    fn a_cleared_command_does_not_inherit_the_environment() {
+        let command = PtyCommand::new("sh").env_clear();
+        assert!(!command.inherits_environment());
+        assert!(!command.has_environment());
+        assert_eq!(command.working_directory(), None);
     }
 
     #[test]

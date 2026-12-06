@@ -34,8 +34,8 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 #[cfg(feature = "conhost")]
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, GetProcessId,
+    INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
     PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject,
 };
@@ -324,6 +324,17 @@ impl Pty {
         self.console.resize(size)
     }
 
+    /// Returns the client's process id.
+    pub fn process_id(&self) -> u32 {
+        // SAFETY: the process handle is live for the pty's lifetime.
+        unsafe { GetProcessId(self.process) }
+    }
+
+    /// Returns the client's process handle, for process queries.
+    pub fn process_handle(&self) -> isize {
+        self.process as isize
+    }
+
     /// Waits for the client to exit and returns its status.
     ///
     /// The pseudoconsole stays open so the output pipe can be drained to its
@@ -517,8 +528,21 @@ unsafe fn start_client(command: &PtyCommand, pseudo_console: HPCON) -> io::Resul
     startup.lpAttributeList = attribute_list;
 
     let mut command_line = wide(&command_line(command));
+    let environment = environment_block(command);
+    let current_directory = command.working_directory().map(|directory| {
+        let mut wide = directory.as_os_str().encode_wide().collect::<Vec<_>>();
+        wide.push(0);
+        wide
+    });
     // SAFETY: a zeroed PROCESS_INFORMATION is the documented initial state.
     let mut process_info: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+
+    let flags = EXTENDED_STARTUPINFO_PRESENT
+        | if environment.is_some() {
+            CREATE_UNICODE_ENVIRONMENT
+        } else {
+            0
+        };
 
     // SAFETY: every pointer refers to live storage for the call; the command
     // line is mutable as required.
@@ -529,9 +553,13 @@ unsafe fn start_client(command: &PtyCommand, pseudo_console: HPCON) -> io::Resul
             std::ptr::null(),
             std::ptr::null(),
             0,
-            EXTENDED_STARTUPINFO_PRESENT,
-            std::ptr::null(),
-            std::ptr::null(),
+            flags,
+            environment
+                .as_ref()
+                .map_or(std::ptr::null(), |environment| environment.as_ptr() as *const c_void),
+            current_directory
+                .as_ref()
+                .map_or(std::ptr::null(), |directory| directory.as_ptr()),
             &startup.StartupInfo,
             &mut process_info,
         )
@@ -557,6 +585,41 @@ fn command_line(command: &PtyCommand) -> OsString {
         line.push_str(&quote(argument));
     }
     OsString::from(line)
+}
+
+/// Builds the UTF-16 environment block `CreateProcessW` takes.
+///
+/// Windows replaces the child's environment with the block rather than merging
+/// into it, so an inherited environment is copied first and the command's own
+/// variables override it. Keys are sorted case-insensitively, as the block
+/// format requires. `None` means inherit the parent's environment unchanged.
+fn environment_block(command: &PtyCommand) -> Option<Vec<u16>> {
+    if command.inherits_environment() && !command.has_environment() {
+        return None;
+    }
+
+    let mut variables: std::collections::BTreeMap<String, (OsString, OsString)> = std::collections::BTreeMap::new();
+    if command.inherits_environment() {
+        for (key, value) in std::env::vars_os() {
+            variables.insert(key.to_string_lossy().to_uppercase(), (key, value));
+        }
+    }
+    for (key, value) in command.environment() {
+        variables.insert(
+            key.to_string_lossy().to_uppercase(),
+            (key.to_os_string(), value.to_os_string()),
+        );
+    }
+
+    let mut block = Vec::new();
+    for (key, value) in variables.values() {
+        block.extend(key.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    Some(block)
 }
 
 /// Quotes one command-line argument.
@@ -616,6 +679,9 @@ fn create_pipe() -> io::Result<(HANDLE, HANDLE)> {
 /// console host reads from its signal pipe.
 #[cfg(feature = "conhost")]
 const PTY_SIGNAL_RESIZE_WINDOW: u16 = 8;
+
+/// `CREATE_UNICODE_ENVIRONMENT`: the environment block is UTF-16.
+const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 
 /// `GENERIC_ALL`, which the console server handle is opened with.
 #[cfg(feature = "conhost")]
@@ -1085,6 +1151,79 @@ mod tests {
         .expect("spawn");
 
         assert_eq!(pty.wait().expect("wait").code(), Some(3));
+    }
+
+    #[test]
+    fn an_environment_block_is_sorted_and_double_terminated() {
+        let command = PtyCommand::new("x").env_clear().env("B", "2").env("A", "1");
+        let block = environment_block(&command).expect("a block");
+        let text = String::from_utf16(&block).expect("utf-16");
+        assert_eq!(text, "A=1\0B=2\0\0");
+    }
+
+    #[test]
+    fn an_unmodified_command_inherits_the_environment() {
+        assert!(environment_block(&PtyCommand::new("x")).is_none());
+    }
+
+    #[test]
+    fn a_command_sees_the_environment_it_was_given() {
+        let mut pty = Pty::spawn(
+            &PtyCommand::new(shell())
+                .args(["/d", "/c", "echo %WINTER_TEST_VALUE%"])
+                .env("WINTER_TEST_VALUE", "present"),
+            PtySize::default(),
+        )
+        .expect("spawn");
+
+        let status = pty.wait().expect("wait");
+        pty.close();
+        let mut output = Vec::new();
+        pty.read_to_end(&mut output).expect("read");
+        let text = String::from_utf8_lossy(&output);
+        assert!(status.success());
+        assert!(text.contains("present"), "output was {text:?}");
+    }
+
+    #[test]
+    fn a_command_runs_in_the_directory_it_was_given() {
+        let directory = std::env::temp_dir().canonicalize().expect("temp dir");
+        let mut pty = Pty::spawn(
+            &PtyCommand::new(shell())
+                .args(["/d", "/c", "cd"])
+                .current_dir(&directory),
+            PtySize::default(),
+        )
+        .expect("spawn");
+
+        let status = pty.wait().expect("wait");
+        pty.close();
+        let mut output = Vec::new();
+        pty.read_to_end(&mut output).expect("read");
+        let text = String::from_utf8_lossy(&output);
+        assert!(status.success());
+        assert!(
+            text.to_lowercase().contains(
+                &directory
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_lowercase())
+                    .unwrap_or_default()
+            ),
+            "output was {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_running_client_reports_its_process() {
+        let mut pty = Pty::spawn(
+            &PtyCommand::new(shell()).args(["/d", "/c", "exit 0"]),
+            PtySize::default(),
+        )
+        .expect("spawn");
+
+        assert_ne!(pty.process_id(), 0);
+        assert_ne!(pty.process_handle(), 0);
+        let _ = pty.wait();
     }
 
     #[test]

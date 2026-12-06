@@ -103,6 +103,13 @@ impl Pty {
 
         let mut child_command = Command::new(command.program());
         child_command.args(command.arguments());
+        if let Some(directory) = command.working_directory() {
+            child_command.current_dir(directory);
+        }
+        if !command.inherits_environment() {
+            child_command.env_clear();
+        }
+        child_command.envs(command.environment());
         // The pty is the terminal the client draws for, so it names itself
         // rather than passing on whatever started this process.
         child_command.env("TERM", TERM);
@@ -207,6 +214,12 @@ impl Pty {
     /// Returns the client's process id.
     pub fn process_id(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Returns the master file descriptor, which `tcgetpgrp` needs to find the
+    /// foreground process group.
+    pub fn master_fd(&self) -> i32 {
+        self.master.as_raw_fd()
     }
 }
 
@@ -413,6 +426,34 @@ mod tests {
         pty.write_all(b"abc\n").expect("write");
         let text = read_to_string(&mut pty);
         assert!(text.contains("got:abc"), "output was {text:?}");
+        assert!(pty.wait().expect("wait").success());
+    }
+
+    #[test]
+    fn a_command_sees_the_environment_it_was_given() {
+        let mut pty = Pty::spawn(
+            &PtyCommand::new(shell())
+                .args(["-c", "printf '%s' \"$WINTER_TEST_VALUE\""])
+                .env("WINTER_TEST_VALUE", "present"),
+            PtySize::default(),
+        )
+        .expect("spawn");
+
+        assert_eq!(read_to_string(&mut pty).trim(), "present");
+        assert!(pty.wait().expect("wait").success());
+    }
+
+    #[test]
+    fn a_command_runs_in_the_directory_it_was_given() {
+        let directory = std::env::temp_dir().canonicalize().expect("temp dir");
+        let mut pty = Pty::spawn(
+            &PtyCommand::new(shell()).args(["-c", "pwd"]).current_dir(&directory),
+            PtySize::default(),
+        )
+        .expect("spawn");
+
+        let printed = std::path::PathBuf::from(read_to_string(&mut pty).trim());
+        assert_eq!(printed.canonicalize().expect("printed dir"), directory);
         assert!(pty.wait().expect("wait").success());
     }
 

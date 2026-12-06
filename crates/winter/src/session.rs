@@ -12,7 +12,8 @@ use std::process::ExitStatus;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use server::pty::{Pty, PtyCommand, PtySize};
+use server::pty::Pty;
+pub use server::pty::{PtyCommand, PtySize};
 
 /// The output stream of a session.
 struct Output {
@@ -94,6 +95,24 @@ impl Session {
     /// Resizes the terminal the client sees.
     pub fn resize(&mut self, size: PtySize) -> io::Result<()> {
         self.pty.resize(size)
+    }
+
+    /// The client's process id.
+    pub fn process_id(&self) -> u32 {
+        self.pty.process_id()
+    }
+
+    /// The master file descriptor, which `tcgetpgrp` needs to find the
+    /// foreground process group.
+    #[cfg(unix)]
+    pub fn master_fd(&self) -> i32 {
+        self.pty.master_fd()
+    }
+
+    /// The client's process handle, for process queries.
+    #[cfg(windows)]
+    pub fn process_handle(&self) -> isize {
+        self.pty.process_handle()
     }
 
     /// Whether the client has exited, without blocking.
