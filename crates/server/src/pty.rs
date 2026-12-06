@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub use crate::device_comm::DeviceComm;
 
 #[cfg(windows)]
-pub use crate::conpty::{Pty, PtyReader};
+pub use crate::conpty::{Pty, PtyReader, wait_for_exit};
 #[cfg(unix)]
 pub use crate::posix_pty::{Pty, PtyReader};
 

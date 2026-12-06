@@ -10,6 +10,7 @@
 use std::io::{self, Read, Write};
 use std::process::ExitStatus;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use server::pty::Pty;
@@ -40,6 +41,19 @@ impl Output {
     }
 }
 
+/// A callback the pump and the exit watcher share.
+///
+/// Both run on their own threads and both need to call it, so it is shared by an
+/// `Arc`; the mutex keeps the `F: Fn` bound from having to become `Fn + Sync`.
+struct Waker<F>(Mutex<F>);
+
+impl<F: Fn()> Waker<F> {
+    fn call(&self) {
+        let wake = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        wake();
+    }
+}
+
 /// A shell attached to a pseudo terminal.
 pub struct Session {
     pty: Pty,
@@ -52,20 +66,39 @@ impl Session {
         Self::spawn_with(command, size, || {})
     }
 
-    /// Spawns `command` and calls `wake` whenever output arrives or ends.
+    /// Spawns `command` and calls `wake` whenever output arrives, ends, or the
+    /// client exits.
     ///
     /// The window passes a closure that asks for a repaint, so the frame loop
-    /// does not have to poll.
+    /// does not have to poll. The exit is reported separately from the output
+    /// because a ConPTY keeps its pipe open after the client is gone, leaving
+    /// the process as the only witness.
     pub fn spawn_with<F>(command: &PtyCommand, size: PtySize, wake: F) -> io::Result<Self>
     where
         F: Fn() + Send + 'static,
     {
         let pty = Pty::spawn(command, size)?;
         let reader = pty.try_clone_reader()?;
+
+        let wake = Arc::new(Waker(Mutex::new(wake)));
+
+        #[cfg(windows)]
+        {
+            let handle = pty.duplicate_process_handle()?;
+            let exit_wake = Arc::clone(&wake);
+            thread::Builder::new()
+                .name("winter session exit".into())
+                .spawn(move || {
+                    server::pty::wait_for_exit(handle);
+                    exit_wake.call();
+                })?;
+        }
+
+        let pump_wake = Arc::clone(&wake);
         Ok(Self {
             pty,
             output: Output {
-                chunks: spawn_pump_with(reader, wake),
+                chunks: spawn_pump_with(reader, move || pump_wake.call()),
                 ended: false,
             },
         })
@@ -340,7 +373,7 @@ mod tests {
         #[cfg(windows)]
         let command = PtyCommand::new(shell()).args(["/d", "/c", "echo session-ok"]);
         #[cfg(unix)]
-        let command = PtyCommand::new(shell()).args(["-c", "printf session-ok"]);
+        let command = PtyCommand::new("/bin/sh").args(["-c", "printf session-ok"]);
 
         let mut session = Session::spawn(&command, PtySize::default()).expect("spawn");
         let status = session.wait().expect("wait");
@@ -354,5 +387,24 @@ mod tests {
 
         assert!(status.success());
         assert!(text.contains("session-ok"), "output was {text:?}");
+    }
+
+    /// A client that produces no output still has to wake the host: ConPTY keeps
+    /// its pipe open, so without the exit watcher nothing would ever say the
+    /// client is gone.
+    #[cfg(windows)]
+    #[test]
+    fn an_exit_without_output_wakes_the_host() {
+        let (sender, receiver) = mpsc::channel();
+        let command = PtyCommand::new(shell()).args(["/d", "/c", "exit"]);
+        let session = Session::spawn_with(&command, PtySize::default(), move || {
+            sender.send(()).ok();
+        })
+        .expect("spawn");
+
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a wake for the exit");
+        drop(session);
     }
 }

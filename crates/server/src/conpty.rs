@@ -19,11 +19,11 @@ use std::os::windows::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-#[cfg(feature = "conhost")]
 use windows_sys::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, GENERIC_READ, GENERIC_WRITE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+#[cfg(feature = "conhost")]
+use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE_FLAG_INHERIT, SetHandleInformation};
 #[cfg(feature = "conhost")]
 use windows_sys::Win32::Storage::FileSystem::{SYNCHRONIZE, WriteFile};
 use windows_sys::Win32::System::Console::HPCON;
@@ -31,13 +31,11 @@ use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseud
 #[cfg(feature = "conhost")]
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Pipes::CreatePipe;
-#[cfg(feature = "conhost")]
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, GetProcessId,
-    INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
+    GetProcessId, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use crate::device_comm::DeviceComm;
@@ -335,6 +333,33 @@ impl Pty {
         self.process as isize
     }
 
+    /// Returns a duplicate of the client's process handle.
+    ///
+    /// ConPTY keeps the output pipe open after the client exits, so a host that
+    /// wants to learn about the exit without polling waits on the process. The
+    /// duplicate lets a watcher thread block on it without borrowing the pty.
+    /// The caller owns the handle and must pass it to [`wait_for_exit`].
+    pub fn duplicate_process_handle(&self) -> io::Result<isize> {
+        let mut duplicate: HANDLE = null_mut();
+        // SAFETY: `self.process` is a live process handle and the out-pointer is
+        // valid; the duplicate is owned by the caller.
+        let duplicated = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                self.process,
+                GetCurrentProcess(),
+                &mut duplicate,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        if duplicated == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(duplicate as isize)
+    }
+
     /// Waits for the client to exit and returns its status.
     ///
     /// The pseudoconsole stays open so the output pipe can be drained to its
@@ -578,6 +603,22 @@ unsafe fn start_client(command: &PtyCommand, pseudo_console: HPCON) -> io::Resul
 }
 
 /// Builds the command line `CreateProcessW` parses.
+/// Blocks until the client behind a duplicated process handle exits, then
+/// closes the handle.
+///
+/// `handle` must come from [`Pty::duplicate_process_handle`]; the duplicate is
+/// owned by the caller and this function releases it. A pty whose stream never
+/// ends — ConPTY on Windows — relies on this to tell a host that the shell is
+/// gone.
+pub fn wait_for_exit(handle: isize) {
+    // SAFETY: `handle` is a live process handle owned by the caller; the wait is
+    // unbounded by design and the handle is closed afterwards.
+    unsafe {
+        WaitForSingleObject(handle as HANDLE, INFINITE);
+        CloseHandle(handle as HANDLE);
+    }
+}
+
 fn command_line(command: &PtyCommand) -> OsString {
     let mut line = quote(command.program());
     for argument in command.arguments() {
