@@ -8,7 +8,7 @@ publish.workspace = true
 description = "The Winter terminal's shell-independent core"
 
 [features]
-default = ["pty", "notifications", "settings"]
+default = ["pty", "notifications", "settings", "render"]
 
 # A host that owns the process itself — an embedding, an agent's tool, a wasm
 # build — supplies its own `Connection` and needs none of the parts that name a
@@ -27,6 +27,12 @@ notifications = ["dep:notify-rust"]
 # and leaves the `settings` crate out of the build (ADR 082).
 settings = ["dep:settings"]
 
+# The frame renderer: the CPU path that turns a grid into pixels, and the
+# `Surface` built over it. A host that paints cells itself — an editor panel, a
+# wasm canvas — uses `Engine` and needs neither, so it turns this off and leaves
+# `renderer` out of the build (ADR 105).
+render = ["dep:renderer"]
+
 # The keyframe a remoting host feeds a late joiner (ADR 094). Off until the
 # share crate consumes it; it enables `term`'s serializer.
 rehydrate = ["term/rehydrate"]
@@ -35,7 +41,7 @@ rehydrate = ["term/rehydrate"]
 audio.workspace = true
 buffer.workspace = true
 host.workspace = true
-renderer.workspace = true
+renderer = { workspace = true, optional = true }
 # `conhost` brings the ported console host the pty can serve in-process; it is
 # a no-op off Windows.
 server = { workspace = true, optional = true, features = ["conhost"] }

@@ -37,10 +37,10 @@ Two facts make the split natural rather than a new abstraction:
    A host that draws cells uses `Engine::snapshot`; a host that wants pixels
    uses `Surface`. `Engine` also exposes the scroll, selection, search, link and
    row/history facts a painter needs, and none of them names a toolkit.
-4. **The renderer is the only renderer-dependent part.** A `render` feature is the
-   follow-up: it will gate `Surface` and `terminal_render`, so an embedding build
-   can leave `renderer` out. The split is recorded here so the renderer's place
-   is not mistaken for a purely internal refactor.
+4. **The renderer is the only renderer-dependent part.** The `render` feature
+   gates `Surface` and `terminal_render`, so an embedding build leaves `renderer`
+   out. The split is recorded here so the renderer's place is not mistaken for a
+   purely internal refactor.
 5. **Tests use `Queue`, not a pty or a font.** The engine's tests feed bytes and
    assert the snapshot, which covers the composition without a window.
 
@@ -62,7 +62,7 @@ Two facts make the split natural rather than a new abstraction:
 - `Surface` gains an `Engine` field and loses its `control`, `view` and `size`
   fields; every public method delegates. The shells do not change.
 - An embedding can build and test the terminal with no font and no renderer, and
-  the wasm build becomes possible once `render` is off.
+  the wasm build is possible with `render` off.
 - `Engine` has no renderer-specific state, so the existing `Surface` tests and
   the new engine tests cover different halves of the composition: pixels versus
   rows, cursor, scroll and selection.

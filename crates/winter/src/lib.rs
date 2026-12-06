@@ -29,10 +29,11 @@
 //!   the view without a renderer; [`embed::Surface`] adds the renderer and the
 //!   frame (ADRs 082, 105).
 //!
-//! The `pty`, `notifications` and `settings` features are on by default and are
-//! what a shell needs. An embedding turns them off: it owns the process, it
-//! decides what a bell or a desktop notification means, and it starts from a
-//! measured font and a grid rather than a settings file.
+//! The `pty`, `notifications`, `settings` and `render` features are on by
+//! default and are what a shell needs. An embedding turns them off: it owns the
+//! process, it decides what a bell or a desktop notification means, it starts
+//! from a measured font and a grid rather than a settings file, and it paints
+//! cells itself rather than a frame.
 //!
 //! The shells are crates of their own and depend on this one (ADR 080):
 //! `winter-gtk4` is the GTK 4 shell (ADRs 075, 076), `winter-cocoa` the AppKit
@@ -70,6 +71,7 @@ pub mod term_control;
 pub mod term_events;
 #[cfg(all(feature = "pty", feature = "settings"))]
 pub mod term_settings;
+#[cfg(feature = "render")]
 pub mod terminal_render;
 pub mod trace;
 pub mod view;

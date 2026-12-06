@@ -1,7 +1,7 @@
 //! The terminal a host composes without a renderer.
 //!
 //! [`Engine`] is [`Control`] plus [`View`]: it feeds bytes, translates input,
-//! owns the viewport and exposes the screen snapshot a host paints. [`Surface`]
+//! owns the viewport and exposes the screen snapshot a host paints. `Surface`
 //! (ADR 105) adds the renderer and the frame; a host that paints cells itself
 //! uses this instead.
 //!

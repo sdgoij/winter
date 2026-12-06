@@ -681,6 +681,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "settings")]
     #[test]
     fn a_chord_must_match_exactly() {
         let bindings = settings::DEFAULT_KEYBINDINGS;
