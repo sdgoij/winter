@@ -546,7 +546,10 @@ mod tests {
     }
 
     /// The client is forked from the spawning thread, so the mask given to the
-    /// command is the one it inherits — and the thread keeps its own.
+    /// command is the one the direct child inherits — and the thread keeps its
+    /// own. `grep` is the client itself rather than a child of a shell: Ubuntu's
+    /// dash resets the mask before running a command, so a grandchild would not
+    /// show what the pty handed over.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_client_inherits_the_signal_mask_it_was_given() {
@@ -570,8 +573,8 @@ mod tests {
 
         let before = SignalMask::current().expect("a mask");
         let mut pty = Pty::spawn(
-            &PtyCommand::new(shell())
-                .args(["-c", "grep '^SigBlk:' /proc/self/status"])
+            &PtyCommand::new("grep")
+                .args(["^SigBlk:", "/proc/self/status"])
                 .signal_mask(mask),
             PtySize::default(),
         )
