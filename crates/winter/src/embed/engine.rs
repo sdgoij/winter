@@ -224,12 +224,35 @@ impl Engine {
         self.control.selections_changed();
     }
 
-    /// Selects the word under a screen cell.
+    /// Selects the word or bracket pair under a screen cell.
     pub fn select_word_at(&mut self, cell: (i32, i32)) {
         let document = self.document_row(cell.1);
-        let text = self.control.row_text(document);
-        self.view.select_word(&text, (cell.0, document));
+        self.select_semantic(document, cell.0.max(0));
         self.control.selections_changed();
+    }
+
+    /// Sets the cells that end a word for semantic selection.
+    pub fn set_semantic_escape_chars(&mut self, chars: &str) {
+        self.control.set_semantic_escape_chars(chars);
+    }
+
+    /// Selects the bracket pair or word at a document cell.
+    fn select_semantic(&mut self, document: i32, column: i32) {
+        if let Some((row, bracket_column)) = self.control.bracket_match(document, column) {
+            let here = (column, document);
+            let matching = (bracket_column, row);
+            let (start, end) = if here <= matching {
+                (here, matching)
+            } else {
+                (matching, here)
+            };
+            self.view.select(start, false);
+            self.view.extend(end);
+        } else {
+            let ((start_row, start_column), (end_row, end_column)) = self.control.word_bounds(document, column);
+            self.view.select((start_column, start_row), false);
+            self.view.extend((end_column, end_row));
+        }
     }
 
     /// Selects the whole row under a screen cell.
@@ -264,8 +287,7 @@ impl Engine {
                     self.view.select((link.start, document), false);
                     self.view.extend((link.end, document));
                 } else {
-                    let text = self.control.row_text(document);
-                    self.view.select_word(&text, position);
+                    self.select_semantic(document, column);
                 }
             }
             3 => {
@@ -612,6 +634,27 @@ mod tests {
         engine.select_row_at((0, 0));
         let text = engine.selection_text().expect("a row selection");
         assert!(text.starts_with("hello world"), "{text:?}");
+    }
+
+    #[test]
+    fn a_bracket_selects_its_match() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"a(b[c]d)e");
+
+        engine.select_word_at((1, 0));
+
+        assert_eq!(engine.selection_text().as_deref(), Some("(b[c]d)"));
+    }
+
+    #[test]
+    fn a_word_selection_honors_the_escape_characters() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"foo/bar");
+
+        engine.select_word_at((1, 0));
+        assert_eq!(engine.selection_text().as_deref(), Some("foo/bar"));
+
+        engine.set_semantic_escape_chars("/");
+        engine.select_word_at((1, 0));
+        assert_eq!(engine.selection_text().as_deref(), Some("foo"));
     }
 
     #[test]

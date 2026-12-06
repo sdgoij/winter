@@ -53,6 +53,10 @@ impl SearchHandle {
     }
 }
 
+/// The cells that end a word for semantic selection, matching alacritty's
+/// default; a host may add its own (Zed adds `─`).
+const DEFAULT_SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t";
+
 /// A terminal and the shell behind it.
 pub struct Control {
     terminal: Terminal,
@@ -79,6 +83,8 @@ pub struct Control {
     exit_reported: bool,
     /// Whether the terminal answers the program's queries.
     answer_queries: bool,
+    /// The cells that end a word for semantic selection.
+    semantic_escape_chars: String,
 }
 
 impl Control {
@@ -121,6 +127,7 @@ impl Control {
             exit_code: None,
             exit_reported: false,
             answer_queries: true,
+            semantic_escape_chars: DEFAULT_SEMANTIC_ESCAPE_CHARS.to_owned(),
         }
     }
 
@@ -592,6 +599,35 @@ impl Control {
                 .logical_line_bounds(document_row)
                 .unwrap_or((document_row, document_row)),
             Err(_) => (document_row, document_row),
+        }
+    }
+
+    /// The cells that end a word for semantic selection.
+    pub fn semantic_escape_chars(&self) -> &str {
+        &self.semantic_escape_chars
+    }
+
+    /// Replaces the cells that end a word for semantic selection.
+    pub fn set_semantic_escape_chars(&mut self, chars: &str) {
+        self.semantic_escape_chars = chars.to_owned();
+    }
+
+    /// The inclusive `(row, column)` bounds of the word around a document cell.
+    pub fn word_bounds(&mut self, document_row: i32, column: i32) -> ((i32, i32), (i32, i32)) {
+        let escape = self.semantic_escape_chars.clone();
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        match buffer.read() {
+            Ok(buffer) => buffer.word_bounds(document_row, column, &escape),
+            Err(_) => ((document_row, column), (document_row, column)),
+        }
+    }
+
+    /// The document cell of the bracket matching the one at `(document_row, column)`.
+    pub fn bracket_match(&mut self, document_row: i32, column: i32) -> Option<(i32, i32)> {
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        match buffer.read() {
+            Ok(buffer) => buffer.bracket_match(document_row, column),
+            Err(_) => None,
         }
     }
 

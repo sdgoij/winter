@@ -840,6 +840,179 @@ impl TextBuffer {
         Some((first, last))
     }
 
+    /// The inclusive `(row, column)` bounds of the word around `(line, column)`.
+    ///
+    /// Ported from alacritty's `semantic_search_left`/`semantic_search_right`:
+    /// cells are walked across autowraps and wide spacers and the word stops at
+    /// a character in `escape` or at a real line break. The bounds are inclusive.
+    pub fn word_bounds(&self, line: i32, column: i32, escape: &str) -> ((i32, i32), (i32, i32)) {
+        (
+            self.semantic_left((line, column), escape),
+            self.semantic_right((line, column), escape),
+        )
+    }
+
+    /// The document cell of the bracket that matches the one at `(line, column)`.
+    ///
+    /// Ported from alacritty's `bracket_search`: nest count is kept per bracket
+    /// type, and the scan runs in the direction the bracket closes.
+    pub fn bracket_match(&self, line: i32, column: i32) -> Option<(i32, i32)> {
+        const BRACKET_PAIRS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')];
+
+        let start = self.cell_char(line, column)?;
+        let (forward, end) = BRACKET_PAIRS.iter().find_map(|&(open, close)| {
+            if open == start {
+                Some((true, close))
+            } else if close == start {
+                Some((false, open))
+            } else {
+                None
+            }
+        })?;
+
+        let mut skip = 0i32;
+        let mut point = (line, column);
+        loop {
+            point = if forward {
+                self.next_document_cell(point)?
+            } else {
+                self.prev_document_cell(point)?
+            };
+            let Some(found) = self.cell_char(point.0, point.1) else {
+                continue;
+            };
+            if found == end && skip == 0 {
+                return Some(point);
+            } else if found == start {
+                skip += 1;
+            } else if found == end {
+                skip -= 1;
+            }
+        }
+    }
+
+    fn row_is_wrap(&self, line: i32) -> bool {
+        self.get_row_by_document_line(line).is_some_and(Row::is_wrap)
+    }
+
+    fn row_width(&self, line: i32) -> i32 {
+        self.get_row_by_document_line(line).map_or(0, Row::width)
+    }
+
+    fn cell_char(&self, line: i32, column: i32) -> Option<char> {
+        let row = self.get_row_by_document_line(line)?;
+        if column < 0 || column >= row.width() || row.is_trailing_half(column) {
+            return None;
+        }
+        // An unwritten cell is a blank, as alacritty's grid holds a space; this
+        // lets it end a word like any other whitespace.
+        Some(row.get_cell(column).chars().chars().next().unwrap_or(' '))
+    }
+
+    fn next_document_cell(&self, (line, column): (i32, i32)) -> Option<(i32, i32)> {
+        let width = self.row_width(line);
+        if width == 0 {
+            return None;
+        }
+        if column + 1 < width {
+            Some((line, column + 1))
+        } else if line + 1 < self.document_height() {
+            Some((line + 1, 0))
+        } else {
+            None
+        }
+    }
+
+    fn prev_document_cell(&self, (line, column): (i32, i32)) -> Option<(i32, i32)> {
+        if column > 0 {
+            Some((line, column - 1))
+        } else if line > 0 {
+            Some((line - 1, (self.row_width(line - 1) - 1).max(0)))
+        } else {
+            None
+        }
+    }
+
+    fn inline_search_left(&self, (line, column): (i32, i32), escape: &str) -> Result<(i32, i32), (i32, i32)> {
+        let mut point = (line, column);
+        loop {
+            let next = if point.1 == 0 {
+                let above = point.0 - 1;
+                if above < 0 || !self.row_is_wrap(above) {
+                    break;
+                }
+                (above, (self.row_width(above) - 1).max(0))
+            } else {
+                (point.0, point.1 - 1)
+            };
+            if self
+                .cell_char(next.0, next.1)
+                .is_some_and(|character| escape.contains(character))
+            {
+                return Ok(next);
+            }
+            point = next;
+        }
+        Err(point)
+    }
+
+    fn inline_search_right(&self, (line, column): (i32, i32), escape: &str) -> Result<(i32, i32), (i32, i32)> {
+        let width = self.row_width(line);
+        if width == 0 {
+            return Err((line, column));
+        }
+        if column == width - 1 && !self.row_is_wrap(line) {
+            return Err((line, column));
+        }
+
+        let mut point = (line, column);
+        loop {
+            let next = if point.1 + 1 < width {
+                (point.0, point.1 + 1)
+            } else if self.row_is_wrap(point.0) {
+                (point.0 + 1, 0)
+            } else {
+                break;
+            };
+            point = next;
+            if self
+                .cell_char(point.0, point.1)
+                .is_some_and(|character| escape.contains(character))
+            {
+                return Ok(point);
+            }
+            if point.1 == width - 1 && !self.row_is_wrap(point.0) {
+                break;
+            }
+        }
+        Err(point)
+    }
+
+    fn semantic_left(&self, point: (i32, i32), escape: &str) -> (i32, i32) {
+        match self.inline_search_left(point, escape) {
+            Ok(delimiter) => {
+                let mut point = delimiter;
+                loop {
+                    let Some(next) = self.next_document_cell(point) else {
+                        return point;
+                    };
+                    if self.cell_char(next.0, next.1).is_some() {
+                        return next;
+                    }
+                    point = next;
+                }
+            }
+            Err(point) => point,
+        }
+    }
+
+    fn semantic_right(&self, point: (i32, i32), escape: &str) -> (i32, i32) {
+        match self.inline_search_right(point, escape) {
+            Ok(delimiter) => self.prev_document_cell(delimiter).unwrap_or(delimiter),
+            Err(point) => point,
+        }
+    }
+
     /// Returns the text of a scrollback row, oldest first.
     pub fn scrollback_row_text(&self, index: usize) -> Option<String> {
         self.scrollback.get(index).map(Row::get_text)
@@ -2278,6 +2451,26 @@ mod tests {
         assert_eq!(buffer.logical_line_bounds(2), Some((0, 2)));
         assert_eq!(buffer.logical_line_bounds(3), Some((3, 3)));
         assert_eq!(buffer.logical_line_bounds(4), None);
+    }
+
+    #[test]
+    fn word_bounds_stop_at_escape_characters() {
+        let mut buffer = TextBuffer::with_dimensions(20, 2, 0);
+        buffer.write_string("hello world");
+        let escape = ",│`|:\"' ()[]{}<>\t";
+
+        assert_eq!(buffer.word_bounds(0, 1, escape), ((0, 0), (0, 4)));
+        assert_eq!(buffer.word_bounds(0, 7, escape), ((0, 6), (0, 10)));
+    }
+
+    #[test]
+    fn bracket_match_finds_the_pair() {
+        let mut buffer = TextBuffer::with_dimensions(20, 2, 0);
+        buffer.write_string("a(b[c]d)e");
+
+        assert_eq!(buffer.bracket_match(0, 1), Some((0, 7)));
+        assert_eq!(buffer.bracket_match(0, 3), Some((0, 5)));
+        assert_eq!(buffer.bracket_match(0, 0), None);
     }
 
     #[test]
