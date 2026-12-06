@@ -10,10 +10,11 @@
 //! already has a text stack and only needs the cells.
 
 use crate::grid;
+use crate::input;
 use crate::term_connection::Connection;
-use crate::term_control::Control;
+use crate::term_control::{Control, SearchHandle};
 use crate::term_events::TerminalEvent;
-use crate::view::View;
+use crate::view::{Selection, View};
 
 /// A terminal and its viewport, without a renderer.
 pub struct Engine {
@@ -65,6 +66,123 @@ impl Engine {
         self.control.snapshot(&self.view)
     }
 
+    /// How many rows the view is scrolled up from the live screen.
+    pub fn scroll(&self) -> i32 {
+        self.view.scroll()
+    }
+
+    /// How many rows of history the buffer holds.
+    pub fn max_scroll(&mut self) -> i32 {
+        self.control.max_scroll()
+    }
+
+    /// Scrolls to `scroll` rows above the live screen, clamped to the history.
+    pub fn scroll_to(&mut self, scroll: i32) {
+        let max = self.control.max_scroll();
+        self.view.set_scroll(scroll, max);
+    }
+
+    /// Scrolls to the oldest row.
+    pub fn scroll_to_top(&mut self) {
+        let max = self.control.max_scroll();
+        self.view.set_scroll(max, max);
+    }
+
+    /// Returns to the live screen.
+    pub fn scroll_to_bottom(&mut self) {
+        self.view.scroll_to_bottom();
+    }
+
+    /// Whether the cursor is drawn in the pane at the current scroll.
+    pub fn cursor_visible(&mut self) -> bool {
+        self.control.cursor_at(self.view.scroll()).2
+    }
+
+    /// The selection, when there is one.
+    pub fn selection(&self) -> Option<&Selection> {
+        self.view.selection()
+    }
+
+    /// Replaces the selection, as a search jump or a host-set selection does.
+    pub fn set_selection(&mut self, selection: Option<Selection>) {
+        self.view.set_selection(selection);
+    }
+
+    /// The selected text, copied through the buffer's own copy path.
+    pub fn selection_text(&mut self) -> Option<String> {
+        let selection = *self.view.selection()?;
+        self.control.selection_text(&selection)
+    }
+
+    /// Drops the selection.
+    pub fn clear_selection(&mut self) {
+        self.view.clear_selection();
+    }
+
+    /// Selects the whole document, history included.
+    pub fn select_all(&mut self) {
+        let (document_height, _) = self.control.scroll_facts();
+        let width = self.control.screen_width();
+        self.view.select((0, 0), false);
+        self.view.extend(((width - 1).max(0), (document_height - 1).max(0)));
+    }
+
+    /// Selects the word under a screen cell.
+    pub fn select_word_at(&mut self, cell: (i32, i32)) {
+        let document = self.document_row(cell.1);
+        let text = self.control.row_text(document);
+        self.view.select_word(&text, (cell.0, document));
+    }
+
+    /// Selects the whole row under a screen cell.
+    pub fn select_row_at(&mut self, cell: (i32, i32)) {
+        let document = self.document_row(cell.1);
+        let width = self.control.screen_width();
+        self.view.select_line(document, width);
+    }
+
+    /// Finds every match for `query`, in document order.
+    pub fn find(&mut self, query: &str) -> Vec<buffer::TextMatch> {
+        self.control.find_matches(query).0
+    }
+
+    /// A handle for searching the active page without holding the engine.
+    ///
+    /// The handle is `Send + Sync`, so a host can move a large search to another
+    /// thread while the pane keeps painting.
+    pub fn search_handle(&mut self) -> SearchHandle {
+        self.control.search_handle()
+    }
+
+    /// The link under a screen cell, for ctrl+click.
+    ///
+    /// A cell's OSC 8 hyperlink wins over text detection, as it does in a shell
+    /// (ADR 089).
+    pub fn link_at(&mut self, cell: (i32, i32)) -> Option<crate::links::Link> {
+        let document = self.document_row(cell.1);
+        self.control.link_at(document, cell.0)
+    }
+
+    /// The text of one document row.
+    pub fn row_text(&mut self, document_row: i32) -> String {
+        self.control.row_text(document_row)
+    }
+
+    /// The text of up to `lines` document rows ending just before `end`.
+    pub fn history_text(&mut self, end: i32, lines: usize) -> String {
+        self.control.history_text(end, lines)
+    }
+
+    /// What the program has asked of the input path.
+    pub fn input_modes(&self) -> types::InputModes {
+        self.control.input_modes()
+    }
+
+    /// Whether the program asked for bracketed paste.
+    pub fn bracketed_paste(&self) -> bool {
+        self.control.bracketed_paste()
+    }
+
     /// The title the program set, if it set one.
     pub fn title(&self) -> Option<&str> {
         self.control.title()
@@ -73,6 +191,12 @@ impl Engine {
     /// What the terminal did since the last call: a bell, a notification, an exit.
     pub fn take_events(&mut self, now: std::time::Instant) -> Vec<TerminalEvent> {
         self.control.take_events(now)
+    }
+
+    /// The document row a screen row shows, history included.
+    fn document_row(&mut self, screen_row: i32) -> i32 {
+        let history = self.control.max_scroll();
+        input::screen_to_document(history, self.view.scroll(), screen_row)
     }
 }
 
@@ -136,4 +260,107 @@ mod tests {
         assert!(!engine.pump());
     }
 
+    #[test]
+    fn a_scroll_moves_the_snapshot_and_clamps_at_both_ends() {
+        let output: String = (0..12).map(|line| format!("line {line}\r\n")).collect();
+        let (mut engine, _queue) = engine_with_output(10, 3, output.as_bytes());
+        assert!(engine.max_scroll() > 0);
+
+        engine.scroll_to_top();
+        assert_eq!(engine.snapshot().top, 0);
+
+        engine.scroll_to_bottom();
+        assert_eq!(engine.scroll(), 0);
+        assert!(engine.snapshot().top > 0);
+    }
+
+    #[test]
+    fn the_selection_is_kept_in_document_coordinates_across_a_scroll() {
+        let (mut engine, _queue) = engine_with_output(8, 2, b"one\r\ntwo\r\nthree");
+        engine.select_word_at((0, 0));
+        assert_eq!(engine.selection_text().as_deref(), Some("two"));
+
+        engine.scroll_to_top();
+
+        assert!(engine.selection().is_some());
+        assert_eq!(engine.selection_text().as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn a_search_returns_document_matches() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"abc abc");
+
+        assert_eq!(engine.find("abc").len(), 2);
+        assert!(engine.find("missing").is_empty());
+    }
+
+    #[test]
+    fn a_search_handle_finds_after_the_engine_is_dropped() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"abc abc");
+        let handle = engine.search_handle();
+        drop(engine);
+
+        assert_eq!(handle.find("abc").len(), 2);
+    }
+
+    #[test]
+    fn a_url_printed_as_text_is_a_link_at_its_cells() {
+        let (mut engine, _queue) = engine_with_output(40, 2, b"see https://example.com\r\n");
+
+        let link = engine.link_at((4, 0)).expect("the URL covers column 4");
+        assert_eq!(link.url, "https://example.com");
+        assert_eq!((link.start, link.end), (4, 22));
+        assert!(engine.link_at((3, 0)).is_none());
+    }
+
+    #[test]
+    fn history_text_stops_where_the_visible_screen_starts() {
+        let output: String = (0..30).map(|line| format!("line {line}\r\n")).collect();
+        let (mut engine, _queue) = engine_with_output(10, 2, output.as_bytes());
+        let end = engine.max_scroll();
+
+        let text = engine.history_text(end, 2);
+
+        assert!(text.starts_with("line "), "{text:?}");
+        assert_eq!(text.split('\n').count(), 2);
+    }
+
+    #[test]
+    fn a_word_and_a_row_can_be_selected_from_a_cell() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"hello world");
+        engine.select_word_at((7, 0));
+        assert_eq!(engine.selection_text().as_deref(), Some("world"));
+
+        engine.select_row_at((0, 0));
+        let text = engine.selection_text().expect("a row selection");
+        assert!(text.starts_with("hello world"), "{text:?}");
+    }
+
+    #[test]
+    fn select_all_covers_the_document() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"one\r\ntwo");
+        engine.select_all();
+
+        let text = engine.selection_text().expect("the document");
+        assert!(text.contains("one"), "{text:?}");
+        assert!(text.contains("two"), "{text:?}");
+    }
+
+    #[test]
+    fn bracketed_paste_follows_the_program() {
+        let (engine, _queue) = engine(8, 2);
+        assert!(!engine.bracketed_paste());
+
+        let (engine, _queue) = engine_with_output(8, 2, b"\x1b[?2004h");
+        assert!(engine.bracketed_paste());
+    }
+
+    #[test]
+    fn a_hidden_cursor_is_reported_as_hidden() {
+        let (mut visible, _queue) = engine(4, 2);
+        assert!(visible.cursor_visible());
+
+        let (mut hidden, _queue) = engine_with_output(4, 2, b"\x1b[?25l");
+        assert!(!hidden.cursor_visible());
+    }
 }

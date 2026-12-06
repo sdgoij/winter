@@ -163,6 +163,11 @@ impl View {
         self.selection.as_ref()
     }
 
+    /// Replaces the selection, as a search jump or a host-set selection does.
+    pub fn set_selection(&mut self, selection: Option<Selection>) {
+        self.selection = selection;
+    }
+
     /// Scrolls by `lines`, positive towards the history.
     ///
     /// The selection is in document coordinates, so it survives a scroll and
@@ -307,6 +312,22 @@ mod tests {
         assert_eq!(view.scroll(), 3);
         view.set_scroll(-2, 3);
         assert_eq!(view.scroll(), 0);
+    }
+
+    #[test]
+    fn a_set_selection_replaces_the_current_one() {
+        let mut view = View::new();
+        let selection = Selection {
+            anchor: (0, 0),
+            end: (2, 1),
+            block: false,
+        };
+
+        view.set_selection(Some(selection));
+        assert_eq!(view.selection(), Some(&selection));
+
+        view.set_selection(None);
+        assert!(view.selection().is_none());
     }
 
     #[test]

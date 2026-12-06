@@ -1760,6 +1760,14 @@ profile by name. The rest of `src/cascadia` remains.
     there is no event for it (ADR 036). An exit closes the tab and the last tab
     closes the window, which is upstream's `closeOnExit`; the bell asks for
     attention and rings the console host's tone.
+- [x] `crates/winter/src/embed.rs` — the embedding composition (ADRs 082, 105)
+  - `Engine` is `Control` + `View` and returns a `grid::Screen` plus the
+    scroll, selection, search, link and row/history facts; `Surface` adds the
+    renderer, the frame and the unchanged ADR 082 API. A host that paints cells
+    uses the engine and needs no font. **Tests:** a fed frame reaches the
+    snapshot, the cursor, scroll, selection, search, links and a resize are
+    visible, and a pump with no bytes reports nothing; the existing surface
+    tests cover the pixels.
 
 ---
 

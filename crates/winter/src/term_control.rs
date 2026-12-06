@@ -23,6 +23,24 @@ use crate::view::Selection;
 use crate::visual_bell::VisualBell;
 use crate::{grid, view::View};
 
+/// A handle to the active page's buffer, so a search can run off the host
+/// thread.
+///
+/// The handle is `Send + Sync`, keeps the buffer alive after the control is
+/// dropped, and reads under the buffer's own lock.
+#[derive(Clone)]
+pub struct SearchHandle {
+    buffer: Arc<std::sync::RwLock<buffer::TextBuffer>>,
+}
+
+impl SearchHandle {
+    /// Finds `query` in the document, history included.
+    pub fn find(&self, query: &str) -> Vec<buffer::TextMatch> {
+        let buffer = self.buffer.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        buffer.find_text(query)
+    }
+}
+
 /// A terminal and the shell behind it.
 pub struct Control {
     terminal: Terminal,
@@ -381,6 +399,17 @@ impl Control {
         let buffer = self.terminal.page_manager_mut().active_page().buffer();
         let buffer = buffer.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         (buffer.find_text(query), buffer.document_height())
+    }
+
+    /// A handle to the active page's buffer, for a search on another thread.
+    ///
+    /// The handle keeps the buffer alive after the control is dropped; `find`
+    /// reads under the buffer's own lock. Call it only when the terminal is at
+    /// a consistent point — a byte stream may be mid-sequence — which a host
+    /// that pumps between frames already is.
+    pub fn search_handle(&mut self) -> SearchHandle {
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        SearchHandle { buffer }
     }
 
     /// The text of one document row, for word selection.
@@ -795,6 +824,22 @@ mod tests {
         assert!(control.is_tracking_mouse());
         assert!(control.send_mouse(&MouseEvent::wheel((3, 2), WheelAxis::Vertical, 120)));
         assert!(connection.written().ends_with(b"\x1b[M`$#"));
+    }
+
+    #[test]
+    fn a_search_handle_finds_matches_after_the_control_is_dropped() {
+        let (mut control, _) = control_with(b"abc abc");
+        control.pump();
+        let handle = control.search_handle();
+        drop(control);
+
+        assert_eq!(handle.find("abc").len(), 2);
+    }
+
+    #[test]
+    fn a_search_handle_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<SearchHandle>();
     }
 
     #[test]
