@@ -176,6 +176,10 @@ impl Pty {
             .open(&slave_path)?;
         let slave_fd = slave.as_raw_fd();
 
+        // Set the size before the client starts: `stty size` runs as soon as it
+        // can, and a size set after the fork can be observed as 0 by 0.
+        set_window_size(master_fd, size)?;
+
         let mut child_command = Command::new(command.program());
         child_command.args(command.arguments());
         if let Some(directory) = command.working_directory() {
@@ -216,13 +220,11 @@ impl Pty {
         // for the duration of the spawn and put the thread back afterwards.
         let _restore_mask = RestoredMask(command.child_signal_mask().map(SignalMask::apply).transpose()?);
         let child = child_command.spawn()?;
-        let mut pty = Self {
+        Ok(Self {
             master,
             child,
             reaped: false,
-        };
-        pty.resize(size)?;
-        Ok(pty)
+        })
     }
 
     /// Returns an independent handle for reading the client's output.
@@ -243,20 +245,7 @@ impl Pty {
 
     /// Resizes the pty.
     pub fn resize(&mut self, size: PtySize) -> io::Result<()> {
-        let window = libc::winsize {
-            ws_row: size.rows,
-            ws_col: size.cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-
-        // SAFETY: the descriptor is live and the window is a valid winsize.
-        let result = unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as libc::c_ulong, &window) };
-        if result == -1 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
+        set_window_size(self.master.as_raw_fd(), size)
     }
 
     /// Waits for the client to exit and returns its status.
@@ -298,6 +287,25 @@ impl Pty {
     /// foreground process group.
     pub fn master_fd(&self) -> i32 {
         self.master.as_raw_fd()
+    }
+}
+
+/// Sets the terminal size of a pty.
+fn set_window_size(master_fd: i32, size: PtySize) -> io::Result<()> {
+    let window = libc::winsize {
+        ws_row: size.rows,
+        ws_col: size.cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+
+    // SAFETY: the descriptor is a live pty master and the window is a valid
+    // `winsize`.
+    let result = unsafe { libc::ioctl(master_fd, libc::TIOCSWINSZ as libc::c_ulong, &window) };
+    if result == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }
 
