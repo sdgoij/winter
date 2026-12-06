@@ -631,6 +631,20 @@ impl Control {
         }
     }
 
+    /// Whether a document row is blank, for paragraph motions.
+    pub fn row_is_blank(&mut self, document_row: i32) -> bool {
+        self.row_text(document_row).is_empty()
+    }
+
+    /// The cell a vi whitespace-word motion moves to.
+    pub fn vi_word(&mut self, document_row: i32, column: i32, forward: bool, same_side: bool) -> (i32, i32) {
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        match buffer.read() {
+            Ok(buffer) => buffer.vi_word(document_row, column, forward, same_side),
+            Err(_) => (document_row, column),
+        }
+    }
+
     /// The text of one document row, for word selection.
     pub fn row_text(&mut self, document_row: i32) -> String {
         let buffer = self.terminal.page_manager_mut().active_page().buffer();

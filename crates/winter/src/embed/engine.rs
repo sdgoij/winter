@@ -479,7 +479,60 @@ impl Engine {
             ViMotion::First => point.0 = 0,
             ViMotion::Last => point.0 = (self.line_len(point.1) - 1).max(0),
             ViMotion::FirstOccupied => point.0 = self.first_occupied(point.1),
-            _ => return None,
+            ViMotion::High => {
+                let row = self.document_row(0);
+                point = (self.first_occupied(row), row);
+            }
+            ViMotion::Middle => {
+                let row = self.document_row((self.size.1 / 2 - 1).max(0));
+                point = (self.first_occupied(row), row);
+            }
+            ViMotion::Low => {
+                let row = self.document_row((self.size.1 - 1).max(0));
+                point = (self.first_occupied(row), row);
+            }
+            ViMotion::WordLeft => {
+                let (row, column) = self.control.vi_word(point.1, point.0, false, true);
+                point = (column, row);
+            }
+            ViMotion::WordRight => {
+                let (row, column) = self.control.vi_word(point.1, point.0, true, false);
+                point = (column, row);
+            }
+            ViMotion::WordLeftEnd => {
+                let (row, column) = self.control.vi_word(point.1, point.0, false, false);
+                point = (column, row);
+            }
+            ViMotion::WordRightEnd => {
+                let (row, column) = self.control.vi_word(point.1, point.0, true, true);
+                point = (column, row);
+            }
+            ViMotion::Bracket => {
+                if let Some((row, column)) = self.control.bracket_match(point.1, point.0) {
+                    point = (column, row);
+                }
+            }
+            ViMotion::ParagraphUp => {
+                let mut row = point.1;
+                while row > 0 && self.control.row_is_blank(row) {
+                    row -= 1;
+                }
+                while row > 0 && !self.control.row_is_blank(row) {
+                    row -= 1;
+                }
+                point = (0, row);
+            }
+            ViMotion::ParagraphDown => {
+                let height = self.control.document_height();
+                let mut row = point.1;
+                while row + 1 < height && self.control.row_is_blank(row) {
+                    row += 1;
+                }
+                while row + 1 < height && !self.control.row_is_blank(row) {
+                    row += 1;
+                }
+                point = (0, row);
+            }
         }
         Some(point)
     }
@@ -692,6 +745,46 @@ mod tests {
 
         engine.toggle_vi_mode();
         assert_eq!(engine.vi_cursor(), None);
+    }
+
+    #[test]
+    fn vi_word_motions_follow_whitespace() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"hello world");
+        engine.toggle_vi_mode();
+
+        engine.vi_goto_point((0, 0));
+        engine.vi_motion(ViMotion::WordRight);
+        assert_eq!(engine.vi_cursor(), Some((6, 0)));
+
+        engine.vi_motion(ViMotion::WordLeft);
+        assert_eq!(engine.vi_cursor(), Some((0, 0)));
+
+        engine.vi_goto_point((0, 0));
+        engine.vi_motion(ViMotion::WordRightEnd);
+        assert_eq!(engine.vi_cursor(), Some((4, 0)));
+    }
+
+    #[test]
+    fn vi_bracket_motion_jumps_to_the_match() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"a(b)c");
+        engine.toggle_vi_mode();
+
+        engine.vi_goto_point((1, 0));
+        assert_eq!(engine.control.bracket_match(0, 1), Some((0, 3)));
+        engine.vi_motion(ViMotion::Bracket);
+
+        assert_eq!(engine.vi_cursor(), Some((3, 0)));
+    }
+
+    #[test]
+    fn vi_paragraph_motion_finds_the_blank_line() {
+        let (mut engine, _queue) = engine_with_output(10, 4, b"one\r\n\r\ntwo");
+        engine.toggle_vi_mode();
+
+        engine.vi_goto_point((0, 0));
+        engine.vi_motion(ViMotion::ParagraphDown);
+
+        assert_eq!(engine.vi_cursor().map(|(_, row)| row), Some(1));
     }
 
     #[test]

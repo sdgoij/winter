@@ -960,6 +960,61 @@ impl TextBuffer {
         })
     }
 
+    /// The cell a vi whitespace-word motion moves to.
+    ///
+    /// Ported from alacritty's `word`: `w`/`b`/`e`. `same_side` is true when the
+    /// motion and its side agree (`b` and `e`) and false for `w`; `forward` is
+    /// the direction. Whitespace separates words here, unlike the semantic
+    /// [`word_bounds`](Self::word_bounds).
+    pub fn vi_word(&self, row: i32, column: i32, forward: bool, same_side: bool) -> (i32, i32) {
+        let height = self.document_height();
+        let width = self.row_width(row).max(1);
+        let boundary = |(row, column): (i32, i32)| {
+            if forward {
+                row >= height - 1 && column + 1 >= width
+            } else {
+                row <= 0 && column <= 0
+            }
+        };
+        let advance = |(row, column): (i32, i32)| {
+            if forward {
+                self.next_document_cell((row, column)).unwrap_or((row, column))
+            } else {
+                self.prev_document_cell((row, column)).unwrap_or((row, column))
+            }
+        };
+        let is_space = |(row, column): (i32, i32)| matches!(self.cell_char(row, column), Some(' ') | Some('\t'));
+
+        let mut point = (row, column);
+        if self
+            .get_row_by_document_line(point.0)
+            .is_some_and(|line| line.is_trailing_half(point.1))
+        {
+            point = advance(point);
+        }
+
+        if same_side {
+            let mut next = advance(point);
+            while !boundary(point) && is_space(next) {
+                point = next;
+                next = advance(point);
+            }
+            let mut next = advance(point);
+            while !boundary(point) && !is_space(next) {
+                point = next;
+                next = advance(point);
+            }
+        } else {
+            while !boundary(point) && !is_space(point) {
+                point = advance(point);
+            }
+            while !boundary(point) && is_space(point) {
+                point = advance(point);
+            }
+        }
+        point
+    }
+
     fn row_is_wrap(&self, line: i32) -> bool {
         self.get_row_by_document_line(line).is_some_and(Row::is_wrap)
     }
