@@ -78,7 +78,20 @@ impl Engine {
     /// changed. [`snapshot`](Self::snapshot) does not pump; a host that asks
     /// about the screen before feeding calls this first.
     pub fn pump(&mut self) -> bool {
-        self.control.pump()
+        // Rows appended while the view is scrolled must not slide the text a
+        // user is reading. Grow the scroll by the same amount, the way a shell
+        // anchors the viewport; at the bottom the live screen keeps following
+        // output.
+        let before = self.control.scroll_facts().0;
+        let pumped = self.control.pump();
+        if pumped && self.view.scroll() > 0 {
+            let growth = self.control.scroll_facts().0 - before;
+            if growth > 0 {
+                let max = self.control.max_scroll();
+                self.view.scroll_by(growth, max);
+            }
+        }
+        pumped
     }
 
     /// Tells the program whether the pane has focus.
@@ -879,6 +892,19 @@ mod tests {
         engine.vi_scroll(-1);
 
         assert_eq!(engine.vi_cursor(), Some((2, 1)));
+    }
+
+    #[test]
+    fn output_keeps_a_scrolled_view_in_place() {
+        let (mut engine, queue) = engine_with_output(10, 3, b"one\r\ntwo\r\nthree\r\nfour");
+        engine.scroll_to(1);
+        let top = engine.snapshot().top;
+
+        queue.feed(b"five\r\n");
+        assert!(engine.pump());
+
+        assert_eq!(engine.scroll(), 2);
+        assert_eq!(engine.snapshot().top, top);
     }
 
     #[test]
