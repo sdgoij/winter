@@ -24,9 +24,10 @@
 //!   [`layout`] is the pane tree: splitting, closing, resizing and the focus
 //!   walk, over fractional rectangles each shell maps to its window. [`links`]
 //!   finds the URLs a row of text holds, so a shell can open one on ctrl+click.
-//! - [`embed`] composes the terminal and its frame for a host that is not a
-//!   shell — an editor panel, a wasm canvas, an agent's tool — and is the one
-//!   door such a host needs (ADR 082).
+//! - [`embed`] composes the terminal for a host that is not a shell — an editor
+//!   panel, a wasm canvas, an agent's tool. [`embed::Engine`] is the control and
+//!   the view without a renderer; [`embed::Surface`] adds the renderer and the
+//!   frame (ADRs 082, 105).
 //!
 //! The `pty`, `notifications` and `settings` features are on by default and are
 //! what a shell needs. An embedding turns them off: it owns the process, it
