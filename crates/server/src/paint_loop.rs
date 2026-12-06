@@ -87,6 +87,10 @@ pub struct VtPaint {
     last_cursor: Option<(i32, i32)>,
     /// The buffer mutation the last frame covered.
     last_mutation: Option<u64>,
+    /// How many rows the console had scrolled off when the last frame was
+    /// painted. The difference is how far the terminal must scroll to keep the
+    /// rows, so `None` until the first frame learns the count.
+    last_scrolled_rows: Option<u64>,
     /// The terminal modes the last frame sent.
     last_modes: Option<TerminalModes>,
     /// The title the last frame sent.
@@ -108,6 +112,7 @@ impl VtPaint {
             last_key: None,
             last_cursor: None,
             last_mutation: None,
+            last_scrolled_rows: None,
             last_modes: None,
             last_title: None,
             output: Box::new(output),
@@ -140,8 +145,22 @@ impl VtPaint {
             // A resize or buffer swap may not bump the mutation, so force the
             // row diff.
             self.last_mutation = None;
+            self.last_scrolled_rows = None;
             self.last_key = Some(key);
         }
+
+        // A row that left the console's screen belongs in the terminal's
+        // scrollback. Without an explicit scroll the row diff would repaint the
+        // shifted screen and the row would be lost, which is what a ConPTY
+        // client sees as an empty history.
+        let scrolled_rows = buffer.scrolled_rows();
+        if let Some(previous) = self.last_scrolled_rows {
+            let scrolled = scrolled_rows.saturating_sub(previous).min(height.max(0) as u64) as i32;
+            if scrolled > 0 && !key.2 {
+                self.engine.scroll_up(scrolled);
+            }
+        }
+        self.last_scrolled_rows = Some(scrolled_rows);
 
         if self.last_mutation != Some(buffer.mutation_id()) {
             let mut current = Vec::with_capacity(height.max(0) as usize);
@@ -287,6 +306,26 @@ impl VtPaint {
 mod tests {
     use super::*;
     use types::TextAttribute;
+
+    #[test]
+    fn a_scrolled_screen_scrolls_the_terminal() {
+        let mut screen = ScreenInformation::new(10, 2, 4, TextAttribute::new(), TextAttribute::new());
+        screen.text_buffer_mut().write_string("one");
+
+        let mut paint = VtPaint::new(std::io::sink());
+        let _ = paint.render(&screen);
+
+        // A scroll moves the bottom row's text up and reveals a blank row, so
+        // the row that left the screen must reach the terminal's scrollback as
+        // a scroll, not a repaint.
+        screen.text_buffer_mut().cursor_mut().set_position(1, 0);
+        screen.text_buffer_mut().write_string("two");
+        screen.text_buffer_mut().scroll_region_up(0, 1);
+        let frame = paint.render(&screen);
+        let text = String::from_utf8(frame).expect("the frame is UTF-8");
+
+        assert!(text.contains("\x1b[1S"), "frame was {text:?}");
+    }
 
     #[test]
     fn a_screen_is_rendered_as_rows_and_a_cursor() {

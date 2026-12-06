@@ -416,6 +416,11 @@ impl VtEngine {
         self.sequences.delete_line(lines);
     }
 
+    /// Scrolls the screen up, moving the top rows into the host's scrollback.
+    pub fn scroll_up(&mut self, lines: i32) {
+        self.sequences.scroll_up(lines);
+    }
+
     /// Moves the cursor right by `cells`.
     pub fn cursor_forward(&mut self, cells: i32) {
         self.sequences.cursor_forward(cells);

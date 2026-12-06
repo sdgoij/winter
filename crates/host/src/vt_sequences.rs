@@ -124,6 +124,15 @@ impl VtSequences {
         }
     }
 
+    /// `\x1b[{lines}S`: scroll the screen up by `lines`, moving the top rows
+    /// into the host terminal's scrollback.
+    pub fn scroll_up(&mut self, lines: i32) {
+        if lines <= 0 {
+            return;
+        }
+        self.write_formatted(format_args!("\x1b[{lines}S"));
+    }
+
     /// `\x1b[{lines}M`: delete lines at the cursor.
     pub fn delete_line(&mut self, lines: i32) {
         self.insert_delete_line(lines, false);

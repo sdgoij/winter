@@ -113,6 +113,13 @@ pub struct TextBuffer {
     hyperlinks: HyperlinkMap,
     /// The mutation ID, incremented on each write.
     mutation_id: u64,
+    /// How many rows have scrolled off the top of the screen, ever.
+    ///
+    /// A host paints the console's screen and needs to know when a row left it:
+    /// that is the only moment it can put the row in its own scrollback. The
+    /// count does not wrap when the scrollback is full, so a long session still
+    /// reports every row.
+    scrolled_rows: u64,
     /// Rows pushed off the top of the screen, oldest first.
     ///
     /// This is the storage reflow will rewrap into; until the view offset exists
@@ -389,6 +396,7 @@ impl TextBuffer {
             marks: Marks::new(),
             hyperlinks: HyperlinkMap::new(),
             mutation_id: 0,
+            scrolled_rows: 0,
             scrollback: std::collections::VecDeque::new(),
         };
         buffer.allocate_rows();
@@ -738,6 +746,7 @@ impl TextBuffer {
                     self.scrollback.push_back(evicted);
                 }
             }
+            self.scrolled_rows += 1;
             self.rows.rotate_start_forward();
         } else {
             for row in top..bottom {
@@ -755,6 +764,11 @@ impl TextBuffer {
     /// Returns how many rows are held in the scrollback.
     pub fn scrollback_len(&self) -> usize {
         self.scrollback.len()
+    }
+
+    /// Returns how many rows have scrolled off the top of the screen, ever.
+    pub const fn scrolled_rows(&self) -> u64 {
+        self.scrolled_rows
     }
 
     /// Returns how many rows the document holds: history plus the screen.
@@ -1309,6 +1323,23 @@ impl TextBuffer {
         let height = bottom - top + 1;
         let amount = delta.unsigned_abs().min(height as u32) as i32;
         if amount == 0 {
+            return;
+        }
+
+        // A full-page scroll-up is a screen scroll: its top rows leave the
+        // screen and belong in the history, as with a line feed. Programs that
+        // drive the screen with `CSI S` — ConPTY does — would otherwise lose
+        // the rows they scrolled away.
+        if delta < 0
+            && top == 0
+            && bottom == self.screen_height - 1
+            && left == 0
+            && right == self.screen_width - 1
+            && self.scrollback_height > 0
+        {
+            for _ in 0..amount {
+                self.scroll_region_up(0, self.screen_height - 1);
+            }
             return;
         }
 
@@ -2859,6 +2890,27 @@ mod tests {
             concat!("12345", "  345", "123  ", "  3  ", "     ")
         );
         assert_eq!(buffer.get_plain_text(&request(false, false, true)), "12345  345123  3");
+    }
+
+    #[test]
+    fn a_full_page_scroll_up_keeps_the_rows_in_the_scrollback() {
+        let mut buffer = TextBuffer::with_dimensions(5, 2, 4);
+        buffer.write_string("one");
+        buffer.cursor_mut().set_position(1, 0);
+        buffer.write_string("two");
+
+        let blank = OutputCell::from_char(' ');
+        buffer.scroll_rect_vertically(0, 1, 0, 4, -1, &blank);
+
+        assert_eq!(buffer.document_height(), 3);
+        let text = |line: i32| {
+            buffer
+                .get_row_by_document_line(line)
+                .map(|row| row.get_text().trim().to_string())
+        };
+        assert_eq!(text(0).as_deref(), Some("one"));
+        assert_eq!(text(1).as_deref(), Some("two"));
+        assert_eq!(text(2).as_deref(), Some(""));
     }
 
     #[test]
