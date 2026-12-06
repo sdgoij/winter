@@ -235,8 +235,9 @@ impl Engine {
     /// Selects the whole row under a screen cell.
     pub fn select_row_at(&mut self, cell: (i32, i32)) {
         let document = self.document_row(cell.1);
+        let (first, last) = self.control.logical_line_bounds(document);
         let width = self.control.screen_width();
-        self.view.select_line(document, width);
+        self.view.select_rows(first, last, width);
         self.control.selections_changed();
     }
 
@@ -267,7 +268,10 @@ impl Engine {
                     self.view.select_word(&text, position);
                 }
             }
-            3 => self.view.select_line(document, self.size().0),
+            3 => {
+                let (first, last) = self.control.logical_line_bounds(document);
+                self.view.select_rows(first, last, self.size().0);
+            }
             _ => self.view.select(position, false),
         }
         self.control.selections_changed();
@@ -432,6 +436,17 @@ mod tests {
         assert_eq!(matches.len(), 2);
         assert_eq!((matches[0].start_row, matches[0].start_column), (0, 6));
         assert_eq!((matches[1].start_row, matches[1].start_column), (1, 0));
+    }
+
+    #[test]
+    fn a_line_selection_spans_an_autowrap() {
+        let (mut engine, _queue) = engine_with_output(5, 3, b"abcdefgh");
+
+        engine.select_row_at((0, 0));
+
+        let selection = *engine.selection().expect("a line selection");
+        assert_eq!(selection.anchor, (0, 0));
+        assert_eq!(selection.end, (4, 1));
     }
 
     #[test]

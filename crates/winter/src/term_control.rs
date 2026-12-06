@@ -581,6 +581,20 @@ impl Control {
         SearchHandle { buffer }
     }
 
+    /// The document rows of the logical line that contains `document_row`.
+    ///
+    /// Wrapped rows are joined, so a caller that selects or copies a line can
+    /// span an autowrap instead of stopping at the first row.
+    pub fn logical_line_bounds(&mut self, document_row: i32) -> (i32, i32) {
+        let buffer = self.terminal.page_manager_mut().active_page().buffer();
+        match buffer.read() {
+            Ok(buffer) => buffer
+                .logical_line_bounds(document_row)
+                .unwrap_or((document_row, document_row)),
+            Err(_) => (document_row, document_row),
+        }
+    }
+
     /// The text of one document row, for word selection.
     pub fn row_text(&mut self, document_row: i32) -> String {
         let buffer = self.terminal.page_manager_mut().active_page().buffer();

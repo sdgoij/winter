@@ -250,13 +250,24 @@ impl View {
         });
     }
 
-    /// Selects the whole row.
-    pub fn select_line(&mut self, row: i32, width: i32) {
+    /// Selects every row from `first` to `last`, inclusive.
+    ///
+    /// A wrapped logical line spans several document rows, so a line selection
+    /// is a row range rather than one row.
+    pub fn select_rows(&mut self, first: i32, last: i32, width: i32) {
         self.selection = Some(Selection {
-            anchor: (0, row),
-            end: ((width - 1).max(0), row),
+            anchor: (0, first),
+            end: ((width - 1).max(0), last),
             block: false,
         });
+    }
+
+    /// Selects one document row.
+    ///
+    /// A shell that has the wrapped bounds should call [`select_rows`] instead;
+    /// this keeps a single row selectable.
+    pub fn select_line(&mut self, row: i32, width: i32) {
+        self.select_rows(row, row, width);
     }
 
     /// Registers a click at `position` and returns its count.

@@ -817,6 +817,29 @@ impl TextBuffer {
         }
     }
 
+    /// The document rows of the logical line that contains `line`, inclusive.
+    ///
+    /// A row whose wrap flag is set continues onto the row below it, so a line
+    /// that autowrapped spans several document rows but is one thing to select
+    /// or search. Returns `None` when `line` is outside the document.
+    pub fn logical_line_bounds(&self, line: i32) -> Option<(i32, i32)> {
+        if line < 0 || line >= self.document_height() {
+            return None;
+        }
+
+        let mut first = line;
+        while first > 0 && self.get_row_by_document_line(first - 1)?.is_wrap() {
+            first -= 1;
+        }
+
+        let mut last = line;
+        while last + 1 < self.document_height() && self.get_row_by_document_line(last).is_some_and(Row::is_wrap) {
+            last += 1;
+        }
+
+        Some((first, last))
+    }
+
     /// Returns the text of a scrollback row, oldest first.
     pub fn scrollback_row_text(&self, index: usize) -> Option<String> {
         self.scrollback.get(index).map(Row::get_text)
@@ -2239,6 +2262,22 @@ mod tests {
                 end_column: 4,
             }]
         );
+    }
+
+    #[test]
+    fn logical_line_bounds_join_wrapped_rows() {
+        let buffer = buffer_with_rows(
+            4,
+            4,
+            &[("ab  ", true), ("cdef", true), ("g   ", false), ("h   ", false)],
+            (0, 0),
+        );
+
+        assert_eq!(buffer.logical_line_bounds(0), Some((0, 2)));
+        assert_eq!(buffer.logical_line_bounds(1), Some((0, 2)));
+        assert_eq!(buffer.logical_line_bounds(2), Some((0, 2)));
+        assert_eq!(buffer.logical_line_bounds(3), Some((3, 3)));
+        assert_eq!(buffer.logical_line_bounds(4), None);
     }
 
     #[test]
