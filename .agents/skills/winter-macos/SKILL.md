@@ -81,9 +81,9 @@ Windows resource (ADR 058); there is no checked-in image.
 `Winter.app`, `LICENSE.md`, `README.md` and an `Applications` symlink at the
 mount point. `WINTER_TARGET=<target>` packages just one. The other slice must
 be installed (`rustup target add aarch64-apple-darwin`); CI's macOS gate
-cross-checks it with `cargo check` and runs `just app`, so the bundle path is
-exercised on every push. The Intel runner links the arm64 slice from the SDK, so
-no arm64 macOS runner is involved.
+cross-checks it with `cargo check`, and the tag `package` job builds the bundle
+with `just package`. The Intel runner links the arm64 slice from the SDK, so no
+arm64 macOS runner is involved.
 
 ```sh
 hdiutil verify dist/winter-<version>-<target>.dmg

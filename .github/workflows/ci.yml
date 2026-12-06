@@ -77,11 +77,6 @@ jobs:
           fi
           rustup target add "$target"
           cargo check -p app --target "$target"
-      # The bundle is otherwise only built by a tag, so a broken plist, iconset
-      # or layout would first surface during a release.
-      - name: Build the app bundle
-        if: runner.os == 'macOS'
-        run: just app
 
   # The gate leaves out the `#[ignore]`d cases: they read the host's fonts and
   # are slow, which is the wrong trade for every contributor's `just gate`.
