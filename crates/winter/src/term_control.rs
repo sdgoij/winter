@@ -205,8 +205,21 @@ impl Control {
             return false;
         }
 
-        crate::trace::bytes("in", &bytes);
-        self.terminal.process_bytes(&bytes);
+        self.process(&bytes);
+        true
+    }
+
+    /// Feeds bytes into the parser as if the program had written them.
+    ///
+    /// A host that read the output itself, or that injects it, uses this
+    /// instead of [`pump`](Self::pump), which drains the connection.
+    pub fn process(&mut self, bytes: &[u8]) -> bool {
+        if bytes.is_empty() {
+            return false;
+        }
+
+        crate::trace::bytes("in", bytes);
+        self.terminal.process_bytes(bytes);
         let responses = self.terminal.take_responses();
         if self.answer_queries {
             for response in responses {

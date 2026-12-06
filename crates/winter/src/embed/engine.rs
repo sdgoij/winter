@@ -94,6 +94,24 @@ impl Engine {
         pumped
     }
 
+    /// Feeds bytes into the emulator as if the program had written them.
+    ///
+    /// A host that read the output itself, or that injects it, uses this
+    /// instead of [`pump`](Self::pump), which drains the connection. Returns
+    /// whether the screen may have changed.
+    pub fn write_output(&mut self, bytes: &[u8]) -> bool {
+        let before = self.control.scroll_facts().0;
+        let fed = self.control.process(bytes);
+        if fed && self.view.scroll() > 0 {
+            let growth = self.control.scroll_facts().0 - before;
+            if growth > 0 {
+                let max = self.control.max_scroll();
+                self.view.scroll_by(growth, max);
+            }
+        }
+        fed
+    }
+
     /// Tells the program whether the pane has focus.
     ///
     /// The report goes to a program that asked for one (DECSET 1004), and only
