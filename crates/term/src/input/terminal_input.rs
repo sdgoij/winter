@@ -557,8 +557,13 @@ fn format_fallback(event: &KeyEvent, class: &Classification, modes: &InputModes)
     } else if class.alt || class.ctrl {
         // Without a translated character, the layout's base key decides what
         // was pressed. Upstream asks `ToUnicodeEx`; here the platform reports
-        // the base character, or the US layout supplies it.
-        let base = event.base_codepoint.or_else(|| us_base_character(event.key))?;
+        // the base character, or the US layout supplies it. Shift selects the
+        // layout's shifted character, which a host may report explicitly.
+        let shifted = event.shifted_codepoint.or_else(|| us_shifted_character(event.key));
+        let base = event
+            .base_codepoint
+            .or(if class.shift { shifted } else { None })
+            .or_else(|| us_base_character(event.key))?;
         let mut codepoint = u32::from(base);
         if class.ctrl {
             codepoint = make_ctrl_char(codepoint);
@@ -911,6 +916,7 @@ impl TerminalInput {
         let use_csi = kitty || modified || !modes.cursor_key;
 
         match event.key {
+            Key::Escape => enc.plain = "\x1b",
             Key::Backspace => {
                 enc.alt_prefix = true;
                 // The Ctrl modifier inverts the Backarrow Key mode.
@@ -1095,6 +1101,15 @@ mod tests {
     fn a_plain_character_is_sent_as_itself() {
         assert_eq!(encode(&character('a', Modifiers::default())).as_deref(), Some("a"));
         assert_eq!(encode(&character('é', Modifiers::default())).as_deref(), Some("é"));
+    }
+
+    #[test]
+    fn escape_and_alt_shifted_keys_keep_their_legacy_encoding() {
+        assert_eq!(encode(&KeyEvent::down(Key::Escape)).as_deref(), Some("\x1b"));
+
+        let mut modifiers = alt();
+        modifiers.shift = true;
+        assert_eq!(encode(&key(Key::Char('a'), modifiers)).as_deref(), Some("\x1bA"));
     }
 
     #[test]
