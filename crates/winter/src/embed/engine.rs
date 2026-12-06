@@ -31,8 +31,19 @@ impl Engine {
     /// clone of, so it can feed the program's output and take the terminal's
     /// answers.
     pub fn new(connection: Box<dyn Connection>, columns: i32, rows: i32) -> Self {
+        Self::new_with_scrollback(connection, columns, rows, buffer::DEFAULT_SCROLLBACK_HEIGHT)
+    }
+
+    /// Builds an engine whose main screen keeps `scrollback_height` rows of
+    /// history.
+    pub fn new_with_scrollback(
+        connection: Box<dyn Connection>,
+        columns: i32,
+        rows: i32,
+        scrollback_height: i32,
+    ) -> Self {
         Self {
-            control: Control::new(connection, (columns, rows)),
+            control: Control::new_with_scrollback(connection, (columns, rows), scrollback_height),
             view: View::new(),
             size: (columns, rows),
         }
@@ -274,6 +285,18 @@ mod tests {
         queue.feed(b"hi");
         assert!(engine.pump());
         assert!(!engine.pump());
+    }
+
+    #[test]
+    fn the_scrollback_limit_is_a_construction_option() {
+        let output: String = (0..100).map(|line| format!("line {line}\r\n")).collect();
+        let queue = Queue::with_output(output.as_bytes());
+        let mut engine = Engine::new_with_scrollback(Box::new(queue), 10, 2, 40);
+
+        engine.pump();
+
+        assert_eq!(engine.max_scroll(), 40);
+        assert_eq!(engine.snapshot().document_height, 42);
     }
 
     #[test]

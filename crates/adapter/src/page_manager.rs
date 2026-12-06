@@ -87,6 +87,8 @@ pub struct PageManager {
     pages: [Option<Page>; MAX_PAGES],
     /// The size new pages start at, and the size a resize gives every page.
     size: (VTInt, VTInt),
+    /// The history rows a new main page gets. The alternate page has none.
+    scrollback_height: i32,
 }
 
 impl PageManager {
@@ -97,20 +99,42 @@ impl PageManager {
 
     /// Creates a new PageManager.
     pub fn new() -> Self {
+        Self::new_with_scrollback(DEFAULT_SCROLLBACK_HEIGHT)
+    }
+
+    /// Creates a PageManager whose main pages keep `scrollback_height` rows.
+    ///
+    /// The limit is the host's configuration, not terminal state: [`reset`]
+    /// keeps it, and it applies to pages created after the change.
+    pub fn new_with_scrollback(scrollback_height: i32) -> Self {
         Self {
             active_page_number: 1,
             visible_page_number: 1,
             pages: Default::default(),
             size: (80, 24),
+            scrollback_height: scrollback_height.max(0),
         }
     }
 
+    /// Sets the history rows pages created from now on keep.
+    ///
+    /// An existing page keeps the capacity it was created with; a host that
+    /// changes the setting opens a new terminal to apply it.
+    pub fn set_scrollback_height(&mut self, scrollback_height: i32) {
+        self.scrollback_height = scrollback_height.max(0);
+    }
+
     /// Resets the page manager.
+    ///
+    /// The scrollback limit is configuration, not terminal state, so it
+    /// survives the reset.
     pub fn reset(&mut self) {
+        let scrollback_height = self.scrollback_height;
         self.active_page_number = 1;
         self.visible_page_number = 1;
         self.pages = Default::default();
         self.size = (80, 24);
+        self.scrollback_height = scrollback_height;
     }
 
     /// Returns the character size every page uses.
@@ -149,7 +173,7 @@ impl PageManager {
             let buffer = if page_number == 2 {
                 TextBuffer::new_alternate(width, height)
             } else {
-                TextBuffer::with_dimensions(width, height, DEFAULT_SCROLLBACK_HEIGHT)
+                TextBuffer::with_dimensions(width, height, self.scrollback_height)
             };
             self.pages[idx] = Some(Page::new(
                 std::sync::Arc::new(std::sync::RwLock::new(buffer)),
@@ -229,6 +253,49 @@ mod tests {
         assert_eq!(pm.active_page_number, 1);
         assert_eq!(pm.visible_page_number, 1);
         assert!(!pm.is_alternate_active());
+    }
+
+    #[test]
+    fn a_manager_uses_the_scrollback_height_it_was_created_with() {
+        let mut pm = PageManager::new_with_scrollback(40);
+
+        let main = pm.get(1).buffer();
+        let main = main.read().unwrap();
+        assert_eq!(main.scrollback_height(), 40);
+        drop(main);
+
+        let alternate = pm.get(2).buffer();
+        let alternate = alternate.read().unwrap();
+        assert_eq!(alternate.scrollback_height(), 0);
+    }
+
+    #[test]
+    fn a_later_page_uses_the_changed_scrollback_height() {
+        let mut pm = PageManager::new();
+        pm.set_scrollback_height(12);
+
+        let page = pm.get(3).buffer();
+        let page = page.read().unwrap();
+        assert_eq!(page.scrollback_height(), 12);
+    }
+
+    #[test]
+    fn a_reset_keeps_the_configured_scrollback_height() {
+        let mut pm = PageManager::new_with_scrollback(40);
+        pm.reset();
+
+        let page = pm.get(1).buffer();
+        let page = page.read().unwrap();
+        assert_eq!(page.scrollback_height(), 40);
+    }
+
+    #[test]
+    fn a_negative_limit_is_clamped_to_none() {
+        let mut pm = PageManager::new_with_scrollback(-5);
+
+        let page = pm.get(1).buffer();
+        let page = page.read().unwrap();
+        assert_eq!(page.scrollback_height(), 0);
     }
 
     #[test]

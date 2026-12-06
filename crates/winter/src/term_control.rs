@@ -70,7 +70,20 @@ pub struct Control {
 impl Control {
     /// Wraps `connection` in a terminal of `size` cells.
     pub fn new(connection: Box<dyn Connection>, size: (i32, i32)) -> Self {
+        Self::new_with_scrollback(connection, size, buffer::DEFAULT_SCROLLBACK_HEIGHT)
+    }
+
+    /// Wraps `connection` in a terminal of `size` cells with `scrollback_height`
+    /// rows of history.
+    ///
+    /// The limit is the host's configuration; the terminal's own reset keeps
+    /// it. It applies to pages created from this point on.
+    pub fn new_with_scrollback(connection: Box<dyn Connection>, size: (i32, i32), scrollback_height: i32) -> Self {
         let mut terminal = Terminal::new();
+        terminal
+            .dispatch_mut()
+            .page_manager_mut()
+            .set_scrollback_height(scrollback_height);
         terminal.resize(size.0, size.1);
         // OSC 777 and OSC 52 are ignored unless the application asks for them,
         // which is upstream's `DesktopNotification` and `ClipboardWrite`
@@ -817,6 +830,34 @@ mod tests {
         let written = String::from_utf8_lossy(&connection.written()).to_string();
         assert!(written.starts_with("ls\r"), "{written:?}");
         assert!(written.ends_with("pasted"), "{written:?}");
+    }
+
+    #[test]
+    fn the_scrollback_limit_is_a_construction_option() {
+        let output: Vec<u8> = (0..100)
+            .flat_map(|line| format!("line {line}\r\n").into_bytes())
+            .collect();
+        let connection = Queue::with_output(&output);
+        let mut control = Control::new_with_scrollback(Box::new(connection), (10, 2), 40);
+
+        control.pump();
+
+        assert_eq!(control.max_scroll(), 40);
+        assert_eq!(control.scroll_facts().0, 42);
+    }
+
+    #[test]
+    fn a_small_document_is_not_evicted() {
+        let output: Vec<u8> = (0..10)
+            .flat_map(|line| format!("line {line}\r\n").into_bytes())
+            .collect();
+        let connection = Queue::with_output(&output);
+        let mut control = Control::new_with_scrollback(Box::new(connection), (10, 2), 40);
+
+        control.pump();
+
+        assert_eq!(control.max_scroll(), 9);
+        assert_eq!(control.scroll_facts().0, 11);
     }
 
     #[test]
