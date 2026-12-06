@@ -9,6 +9,8 @@
 //! a shell measures a face because it draws glyphs, while an editor panel
 //! already has a text stack and only needs the cells.
 
+use std::time::Instant;
+
 use term::input::MouseEvent;
 
 use crate::grid;
@@ -236,6 +238,56 @@ impl Engine {
         let width = self.control.screen_width();
         self.view.select_line(document, width);
         self.control.selections_changed();
+    }
+
+    /// Starts a selection at a screen cell and returns how many clicks it was.
+    ///
+    /// The terminal has to have been pumped for this to name cells that exist:
+    /// [`pump`](Self::pump) does that, and a host asks about the screen after
+    /// feeding it.
+    ///
+    /// A double click selects the word under the cell and a triple click the
+    /// whole row, which is the rule every shell applies (ADR 019). The host
+    /// counts pixels; this decides what the click means.
+    pub fn press(&mut self, cell: (i32, i32), now: Instant) -> usize {
+        let (column, row) = cell;
+        let document = self.document_row(row);
+        let position = (column, document);
+        let clicks = self.view.click(position, now);
+
+        match clicks {
+            2 => {
+                // A link is one thing to double-click, even though its text is
+                // split by the delimiters a word selection stops at.
+                if let Some(link) = self.control.link_at(document, column) {
+                    self.view.select((link.start, document), false);
+                    self.view.extend((link.end, document));
+                } else {
+                    let text = self.control.row_text(document);
+                    self.view.select_word(&text, position);
+                }
+            }
+            3 => self.view.select_line(document, self.size().0),
+            _ => self.view.select(position, false),
+        }
+        self.control.selections_changed();
+        clicks
+    }
+
+    /// Moves the selection's end to a screen cell, for a drag.
+    pub fn drag(&mut self, cell: (i32, i32)) {
+        let end = (cell.0, self.document_row(cell.1));
+        self.view.extend(end);
+        self.control.selections_changed();
+    }
+
+    /// Scrolls while a drag holds the pointer outside the pane.
+    ///
+    /// `outside` is negative above the grid, positive below it and zero inside;
+    /// the rate is the view's bound, so a fast pointer cannot outrun the screen.
+    pub fn drag_scroll(&mut self, outside: i32, now: Instant) {
+        let max = self.control.max_scroll();
+        self.view.drag_scroll(outside, max, now);
     }
 
     /// Finds every match for `query`, in document order.

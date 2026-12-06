@@ -17,7 +17,7 @@ use term::input::MouseEvent;
 use types::color_table::ColorTable;
 use utils::InclusiveRect;
 
-use crate::input::{self, Event};
+use crate::input::Event;
 use crate::term_connection::Connection;
 use crate::term_events::TerminalEvent;
 use crate::terminal_render::TerminalData;
@@ -177,37 +177,15 @@ impl Surface {
     /// whole row, which is the rule every shell applies (ADR 019). The host
     /// counts pixels; this decides what the click means.
     pub fn press(&mut self, cell: (i32, i32), now: Instant) -> usize {
-        let (column, row) = cell;
-        let document = self.document_row(row);
-        let position = (column, document);
-        let clicks = self.engine.view.click(position, now);
-
-        match clicks {
-            2 => {
-                // A link is one thing to double-click, even though its text is
-                // split by the delimiters a word selection stops at.
-                if let Some(link) = self.engine.control.link_at(document, column) {
-                    self.engine.view.select((link.start, document), false);
-                    self.engine.view.extend((link.end, document));
-                } else {
-                    let text = self.engine.control.row_text(document);
-                    self.engine.view.select_word(&text, position);
-                }
-            }
-            3 => self.engine.view.select_line(document, self.engine.size().0),
-            _ => self.engine.view.select(position, false),
-        }
+        let clicks = self.engine.press(cell, now);
         self.dirty = true;
-        self.engine.control.selections_changed();
         clicks
     }
 
     /// Moves the selection's end to a screen cell, for a drag.
     pub fn drag(&mut self, cell: (i32, i32)) {
-        let end = (cell.0, self.document_row(cell.1));
-        self.engine.view.extend(end);
+        self.engine.drag(cell);
         self.dirty = true;
-        self.engine.control.selections_changed();
     }
 
     /// Scrolls while a drag holds the pointer outside the pane.
@@ -216,8 +194,7 @@ impl Surface {
     /// inside; the rate is the view's bound, so a fast pointer cannot outrun
     /// the screen.
     pub fn drag_scroll(&mut self, outside: i32, now: Instant) {
-        let max = self.engine.control.max_scroll();
-        self.engine.view.drag_scroll(outside, max, now);
+        self.engine.drag_scroll(outside, now);
     }
 
     /// Drops the selection.
@@ -241,12 +218,6 @@ impl Surface {
         if self.engine.pump() {
             self.dirty = true;
         }
-    }
-
-    /// The document row a screen row shows, history included.
-    fn document_row(&mut self, screen_row: i32) -> i32 {
-        let history = self.engine.control.max_scroll();
-        input::screen_to_document(history, self.engine.view.scroll(), screen_row)
     }
 
     /// Resizes the terminal to `columns` by `rows` cells.
@@ -510,7 +481,7 @@ mod tests {
             key: Key::Char('d'),
             pressed,
             repeat: false,
-            modifiers: input::Modifiers::default(),
+            modifiers: crate::input::Modifiers::default(),
             virtual_key: 0,
             scan_code: 0,
             repeat_count: 1,
