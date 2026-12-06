@@ -26,6 +26,25 @@ const MAX_CLICK_COUNT: usize = 3;
 /// The interval between rows while a drag holds the pointer off the screen.
 const DRAG_SCROLL: Duration = Duration::from_millis(40);
 
+/// What a mouse gesture selects.
+///
+/// A simple selection extends cell by cell, a word selection re-expands to
+/// whole words on every drag step, and a line selection re-expands to whole
+/// logical lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionKind {
+    Simple,
+    Word,
+    Line,
+}
+
+/// Which half of a cell a selection endpoint falls on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionSide {
+    Left,
+    Right,
+}
+
 /// A selection in document cells, `(column, document row)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection {
@@ -260,6 +279,12 @@ impl View {
             end: ((width - 1).max(0), last),
             block: false,
         });
+    }
+
+    /// Selects from `start` to `end`, both `(column, document row)` cells.
+    pub fn set_range(&mut self, start: (i32, i32), end: (i32, i32)) {
+        self.select(start, false);
+        self.extend(end);
     }
 
     /// Selects one document row.

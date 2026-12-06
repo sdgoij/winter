@@ -18,7 +18,7 @@ use crate::input;
 use crate::term_connection::Connection;
 use crate::term_control::{Control, SearchHandle};
 use crate::term_events::TerminalEvent;
-use crate::view::{Selection, View};
+use crate::view::{Selection, SelectionKind, SelectionSide, View};
 
 /// A terminal and its viewport, without a renderer.
 pub struct Engine {
@@ -27,6 +27,17 @@ pub struct Engine {
     size: (i32, i32),
     /// The modifier sides the toolkit collapses but the encoder distinguishes.
     sides: input::ModifierSides,
+    /// The seed of the selection gesture in progress, so a drag can re-expand
+    /// it the way its kind requires.
+    gesture: Option<Gesture>,
+}
+
+/// A selection gesture's anchor and granularity.
+#[derive(Clone, Copy)]
+struct Gesture {
+    anchor: (i32, i32),
+    anchor_side: SelectionSide,
+    kind: SelectionKind,
 }
 
 impl Engine {
@@ -53,6 +64,7 @@ impl Engine {
             view: View::new(),
             size: (columns, rows),
             sides: input::ModifierSides::default(),
+            gesture: None,
         }
     }
 
@@ -199,6 +211,7 @@ impl Engine {
 
     /// Replaces the selection, as a search jump or a host-set selection does.
     pub fn set_selection(&mut self, selection: Option<Selection>) {
+        self.gesture = None;
         self.view.set_selection(selection);
         self.control.selections_changed();
     }
@@ -211,12 +224,14 @@ impl Engine {
 
     /// Drops the selection.
     pub fn clear_selection(&mut self) {
+        self.gesture = None;
         self.view.clear_selection();
         self.control.selections_changed();
     }
 
     /// Selects the whole document, history included.
     pub fn select_all(&mut self) {
+        self.gesture = None;
         let (document_height, _) = self.control.scroll_facts();
         let width = self.control.screen_width();
         self.view.select((0, 0), false);
@@ -226,14 +241,55 @@ impl Engine {
 
     /// Selects the word or bracket pair under a screen cell.
     pub fn select_word_at(&mut self, cell: (i32, i32)) {
-        let document = self.document_row(cell.1);
-        self.select_semantic(document, cell.0.max(0));
-        self.control.selections_changed();
+        self.select_kind(SelectionKind::Word, cell, SelectionSide::Left);
     }
 
     /// Sets the cells that end a word for semantic selection.
     pub fn set_semantic_escape_chars(&mut self, chars: &str) {
         self.control.set_semantic_escape_chars(chars);
+    }
+
+    /// Replaces the selection with an explicit simple range, remembering the
+    /// endpoints so a following drag extends it.
+    pub fn set_simple_selection(
+        &mut self,
+        anchor: (i32, i32),
+        anchor_side: SelectionSide,
+        end: (i32, i32),
+        end_side: SelectionSide,
+    ) {
+        let anchor = (anchor.0, self.document_row(anchor.1));
+        let end = (end.0, self.document_row(end.1));
+        self.gesture = Some(Gesture {
+            anchor,
+            anchor_side,
+            kind: SelectionKind::Simple,
+        });
+        self.apply_gesture(end, end_side);
+        self.control.selections_changed();
+    }
+
+    /// Starts a selection of `kind` at a screen cell.
+    ///
+    /// The kind is kept so [`drag_selection`](Self::drag_selection) can
+    /// re-expand each step: a word drag stays word-wise and a line drag
+    /// line-wise, as a shell's selection does.
+    pub fn select_kind(&mut self, kind: SelectionKind, cell: (i32, i32), side: SelectionSide) {
+        let document = (cell.0, self.document_row(cell.1));
+        self.gesture = Some(Gesture {
+            anchor: document,
+            anchor_side: side,
+            kind,
+        });
+        match kind {
+            SelectionKind::Word => self.select_semantic(document.1, document.0),
+            SelectionKind::Line => {
+                let (first, last) = self.control.logical_line_bounds(document.1);
+                self.view.select_rows(first, last, self.size.0.max(1));
+            }
+            SelectionKind::Simple => self.apply_gesture(document, side),
+        }
+        self.control.selections_changed();
     }
 
     /// Selects the bracket pair or word at a document cell.
@@ -246,22 +302,66 @@ impl Engine {
             } else {
                 (matching, here)
             };
-            self.view.select(start, false);
-            self.view.extend(end);
+            self.view.set_range(start, end);
         } else {
             let ((start_row, start_column), (end_row, end_column)) = self.control.word_bounds(document, column);
-            self.view.select((start_column, start_row), false);
-            self.view.extend((end_column, end_row));
+            self.view.set_range((start_column, start_row), (end_column, end_row));
         }
     }
 
-    /// Selects the whole row under a screen cell.
+    /// Selects the whole logical line under a screen cell.
     pub fn select_row_at(&mut self, cell: (i32, i32)) {
-        let document = self.document_row(cell.1);
-        let (first, last) = self.control.logical_line_bounds(document);
-        let width = self.control.screen_width();
-        self.view.select_rows(first, last, width);
-        self.control.selections_changed();
+        self.select_kind(SelectionKind::Line, cell, SelectionSide::Left);
+    }
+
+    /// Expands the current gesture to `end`, a document cell `(column, row)`.
+    fn apply_gesture(&mut self, end: (i32, i32), end_side: SelectionSide) {
+        let Some(gesture) = self.gesture else {
+            self.view.extend(end);
+            return;
+        };
+        let width = self.size.0.max(1);
+        let (mut start, mut stop, start_side, stop_side) = if gesture.anchor <= end {
+            (gesture.anchor, end, gesture.anchor_side, end_side)
+        } else {
+            (end, gesture.anchor, end_side, gesture.anchor_side)
+        };
+
+        match gesture.kind {
+            SelectionKind::Simple => {
+                if start == stop {
+                    self.view.clear_selection();
+                    return;
+                }
+                // A simple selection excludes a cell the pointer only half
+                // covers, matching alacritty's `range_simple`.
+                if stop_side == SelectionSide::Left {
+                    if stop.0 == 0 {
+                        stop = (width - 1, stop.1 - 1);
+                    } else {
+                        stop.0 -= 1;
+                    }
+                }
+                if start_side == SelectionSide::Right {
+                    if start.0 == width - 1 {
+                        start = (0, start.1 + 1);
+                    } else {
+                        start.0 += 1;
+                    }
+                }
+                self.view.set_range(start, stop);
+            }
+            SelectionKind::Word => {
+                let ((start_row, start_column), _) = self.control.word_bounds(start.1, start.0);
+                let (_, (end_row, end_column)) = self.control.word_bounds(stop.1, stop.0);
+                self.view.set_range((start_column, start_row), (end_column, end_row));
+            }
+            SelectionKind::Line => {
+                let (first, _) = self.control.logical_line_bounds(start.1);
+                let (_, last) = self.control.logical_line_bounds(stop.1);
+                self.view.set_range((0, first), (width - 1, last));
+            }
+        }
     }
 
     /// Starts a selection at a screen cell and returns how many clicks it was.
@@ -284,26 +384,33 @@ impl Engine {
                 // A link is one thing to double-click, even though its text is
                 // split by the delimiters a word selection stops at.
                 if let Some(link) = self.control.link_at(document, column) {
+                    self.gesture = Some(Gesture {
+                        anchor: (column, document),
+                        anchor_side: SelectionSide::Left,
+                        kind: SelectionKind::Word,
+                    });
                     self.view.select((link.start, document), false);
                     self.view.extend((link.end, document));
+                    self.control.selections_changed();
                 } else {
-                    self.select_semantic(document, column);
+                    self.select_kind(SelectionKind::Word, (column, row), SelectionSide::Left);
                 }
             }
-            3 => {
-                let (first, last) = self.control.logical_line_bounds(document);
-                self.view.select_rows(first, last, self.size().0);
-            }
-            _ => self.view.select(position, false),
+            3 => self.select_kind(SelectionKind::Line, (column, row), SelectionSide::Left),
+            _ => self.select_kind(SelectionKind::Simple, (column, row), SelectionSide::Left),
         }
-        self.control.selections_changed();
         clicks
     }
 
     /// Moves the selection's end to a screen cell, for a drag.
     pub fn drag(&mut self, cell: (i32, i32)) {
+        self.drag_selection(cell, SelectionSide::Right);
+    }
+
+    /// Moves the current gesture's end to a screen cell, re-expanding by kind.
+    pub fn drag_selection(&mut self, cell: (i32, i32), side: SelectionSide) {
         let end = (cell.0, self.document_row(cell.1));
-        self.view.extend(end);
+        self.apply_gesture(end, side);
         self.control.selections_changed();
     }
 
@@ -655,6 +762,41 @@ mod tests {
         engine.set_semantic_escape_chars("/");
         engine.select_word_at((1, 0));
         assert_eq!(engine.selection_text().as_deref(), Some("foo"));
+    }
+
+    #[test]
+    fn a_simple_drag_respects_the_half_cell_side() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"abcdef");
+
+        engine.set_simple_selection((0, 0), SelectionSide::Left, (2, 0), SelectionSide::Right);
+        assert_eq!(engine.selection_text().as_deref(), Some("abc"));
+
+        engine.set_simple_selection((0, 0), SelectionSide::Left, (2, 0), SelectionSide::Left);
+        assert_eq!(engine.selection_text().as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn a_word_drag_stays_word_wise() {
+        let (mut engine, _queue) = engine_with_output(20, 2, b"hello world");
+
+        engine.select_kind(SelectionKind::Word, (0, 0), SelectionSide::Left);
+        assert_eq!(engine.selection_text().as_deref(), Some("hello"));
+
+        engine.drag_selection((7, 0), SelectionSide::Left);
+        assert_eq!(engine.selection_text().as_deref(), Some("hello world"));
+    }
+
+    #[test]
+    fn a_line_drag_stays_line_wise() {
+        let (mut engine, _queue) = engine_with_output(20, 4, b"one\r\ntwo\r\nthree");
+
+        engine.select_kind(SelectionKind::Line, (0, 0), SelectionSide::Left);
+        assert_eq!(engine.selection_text().as_deref(), Some("one"));
+
+        engine.drag_selection((0, 1), SelectionSide::Left);
+        let text = engine.selection_text().expect("a selection");
+        assert!(text.starts_with("one"), "{text:?}");
+        assert!(text.contains("two"), "{text:?}");
     }
 
     #[test]

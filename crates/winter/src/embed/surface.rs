@@ -630,6 +630,7 @@ mod tests {
         surface.pump();
 
         surface.press((1, 0), Instant::now());
+        surface.drag((2, 0));
         assert!(surface.selection_text().is_some());
 
         surface.clear_selection();
