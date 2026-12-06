@@ -328,6 +328,12 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_can_cross_threads() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Engine>();
+    }
+
+    #[test]
     fn a_fed_frame_reaches_the_snapshot() {
         let (mut engine, _queue) = engine_with_output(4, 2, b"hi");
 

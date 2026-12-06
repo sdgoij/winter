@@ -19,7 +19,11 @@ use server::pty::PtySize;
 use crate::session::Session;
 
 /// A terminal's backend.
-pub trait Connection {
+///
+/// A backend is `Send` because the engine that owns it is: a host builds a
+/// terminal off its UI thread and hands it over, and the same bound is what
+/// lets an embedding move a terminal between threads.
+pub trait Connection: Send {
     /// Appends everything the backend produced since the last call.
     ///
     /// Returns whether the stream has ended. Once it has, later calls keep

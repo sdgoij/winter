@@ -27,7 +27,9 @@ Two facts make the split natural rather than a new abstraction:
 ## Decision
 
 1. **`embed::Engine` is `Control` + `View` + the grid size.** It is always
-   available and has no font, atlas, shaper or rasteriser. `new`, `pump`,
+   available and has no font, atlas, shaper or rasteriser. It is also `Send`: a
+   host may build a terminal off its UI thread and hand it over, so `Connection`
+   requires `Send` rather than leaving the bound to each host. `new`, `pump`,
    `resize`, `size` and `snapshot` are the host's entry points; `snapshot`
    returns `grid::Screen`.
 2. **`Surface` owns an `Engine` and the renderer.** `Surface` is

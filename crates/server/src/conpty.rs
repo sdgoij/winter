@@ -102,6 +102,13 @@ pub struct Pty {
     reaped: bool,
 }
 
+// SAFETY: a Win32 handle names a kernel object for the whole process and may be
+// used from any thread; this struct owns its handles, so moving it to another
+// thread moves that ownership rather than sharing it. The `File`s are already
+// `Send`, and reading and writing stay behind `&mut self`.
+#[allow(unsafe_code)]
+unsafe impl Send for Pty {}
+
 /// The console host behind a pty.
 enum Console {
     /// The inbox `CreatePseudoConsole`.
