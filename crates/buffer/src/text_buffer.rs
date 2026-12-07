@@ -745,34 +745,52 @@ impl TextBuffer {
         }
 
         if top == 0 && bottom == self.screen_height - 1 {
-            // A full-page scroll moves the origin, not the rows. The row that
-            // was at the top moves into the scrollback (or is dropped when
-            // there is none), and a blank row takes its slot. Reusing the
-            // oldest scrollback row for that slot keeps a steady stream from
-            // allocating and copying a row per line.
-            if self.scrollback_height > 0 {
-                let capacity = self.scrollback_height as usize;
-                let mut replacement = if self.scrollback.len() >= capacity {
-                    self.scrollback
-                        .pop_front()
-                        .unwrap_or_else(|| Row::new(self.screen_width))
-                } else {
-                    Row::new(self.screen_width)
-                };
-                replacement.blank();
-                let index = self.scrollback_height as usize;
-                if let Some(buffered) = self.rows.get_mut(index) {
-                    let evicted = std::mem::replace(&mut buffered.row, replacement);
-                    self.scrollback.push_back(evicted);
-                }
-            }
-            self.scrolled_rows += 1;
-            self.rows.rotate_start_forward();
-        } else {
-            for row in top..bottom {
-                self.copy_row(row, row + 1);
+            self.scroll_page_up();
+            return;
+        }
+
+        for row in top..bottom {
+            self.copy_row(row, row + 1);
+        }
+        let blank = OutputCell::from_char(' ');
+        self.fill_rect(bottom, 0, bottom, self.screen_width - 1, &blank);
+        if let Some(row) = self.get_row_at_screen_line_mut(bottom) {
+            row.reset_scroll_metadata();
+        }
+        self.mutation_id += 1;
+    }
+
+    /// Scrolls the whole page up one row: the top row enters the scrollback (or
+    /// is dropped when there is none) and a blank takes its slot.
+    ///
+    /// This is the one place a row leaves the screen, so the count a painter
+    /// reads advances here whether the line feed came through the VT parser or
+    /// the plain `WriteConsole` path. A scroll that skipped the count would drop
+    /// the row from the terminal's view instead of moving it into its history.
+    fn scroll_page_up(&mut self) {
+        // A full-page scroll moves the origin, not the rows. Reusing the oldest
+        // scrollback row for the freed slot keeps a steady stream from
+        // allocating and copying a row per line.
+        if self.scrollback_height > 0 {
+            let capacity = self.scrollback_height as usize;
+            let mut replacement = if self.scrollback.len() >= capacity {
+                self.scrollback
+                    .pop_front()
+                    .unwrap_or_else(|| Row::new(self.screen_width))
+            } else {
+                Row::new(self.screen_width)
+            };
+            replacement.blank();
+            let index = self.scrollback_height as usize;
+            if let Some(buffered) = self.rows.get_mut(index) {
+                let evicted = std::mem::replace(&mut buffered.row, replacement);
+                self.scrollback.push_back(evicted);
             }
         }
+        self.scrolled_rows += 1;
+        self.rows.rotate_start_forward();
+
+        let bottom = self.screen_height - 1;
         let blank = OutputCell::from_char(' ');
         self.fill_rect(bottom, 0, bottom, self.screen_width - 1, &blank);
         if let Some(row) = self.get_row_at_screen_line_mut(bottom) {
@@ -2052,24 +2070,11 @@ impl TextBuffer {
     }
 
     fn scroll_one_row_up(&mut self) {
-        // Remove the top row
-        if let Some(top_row) = self.rows.pop_front() {
-            // Remove from screen line index
-            let _ = top_row.row.width().checked_sub(1);
-        }
-
-        // Add a new row at the bottom
-        let new_row = Row::new(self.screen_width);
-        let new_screen_line = if self.scrollback_height > 0 {
-            self.screen_height + self.scrollback_height - 1
-        } else {
-            self.screen_height - 1
-        };
-
-        self.rows.push_back(BufferedRow::new(new_row, new_screen_line));
-
-        // Update screen line index for the shifted rows
-        self.rebuild_screen_line_index();
+        // A line feed through the plain write path leaves the screen the same
+        // way a VT line feed does: the top row enters the history and the count
+        // advances, so the painter scrolls the terminal rather than overwriting
+        // the row it still shows.
+        self.scroll_page_up();
     }
 
     fn scroll_one_row_down(&mut self) {
@@ -2351,6 +2356,24 @@ mod tests {
         let bottom = buffer.get_row_at_screen_line(1).unwrap();
         assert!(!bottom.is_wrap());
         assert_eq!(bottom.line_rendition(), LineRendition::SingleWidth);
+    }
+
+    #[test]
+    fn a_plain_line_scroll_moves_the_top_row_into_the_history() {
+        // The plain `WriteConsole` path scrolls through `scroll_one_row_up`, not
+        // the VT parser's `scroll_region_up`. It must account the scroll the
+        // same way, or the painter never moves the row into the terminal's
+        // history and the next frame overwrites it.
+        let mut buffer = TextBuffer::with_dimensions(4, 2, 4);
+        write_text_at(&mut buffer, 0, 0, "ab");
+        write_text_at(&mut buffer, 1, 0, "cd");
+
+        buffer.scroll_one_row_up();
+
+        assert_eq!(buffer.scrolled_rows(), 1, "the scroll is counted");
+        assert_eq!(buffer.scrollback_row_text(0).as_deref().map(str::trim_end), Some("ab"));
+        assert_eq!(buffer.get_row_at_screen_line(0).unwrap().get_text().trim_end(), "cd");
+        assert!(!buffer.get_row_at_screen_line(1).unwrap().contains_text());
     }
 
     #[test]

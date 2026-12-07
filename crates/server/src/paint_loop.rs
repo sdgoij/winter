@@ -134,7 +134,10 @@ impl VtPaint {
 
         let key = (width, height, buffer.is_alternate());
         if self.last_key != Some(key) {
-            if self.last_key.map(|(old_width, old_height, _)| (old_width, old_height)) != Some((width, height)) {
+            let size_changed =
+                self.last_key.map(|(old_width, old_height, _)| (old_width, old_height)) != Some((width, height));
+            let buffer_changed = self.last_key.map(|(_, _, alternate)| alternate) != Some(key.2);
+            if size_changed {
                 self.invalid.resize(height.max(0) as usize);
             }
             // Tell the real terminal to switch buffers too, so the alternate
@@ -145,7 +148,13 @@ impl VtPaint {
             // A resize or buffer swap may not bump the mutation, so force the
             // row diff.
             self.last_mutation = None;
-            self.last_scrolled_rows = None;
+            // The scroll count belongs to the buffer, not the size: a row that
+            // left the screen between frames must still reach the terminal's
+            // history even when the frame also reports a new size. Only a
+            // buffer swap makes the count unrelated.
+            if buffer_changed {
+                self.last_scrolled_rows = None;
+            }
             self.last_key = Some(key);
         }
 
@@ -517,6 +526,33 @@ mod tests {
 
         assert!(text.contains("\x1b[?1049h"), "frame was {text:?}");
         assert!(text.contains("alt"), "frame was {text:?}");
+    }
+
+    #[test]
+    fn a_resize_frame_still_scrolls_the_terminal() {
+        let mut screen = ScreenInformation::new(8, 2, 4, TextAttribute::new(), TextAttribute::new());
+        {
+            let buffer = screen.text_buffer_mut();
+            buffer.cursor_mut().set_position(0, 0);
+            buffer.write_string("one");
+            buffer.cursor_mut().set_position(1, 0);
+            buffer.write_string("two");
+        }
+
+        let mut paint = VtPaint::new(std::io::sink());
+        let _ = paint.render(&screen);
+
+        // A row leaves the screen, then the pane resizes before the next frame.
+        screen.text_buffer_mut().scroll_region_up(0, 1);
+        screen.text_buffer_mut().resize(6, 1);
+        let frame = paint.render(&screen);
+        let text = String::from_utf8(frame).expect("the frame is UTF-8");
+
+        // The row that left must scroll into the terminal's history even though
+        // this frame also reports the new size; the repaint alone would overwrite
+        // it on the terminal's screen.
+        assert!(text.contains("\x1b[1S"), "frame was {text:?}");
+        assert!(text.contains("\x1b[8;1;6t"), "frame was {text:?}");
     }
 
     #[test]

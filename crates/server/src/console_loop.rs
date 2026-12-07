@@ -199,20 +199,27 @@ pub fn run_with_driver(
         // the driver to wake the loop.
         match driver.receive(Some(INPUT_POLL)) {
             DriverEvent::Timeout => {
+                // A resize may have arrived while the loop waited: apply it
+                // before painting, or the frame is painted at the old size into
+                // a terminal that has already resized and wraps its rows.
+                if !signal.pump(io) {
+                    return IoLoopExit::Disconnected;
+                }
                 // A cooked read echoes what the user types, so the edit line
                 // must reach the terminal while the read is still queued.
                 paint.paint(io);
                 // Ctrl+C decoded while the read waits must reach the process
                 // now, or the read would never return.
                 io.process_ctrl_events();
-                // A resize may also arrive while a read is queued.
-                if !signal.pump(io) {
-                    return IoLoopExit::Disconnected;
-                }
             }
             DriverEvent::Disconnected => return IoLoopExit::Disconnected,
             DriverEvent::Failed(status) => return IoLoopExit::Failed(status),
             DriverEvent::Packet(packet) => {
+                // A resize that arrived while the loop waited is applied before
+                // the request is served, so the paint below uses the new size.
+                if !signal.pump(io) {
+                    return IoLoopExit::Disconnected;
+                }
                 let mut receive = ApiMessage::from_packet(Rc::clone(device_comm), packet);
                 if let Some(reply) = IoSorter::service_io_operation(api, io, &mut receive) {
                     // `ReleaseMessageBuffers` writes the reply payload first;
