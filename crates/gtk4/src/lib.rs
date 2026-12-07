@@ -475,6 +475,8 @@ fn activate(app: &Application) {
         held: MouseButtons::default(),
         tab_drag: None,
         divider: None,
+        divider_reset: false,
+        hovered_divider: None,
         press_pane: None,
         link_press: false,
         pointer_pane: None,
@@ -862,12 +864,12 @@ fn activate(app: &Application) {
         click.group_with(&drag);
 
         let pressed = Rc::clone(&shell);
-        click.connect_pressed(move |gesture, _presses, x, y| {
+        click.connect_pressed(move |gesture, presses, x, y| {
             let button = mouse_button(gesture.current_button());
             let modifiers = gesture
                 .current_event()
                 .map_or_else(Modifiers::default, |event| modifiers(event.modifier_state()));
-            let claimed = pressed.borrow_mut().pointer_pressed((x, y), button, modifiers);
+            let claimed = pressed.borrow_mut().pointer_pressed((x, y), button, modifiers, presses);
             gesture.set_state(if claimed {
                 EventSequenceState::Claimed
             } else {
@@ -1616,6 +1618,11 @@ struct Shell {
     tab_drag: Option<usize>,
     /// The split whose divider the pointer is dragging.
     divider: Option<(SplitPath, Axis, PaneRect)>,
+    /// A divider double-click is consuming its press-to-release sequence.
+    divider_reset: bool,
+    /// The split whose divider is under the pointer, with its axis, so it can
+    /// paint as a handle and pick the resize cursor.
+    hovered_divider: Option<(SplitPath, Axis)>,
     /// The pane the current press started in.
     press_pane: Option<PaneId>,
     /// The last press was spent on a link, so its release goes to nobody.
@@ -2605,17 +2612,32 @@ impl Shell {
         pane.control.link_at(document, column)
     }
 
+    /// Points the cursor at the divider under the pointer, else at a hand over a
+    /// link, else at the default arrow.
+    fn update_pointer_cursor(&self) {
+        let name = if let Some((_, axis)) = self.hovered_divider.as_ref() {
+            Some(match axis {
+                Axis::Horizontal => "col-resize",
+                Axis::Vertical => "row-resize",
+            })
+        } else if self.link_pointer {
+            Some("pointer")
+        } else {
+            None
+        };
+        // The GL area covers the pane when the GPU path is on and is hidden when
+        // it is not, so the pointer can be over either widget.
+        self.gl_area.set_cursor_from_name(name);
+        self.area.set_cursor_from_name(name);
+    }
+
     /// Makes the pointer a hand over a link, and names the chord that follows
     /// it, so a link is visibly clickable before the click.
     fn hover_link(&mut self, pane_id: PaneId, cell: Option<(i32, i32)>) {
         let over = cell.is_some_and(|cell| self.link_at_cell(pane_id, cell).is_some());
         if over != self.link_pointer {
             self.link_pointer = over;
-            // The GL area covers the pane when the GPU path is on and is hidden
-            // when it is not, so the pointer can be over either widget.
-            let name = over.then_some("pointer");
-            self.gl_area.set_cursor_from_name(name);
-            self.area.set_cursor_from_name(name);
+            self.update_pointer_cursor();
             let tip = over.then_some(LINK_TOOLTIP);
             self.gl_area.set_tooltip_text(tip);
             self.area.set_tooltip_text(tip);
@@ -2626,8 +2648,7 @@ impl Shell {
     fn leave_link(&mut self) {
         if self.link_pointer {
             self.link_pointer = false;
-            self.gl_area.set_cursor_from_name(None);
-            self.area.set_cursor_from_name(None);
+            self.update_pointer_cursor();
             self.gl_area.set_tooltip_text(None);
             self.area.set_tooltip_text(None);
         }
@@ -2701,14 +2722,37 @@ impl Shell {
         // keeps reporting, because the button is held.
         if !(self.held.left || self.held.middle || self.held.right) && self.over_panel() {
             self.leave_link();
+            if self.hovered_divider.take().is_some() {
+                self.queue_paint();
+            }
+            self.update_pointer_cursor();
             return;
         }
+        // Mark the divider a pointer that is not dragging one is over, so the
+        // handle stays visible while the pointer is in the grab band.
+        if self.divider.is_none() {
+            let hovered = divider_at(self.pane_area(), &self.splits(), point, layout::DIVIDER_GRAB)
+                .map(|(path, axis, _)| (path, axis));
+            if hovered != self.hovered_divider {
+                self.hovered_divider = hovered;
+                self.update_pointer_cursor();
+                self.queue_paint();
+            }
+        }
         if let Some((path, axis, split)) = self.divider.clone() {
-            self.leave_link();
             if !self.held.left {
                 self.divider = None;
+                self.divider_reset = false;
+                self.hovered_divider = None;
+                self.update_pointer_cursor();
                 return;
             }
+            if self.divider_reset {
+                return;
+            }
+            self.leave_link();
+            self.hovered_divider = Some((path.clone(), axis));
+            self.update_pointer_cursor();
             let (origin, extent) = match axis {
                 Axis::Horizontal => (point.0 - split.x, split.width),
                 Axis::Vertical => (point.1 - split.y, split.height),
@@ -2768,8 +2812,9 @@ impl Shell {
     }
 
     /// Handles a press in the pane, returning whether it was consumed.
-    fn pointer_pressed(&mut self, point: (f64, f64), button: MouseButton, modifiers: Modifiers) -> bool {
+    fn pointer_pressed(&mut self, point: (f64, f64), button: MouseButton, modifiers: Modifiers, presses: i32) -> bool {
         self.pointer_at = point;
+        self.divider_reset = false;
         // The palette owns the pointer while it shows: a press outside it
         // dismisses it, and one on it belongs to its rows.
         if self.commands.open {
@@ -2795,10 +2840,27 @@ impl Shell {
         self.area.grab_focus();
         self.hold(button, true);
 
-        // A divider is grabbed before the panes it separates.
+        // A divider is grabbed before the panes it separates. A second press on
+        // the same divider evens it instead.
         if button == MouseButton::Left {
             let area = self.pane_area();
-            if let Some((path, axis, split)) = divider_at(area, &self.splits(), point, 3.0) {
+            if let Some((path, axis, split)) = divider_at(area, &self.splits(), point, layout::DIVIDER_GRAB) {
+                if presses >= 2 {
+                    self.divider_reset = true;
+                    self.hovered_divider = None;
+                    self.update_pointer_cursor();
+                    let index = self.tabs.index();
+                    if let Some(tab) = self.tabs.active_mut() {
+                        tab.layout.reset(&path);
+                    }
+                    self.resize_tab(index);
+                    self.queue_paint();
+                    // Ride the divider branch so the release is swallowed.
+                    self.divider = Some((path, axis, split));
+                    return true;
+                }
+                self.hovered_divider = Some((path.clone(), axis));
+                self.update_pointer_cursor();
                 self.divider = Some((path, axis, split));
                 return true;
             }
@@ -3011,6 +3073,7 @@ impl Shell {
         }
 
         if self.divider.take().is_some() {
+            self.divider_reset = false;
             self.press = None;
             self.press_pane = None;
             return;
@@ -3582,17 +3645,24 @@ impl Shell {
             return;
         }
         let area = self.pane_area();
-        for (_path, axis, fraction, ratio) in tab.layout.splits() {
+        for (path, axis, fraction, ratio) in tab.layout.splits() {
             let split = fraction_rect(area, fraction);
-            context.set_source_rgba(0.5, 0.5, 0.5, 0.35);
+            // The handle thickens and brightens under the pointer.
+            let hovered = self.hovered_divider.as_ref().is_some_and(|(p, _)| p == &path);
+            let (thickness, rgba) = if hovered {
+                (3.0, (0.45, 0.62, 0.85, 0.85))
+            } else {
+                (1.0, (0.5, 0.5, 0.5, 0.35))
+            };
+            context.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
             match axis {
                 Axis::Horizontal => {
-                    let x = split.x + split.width * f64::from(ratio) - 0.5;
-                    context.rectangle(x, split.y, 1.0, split.height);
+                    let x = split.x + split.width * f64::from(ratio) - thickness / 2.0;
+                    context.rectangle(x, split.y, thickness, split.height);
                 }
                 Axis::Vertical => {
-                    let y = split.y + split.height * f64::from(ratio) - 0.5;
-                    context.rectangle(split.x, y, split.width, 1.0);
+                    let y = split.y + split.height * f64::from(ratio) - thickness / 2.0;
+                    context.rectangle(split.x, y, split.width, thickness);
                 }
             }
             context.fill().ok();
@@ -5214,9 +5284,10 @@ mod tests {
         assert!(layout.split(PaneId(0), Axis::Horizontal, PaneId(1)));
         let splits = layout.splits();
 
-        let hit = divider_at(area, &splits, (401.0, 200.0), 3.0);
+        let grab = winter::layout::DIVIDER_GRAB;
+        let hit = divider_at(area, &splits, (400.0 + grab - 1.0, 200.0), grab);
         assert_eq!(hit.map(|(_, axis, _)| axis), Some(Axis::Horizontal));
-        assert!(divider_at(area, &splits, (420.0, 200.0), 3.0).is_none());
+        assert!(divider_at(area, &splits, (400.0 + grab + 1.0, 200.0), grab).is_none());
     }
 
     #[test]

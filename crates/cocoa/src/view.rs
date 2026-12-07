@@ -23,6 +23,7 @@ use objc2_foundation::{
 
 use term::input::Key;
 use winter::input::{self, Modifiers};
+use winter::layout::Axis;
 
 use super::chrome::{self, ChromeState, STRIP_HEIGHT};
 use super::keys;
@@ -50,6 +51,9 @@ pub struct Ivars {
     /// The pointer is drawn as a hand, so a motion that does not change it does
     /// not set the cursor again.
     link_cursor: Cell<bool>,
+    /// The axis of the divider the pointer is over, so the resize cursor is not
+    /// set again on every motion.
+    divider_cursor: Cell<Option<Axis>>,
 }
 
 define_class!(
@@ -134,6 +138,7 @@ define_class!(
                 colors: shell.strip_colors(),
                 panes: &panes,
                 splits: &splits,
+                hovered_split: shell.hovered_divider().map(|(path, _)| path),
                 overlays: !layered || capturing,
             };
             chrome::paint(bounds, &state, mtm);
@@ -295,7 +300,7 @@ define_class!(
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
-            self.show_link_pointer(false);
+            self.show_pointer(false, None);
             self.ivars().shell.borrow_mut().pointer_left();
             self.setNeedsDisplay(true);
         }
@@ -538,6 +543,7 @@ impl TerminalView {
             layered: Cell::new(false),
             capturing: Cell::new(false),
             link_cursor: Cell::new(false),
+            divider_cursor: Cell::new(None),
         });
         // SAFETY: NSView's designated initializer, called on the main thread
         // with an allocated instance of this subclass.
@@ -593,11 +599,17 @@ impl TerminalView {
         let modifiers = modifiers(event.modifierFlags());
         let button = mouse_button(button);
         let buttons = event_buttons();
-        let handled = self
-            .ivars()
-            .shell
-            .borrow_mut()
-            .pointer_pressed(point, button, buttons, modifiers);
+        // SAFETY: `event` is an `NSEvent` AppKit delivered to this responder, and
+        // `clickCount` is a plain integer read of that event.
+        let click_count = unsafe { event.clickCount() };
+        let (handled, over, divider) = {
+            let mut shell = self.ivars().shell.borrow_mut();
+            let handled = shell.pointer_pressed(point, button, buttons, modifiers, click_count);
+            let over = shell.link_hovered();
+            let divider = shell.hovered_divider().map(|(_, axis)| axis);
+            (handled, over, divider)
+        };
+        self.show_pointer(over, divider);
         // A press spent on a link raises the open request; the shell does not
         // call AppKit itself.
         if let Some(url) = self.ivars().shell.borrow_mut().take_open_request() {
@@ -622,7 +634,10 @@ impl TerminalView {
         let buttons = event_buttons();
         let mut shell = self.ivars().shell.borrow_mut();
         shell.pointer_moved(point, buttons, modifiers);
+        let over = shell.link_hovered();
+        let divider = shell.hovered_divider().map(|(_, axis)| axis);
         drop(shell);
+        self.show_pointer(over, divider);
         self.setNeedsDisplay(true);
     }
 
@@ -638,7 +653,7 @@ impl TerminalView {
             let mut shell = self.ivars().shell.borrow_mut();
             shell.pointer_left();
             drop(shell);
-            self.show_link_pointer(false);
+            self.show_pointer(false, None);
             self.setNeedsDisplay(true);
             return;
         }
@@ -647,8 +662,9 @@ impl TerminalView {
         let mut shell = self.ivars().shell.borrow_mut();
         shell.pointer_moved(point, buttons, modifiers);
         let over = shell.link_hovered();
+        let divider = shell.hovered_divider().map(|(_, axis)| axis);
         drop(shell);
-        self.show_link_pointer(over);
+        self.show_pointer(over, divider);
         self.setNeedsDisplay(true);
     }
 
@@ -661,17 +677,31 @@ impl TerminalView {
         })
     }
 
-    /// Draws the pointer as a hand over a link, naming the chord that follows
-    /// it in the tooltip.
-    fn show_link_pointer(&self, over: bool) {
-        if self.ivars().link_cursor.replace(over) == over {
+    /// Draws the pointer as a resize handle over a divider, a hand over a link,
+    /// or the arrow, and keeps the link's tooltip with the hand.
+    fn show_pointer(&self, link: bool, divider: Option<Axis>) {
+        // A divider sits over the pane's edge and takes the press first, so it
+        // also takes the cursor and drops the link's tooltip.
+        let link = link && divider.is_none();
+        let ivars = self.ivars();
+        if ivars.link_cursor.get() == link && ivars.divider_cursor.get() == divider {
             return;
         }
-        if over {
+        ivars.link_cursor.set(link);
+        ivars.divider_cursor.set(divider);
+        if let Some(axis) = divider {
+            match axis {
+                Axis::Horizontal => NSCursor::resizeLeftRightCursor().set(),
+                Axis::Vertical => NSCursor::resizeUpDownCursor().set(),
+            }
+        } else if link {
             NSCursor::pointingHandCursor().set();
-            self.setToolTip(Some(&NSString::from_str(LINK_TOOLTIP)));
         } else {
             NSCursor::arrowCursor().set();
+        }
+        if link {
+            self.setToolTip(Some(&NSString::from_str(LINK_TOOLTIP)));
+        } else {
             self.setToolTip(None);
         }
     }

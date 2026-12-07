@@ -96,6 +96,8 @@ const CAPTION_GAP: f64 = 8.0;
 const PANE_PADDING_LEFT: f64 = 8.0;
 /// What the pointer's tooltip says over a link.
 const LINK_TOOLTIP: &str = "Ctrl+click to follow the link";
+/// How quickly a second press on the same divider counts as a double-click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The share notice's width cap and inset, in DIPs.
 ///
 /// The notice is a translucent card at the pane's bottom-right: it clears the
@@ -529,6 +531,12 @@ pub(super) struct Shell {
     link_press: bool,
     /// The split whose divider the pointer is dragging.
     divider: Option<(SplitPath, Axis, PaneRect)>,
+    /// The split whose divider is under the pointer, so it paints as a handle.
+    hovered_divider: Option<SplitPath>,
+    /// The last divider press, so a second one can even the split.
+    last_divider_press: Option<(Instant, SplitPath)>,
+    /// A divider double-click is consuming its press-to-release sequence.
+    divider_reset: bool,
     /// The pane the pointer is over, so the wheel can be aimed at it.
     pointer_pane: Option<PaneId>,
     /// The cell the pointer is over, so a wheel can be aimed at a program.
@@ -857,6 +865,9 @@ impl Component for Shell {
             press_pane: None,
             link_press: false,
             divider: None,
+            hovered_divider: None,
+            last_divider_press: None,
+            divider_reset: false,
             pointer_pane: None,
             pointer_cell: None,
             link_hover: false,
@@ -1190,21 +1201,29 @@ impl Component for Shell {
 
             if tab.panes.len() > 1 {
                 let mut chrome: Vec<View> = Vec::new();
-                for (_path, axis, fraction, ratio) in tab.layout.splits() {
+                for (path, axis, fraction, ratio) in tab.layout.splits() {
                     let split = fraction_rect(area, fraction);
+                    // The handle thickens and brightens under the pointer, the
+                    // only resize cue WinUI lets a shell show.
+                    let hovered = self.hovered_divider.as_ref() == Some(&path);
+                    let (fill, thickness) = if hovered {
+                        (Color::argb(220, 120, 170, 230), 3.0)
+                    } else {
+                        (Color::argb(90, 128, 128, 128), 1.0)
+                    };
                     let line = match axis {
                         Axis::Horizontal => Rectangle::new()
-                            .fill(Color::argb(90, 128, 128, 128))
-                            .width(1.0)
+                            .fill(fill)
+                            .width(thickness)
                             .height(split.height)
-                            .canvas_left(split.x + split.width * f64::from(ratio) - 0.5)
+                            .canvas_left(split.x + split.width * f64::from(ratio) - thickness / 2.0)
                             .canvas_top(split.y),
                         Axis::Vertical => Rectangle::new()
-                            .fill(Color::argb(90, 128, 128, 128))
+                            .fill(fill)
                             .width(split.width)
-                            .height(1.0)
+                            .height(thickness)
                             .canvas_left(split.x)
-                            .canvas_top(split.y + split.height * f64::from(ratio) - 0.5),
+                            .canvas_top(split.y + split.height * f64::from(ratio) - thickness / 2.0),
                     };
                     chrome.push(line.into());
                 }
@@ -1632,7 +1651,10 @@ impl Component for Shell {
             Message::Pressed(info) => self.pointer_pressed(info),
             Message::Moved(info) => self.pointer_moved(info),
             Message::Released(info) => self.pointer_released(info),
-            Message::PointerExit => self.set_link_hover(false),
+            Message::PointerExit => {
+                self.set_link_hover(false);
+                self.hovered_divider = None;
+            }
             Message::PanelPointer { id, x, y } => {
                 self.panel_hover = Some(id);
                 self.panel_pointer = Some((x, y));
@@ -3496,6 +3518,7 @@ impl Shell {
 
     /// Starts a selection, or forwards the press to a tracking application.
     fn pointer_pressed(&mut self, info: PointerEventInfo) {
+        self.divider_reset = false;
         // A press outside the menu dismisses it, as a flyout does; the press
         // itself is not passed on (ADR 052).
         if self.menu_open {
@@ -3527,7 +3550,8 @@ impl Shell {
             return;
         }
 
-        // A divider is grabbed before the panes it separates.
+        // A divider is grabbed before the panes it separates. A second press on
+        // the same divider inside the double-click interval evens it instead.
         if info.is_left_button_pressed {
             let area = PaneRect {
                 x: 0.0,
@@ -3535,10 +3559,31 @@ impl Shell {
                 width: self.panel_size.0,
                 height: self.panel_size.1,
             };
-            if let Some((path, axis, split)) = divider_at(area, &self.splits(), point, 3.0) {
+            if let Some((path, axis, split)) = divider_at(area, &self.splits(), point, layout::DIVIDER_GRAB) {
+                let now = Instant::now();
+                let double = self
+                    .last_divider_press
+                    .as_ref()
+                    .is_some_and(|(at, last)| *last == path && now.duration_since(*at) <= DOUBLE_CLICK);
+                if double {
+                    self.last_divider_press = None;
+                    self.hovered_divider = None;
+                    self.divider_reset = true;
+                    let index = self.tabs.index();
+                    if let Some(tab) = self.tabs.active_mut() {
+                        tab.layout.reset(&path);
+                    }
+                    self.resize_tab(index);
+                    // Ride the divider branch so the release is swallowed.
+                    self.divider = Some((path, axis, split));
+                    return;
+                }
+                self.last_divider_press = Some((now, path.clone()));
+                self.hovered_divider = Some(path.clone());
                 self.divider = Some((path, axis, split));
                 return;
             }
+            self.last_divider_press = None;
         }
 
         let Some((pane_id, rect)) = self.pane_at(point) else {
@@ -3677,14 +3722,34 @@ impl Shell {
         // the terminal.
         if self.panel_press || self.panel_owns(&info) {
             self.set_link_hover(false);
+            self.hovered_divider = None;
             return;
         }
+        // Mark the divider a pointer that is not dragging one is over, so the
+        // handle stays visible while the pointer is in the grab band.
+        if self.divider.is_none() {
+            let point = (info.x - PANE_PADDING_LEFT, info.y);
+            let area = PaneRect {
+                x: 0.0,
+                y: 0.0,
+                width: self.panel_size.0,
+                height: self.panel_size.1,
+            };
+            let hovered = divider_at(area, &self.splits(), point, layout::DIVIDER_GRAB).map(|(path, _, _)| path);
+            self.hovered_divider = hovered;
+        }
         if let Some((path, axis, split)) = self.divider.clone() {
-            self.set_link_hover(false);
             if !info.is_left_button_pressed {
                 self.divider = None;
+                self.divider_reset = false;
+                self.hovered_divider = None;
                 return;
             }
+            if self.divider_reset {
+                return;
+            }
+            self.set_link_hover(false);
+            self.hovered_divider = Some(path.clone());
             let point = (info.x - PANE_PADDING_LEFT, info.y);
             let (origin, extent) = match axis {
                 Axis::Horizontal => (point.0 - split.x, split.width),
@@ -3863,6 +3928,7 @@ impl Shell {
         }
 
         if self.divider.take().is_some() {
+            self.divider_reset = false;
             self.press = None;
             self.press_pane = None;
             return;
@@ -5490,9 +5556,10 @@ mod tests {
         assert!(layout.split(PaneId(0), Axis::Horizontal, PaneId(1)));
         let splits = layout.splits();
 
-        let hit = divider_at(area, &splits, (401.0, 200.0), 3.0);
+        let grab = winter::layout::DIVIDER_GRAB;
+        let hit = divider_at(area, &splits, (400.0 + grab - 1.0, 200.0), grab);
         assert_eq!(hit.map(|(_, axis, _)| axis), Some(Axis::Horizontal));
-        assert!(divider_at(area, &splits, (420.0, 200.0), 3.0).is_none());
+        assert!(divider_at(area, &splits, (400.0 + grab + 1.0, 200.0), grab).is_none());
     }
 
     #[test]

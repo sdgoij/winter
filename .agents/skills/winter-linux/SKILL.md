@@ -177,8 +177,10 @@ above the GL area: painting it on the base widget would hide it under the
 opaque GL surface.
 
 - The pointer maps through `pane_at`, `cell_in` and `pane_scrollbar_rect`; a
-divider within three points is grabbed before a pane, and `held.left` must be
-set on the press (the divider and scrollbar branches run before the normal
+divider within the shared grab band (`winter::layout::DIVIDER_GRAB`) is grabbed
+before a pane, it thickens under the pointer, the cursor becomes
+`col-resize`/`row-resize`, and a double-click evens the split. `held.left` must
+be set on the press (the divider and scrollbar branches run before the normal
 `hold`).
 - The focused pane owns keys, IME, find and the wheel; the wheel falls back to
 the focused pane, and selection stays in `press_pane`.

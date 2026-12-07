@@ -245,6 +245,11 @@ pub(crate) struct Shell {
     tab_drag: Option<usize>,
     /// The split whose divider the pointer is dragging.
     divider: Option<(SplitPath, Axis, NSRect)>,
+    /// A divider double-click is consuming its press-to-release sequence.
+    divider_reset: bool,
+    /// The split whose divider is under the pointer, with its axis, so it can
+    /// paint as a handle and pick the resize cursor.
+    hovered_divider: Option<(SplitPath, Axis)>,
     /// The pane whose scrollbar is being dragged.
     scrollbar_pane: Option<PaneId>,
     /// The cell the pointer is over, so a wheel can be aimed at a program.
@@ -381,6 +386,8 @@ impl Shell {
             press: None,
             tab_drag: None,
             divider: None,
+            divider_reset: false,
+            hovered_divider: None,
             scrollbar_pane: None,
             pointer_cell: None,
             panels: BTreeMap::new(),
@@ -506,6 +513,20 @@ impl Shell {
     /// The active tab's split tree, for the chrome's dividers.
     pub(crate) fn splits(&self) -> Vec<(SplitPath, Axis, Fraction, f32)> {
         self.tabs.active().map_or_else(Vec::new, |tab| tab.layout.splits())
+    }
+
+    /// The split whose divider is under the pointer, for the chrome's handle
+    /// and the resize cursor.
+    pub(crate) fn hovered_divider(&self) -> Option<(SplitPath, Axis)> {
+        self.hovered_divider.clone()
+    }
+
+    /// Marks the divider under `point`, for the resize highlight.
+    fn hover_divider(&mut self, point: (f64, f64)) {
+        let bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(self.size.0, self.size.1));
+        let hovered =
+            chrome::divider_at(bounds, &self.splits(), point, layout::DIVIDER_GRAB).map(|(path, axis, _)| (path, axis));
+        self.hovered_divider = hovered;
     }
 
     /// The panes as the view paints them, with their frames borrowed.
@@ -2297,6 +2318,7 @@ impl Shell {
         button: MouseButton,
         buttons: MouseButtons,
         modifiers: input::Modifiers,
+        click_count: isize,
     ) -> bool {
         // The palette owns the pointer while it shows: a press outside the card
         // dismisses it and goes no further; a press on the card is the card
@@ -2305,6 +2327,7 @@ impl Shell {
             self.close_palette();
             return true;
         }
+        self.divider_reset = false;
 
         if point.1 < STRIP_HEIGHT {
             if button != MouseButton::Left {
@@ -2322,7 +2345,21 @@ impl Shell {
         // A divider is grabbed before the panes it separates.
         if button == MouseButton::Left {
             let bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(self.size.0, self.size.1));
-            if let Some((path, axis, split)) = chrome::divider_at(bounds, &self.splits(), point, 3.0) {
+            if let Some((path, axis, split)) = chrome::divider_at(bounds, &self.splits(), point, layout::DIVIDER_GRAB) {
+                // A second press on the same divider evens it instead.
+                if click_count >= 2 {
+                    self.divider_reset = true;
+                    self.hovered_divider = None;
+                    let index = self.tabs.index();
+                    if let Some(tab) = self.tabs.active_mut() {
+                        tab.layout.reset(&path);
+                    }
+                    self.resize_tab(index);
+                    // Ride the divider branch so the release is swallowed.
+                    self.divider = Some((path, axis, split));
+                    return true;
+                }
+                self.hovered_divider = Some((path.clone(), axis));
                 self.divider = Some((path, axis, split));
                 return true;
             }
@@ -2459,8 +2496,14 @@ impl Shell {
         if let Some((path, axis, split)) = self.divider.clone() {
             if !buttons.left {
                 self.divider = None;
+                self.divider_reset = false;
+                self.hovered_divider = None;
                 return;
             }
+            if self.divider_reset {
+                return;
+            }
+            self.hovered_divider = Some((path.clone(), axis));
             let (origin, extent) = match axis {
                 Axis::Horizontal => (point.0 - split.origin.x, split.size.width),
                 Axis::Vertical => (point.1 - split.origin.y, split.size.height),
@@ -2496,6 +2539,7 @@ impl Shell {
 
         self.hover(point);
         self.hover_link(point);
+        self.hover_divider(point);
         // A press spent on a link withheld itself from the program, so the
         // moves while its button is held are withheld too. A move with the
         // button already up means its release was missed, so the press ends.
@@ -2628,6 +2672,7 @@ impl Shell {
             return;
         }
         if self.divider.take().is_some() {
+            self.divider_reset = false;
             self.press = None;
             self.press_pane = None;
             return;
@@ -2710,6 +2755,7 @@ impl Shell {
         self.hover = None;
         self.hovered_tab = None;
         self.hovered_close = None;
+        self.hovered_divider = None;
         self.link_pointer = false;
     }
 

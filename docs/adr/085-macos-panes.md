@@ -39,8 +39,10 @@ and the focus walk. It names no toolkit.
   first prompt out for the width it keeps.
 - The split, focus and resize actions in the settings file are performed by this
   shell. The menu adds Split Right (⌘D), Split Down (⇧⌘D) and Close Pane (⇧⌘W);
-  ⌘⌥arrows move focus and ⌘⌃arrows resize. A press within three points of a
-  divider drags it, clamped by the tree's ratios.
+  ⌘⌥arrows move focus and ⌘⌃arrows resize. A press within the shared grab band
+  (`winter::layout::DIVIDER_GRAB`) drags a divider, clamped by the tree's ratios;
+  the divider thickens under the pointer, the pointer becomes a resize cursor,
+  and a double-click returns the split to an even share.
 - The wheel, selection, scrollbar, find bar and input method address the pane
   under the pointer, or the focused pane for keys and composition. The focused
   pane drives the tab's title and icon, the strip's colours and the window's

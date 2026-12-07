@@ -30,6 +30,13 @@ pub enum Direction {
 const MIN_RATIO: f32 = 0.1;
 const MAX_RATIO: f32 = 0.9;
 
+/// How far, in DIPs, a pointer may be from a divider and still grab it.
+///
+/// The divider is drawn one DIP wide, so this band is what a pointer actually
+/// aims at. The shells share the value so a divider is equally easy to grab on
+/// every platform.
+pub const DIVIDER_GRAB: f64 = 5.0;
+
 /// A rectangle in fractions of its parent, all in `0.0..=1.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fraction {
@@ -283,6 +290,13 @@ impl Layout {
             1 => second.set_ratio(rest, value),
             _ => false,
         }
+    }
+
+    /// Moves the divider at `path` back to an even share.
+    ///
+    /// Returns `false` when the path does not name a split.
+    pub fn reset(&mut self, path: &[usize]) -> bool {
+        self.set_ratio(path, 0.5)
     }
 }
 
@@ -611,6 +625,22 @@ mod tests {
         // A leaf has no ratio, and 2 is not a child index.
         assert!(!layout.set_ratio(&[0, 0, 0], 0.5));
         assert!(!layout.set_ratio(&[2], 0.5));
+    }
+
+    #[test]
+    fn resetting_a_split_returns_it_to_an_even_share() {
+        let mut layout = Layout::leaf(PaneId(0));
+        layout.split(PaneId(0), Axis::Horizontal, PaneId(1));
+        assert!(layout.resize(PaneId(0), Direction::Right, 0.2));
+        assert!(close(layout.splits()[0].3, 0.7));
+
+        assert!(layout.reset(&[]));
+        assert!(close(layout.splits()[0].3, 0.5));
+        assert!(close(layout.rects()[0].1.width, 0.5));
+        assert!(close(layout.rects()[1].1.width, 0.5));
+
+        // A path that names no split is refused.
+        assert!(!layout.reset(&[9]));
     }
 
     #[test]

@@ -43,8 +43,11 @@ fractions; the find bar is wrapped at the focused pane's rectangle.
 
 - Pointer positions are pane-relative after subtracting `PANE_PADDING_LEFT`;
   `cell_in`, `pane_at` and the scrollbar use the pane's own grid.
-- A divider within three DIPs is grabbed before a pane; dragging updates the
-  tree's ratio and resizes the tab.
+- A divider within the shared grab band (`winter::layout::DIVIDER_GRAB`) is
+  grabbed before a pane; it thickens and brightens under the pointer, the only
+  resize cue WinUI lets a shell show. Dragging updates the tree's ratio and
+  resizes the tab; a second press on the same divider within `DOUBLE_CLICK`
+  (400 ms) returns it to an even split.
 - Split, focus and resize are performed from the settings actions; the focused
   pane supplies the tab title and icon. `WINTER_SPLIT=1` splits the first tab.
 - Ctrl+Shift+W, or the palette's **Close pane** row, closes the focused pane;

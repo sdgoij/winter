@@ -32,8 +32,11 @@ area, and the WinUI swap chain is a grid child under the XAML chrome.
   the bells and the focused pane's border, so the chrome stays visible over the
   content.
 - The split, focus and resize actions in the settings file are performed by both
-  shells. A new pane is spawned at the size its half will fill, so its shell lays
-  out its first prompt once.
+  shells. A divider thickens and brightens under the pointer, GTK shows a resize
+  cursor, and a double-click returns the split to an even share; the highlight is
+  what makes the handle visible on WinUI, which cannot change the cursor. A new
+  pane is spawned at the size its half will fill, so its shell lays out its first
+  prompt once.
 - The pointer, wheel, selection, scrollbar, find bar and input method address the
   pane under the pointer, or the focused pane for keys and find. The focused
   pane drives the tab's title and icon and the strip's colours.

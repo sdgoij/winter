@@ -500,6 +500,8 @@ pub(crate) struct ChromeState<'a> {
     pub(crate) panes: &'a [PanePaint<'a>],
     /// The active tab's split tree, for its dividers.
     pub(crate) splits: &'a [(SplitPath, Axis, Fraction, f32)],
+    /// The split whose divider is under the pointer, painted as a handle.
+    pub(crate) hovered_split: Option<SplitPath>,
     /// Whether to paint the find backdrop and the bells. The Metal path draws
     /// them as layers above its content instead.
     pub(crate) overlays: bool,
@@ -660,25 +662,32 @@ fn draw_dividers(bounds: NSRect, state: &ChromeState<'_>) {
         return;
     }
     let area = pane_rect(bounds);
-    for (_path, axis, fraction, ratio) in state.splits {
+    for (path, axis, fraction, ratio) in state.splits {
         let split = fraction_rect(area, *fraction);
+        // The handle thickens and brightens under the pointer.
+        let hovered = state.hovered_split.as_ref() == Some(path);
+        let (thickness, color) = if hovered {
+            (3.0, (0.47, 0.67, 0.9, 0.9))
+        } else {
+            (1.0, (0.5, 0.5, 0.5, 0.35))
+        };
         let rect = match axis {
             Axis::Horizontal => NSRect::new(
                 NSPoint::new(
-                    split.origin.x + split.size.width * f64::from(*ratio) - 0.5,
+                    split.origin.x + split.size.width * f64::from(*ratio) - thickness / 2.0,
                     split.origin.y,
                 ),
-                NSSize::new(1.0, split.size.height),
+                NSSize::new(thickness, split.size.height),
             ),
             Axis::Vertical => NSRect::new(
                 NSPoint::new(
                     split.origin.x,
-                    split.origin.y + split.size.height * f64::from(*ratio) - 0.5,
+                    split.origin.y + split.size.height * f64::from(*ratio) - thickness / 2.0,
                 ),
-                NSSize::new(split.size.width, 1.0),
+                NSSize::new(split.size.width, thickness),
             ),
         };
-        NSColor::colorWithSRGBRed_green_blue_alpha(0.5, 0.5, 0.5, 0.35).setFill();
+        NSColor::colorWithSRGBRed_green_blue_alpha(color.0, color.1, color.2, color.3).setFill();
         NSBezierPath::fillRect(rect);
     }
 }
@@ -1162,10 +1171,11 @@ mod tests {
         assert!(layout.split(PaneId(0), Axis::Horizontal, PaneId(1)));
         let splits = layout.splits();
 
-        let hit = divider_at(bounds, &splits, (401.0, 200.0), 3.0);
+        let grab = winter::layout::DIVIDER_GRAB;
+        let hit = divider_at(bounds, &splits, (400.0 + grab - 1.0, 200.0), grab);
         assert_eq!(hit.map(|(_, axis, _)| axis), Some(Axis::Horizontal));
-        assert!(divider_at(bounds, &splits, (420.0, 200.0), 3.0).is_none());
-        assert!(divider_at(bounds, &splits, (400.0, 10.0), 3.0).is_none(), "the strip");
+        assert!(divider_at(bounds, &splits, (400.0 + grab + 1.0, 200.0), grab).is_none());
+        assert!(divider_at(bounds, &splits, (400.0, 10.0), grab).is_none(), "the strip");
     }
 
     #[test]
