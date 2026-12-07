@@ -943,6 +943,76 @@ mod tests {
     }
 
     #[test]
+    fn growing_the_height_keeps_the_scrollback() {
+        // The pane adds blank rows below the content when it grows; pulling
+        // the scrollback onto the screen would empty it, and the next repaint
+        // would lose what the user had scrolled past.
+        let output: String = (0..100).map(|line| format!("line {line}\r\n")).collect();
+        let (mut engine, _queue) = engine_with_output(20, 5, output.as_bytes());
+        let history = engine.max_scroll();
+        assert_eq!(history, 96);
+
+        engine.resize(20, 8);
+
+        assert_eq!(engine.max_scroll(), history, "the scrollback shrank on a height grow");
+        assert_eq!(engine.snapshot().document_height, history + 8);
+
+        // The oldest line is still reachable by scrolling to the top.
+        engine.scroll_to_top();
+        let top = engine.snapshot();
+        assert_eq!(top.top, 0);
+        let text: String = top.rows[0].runs.iter().map(|run| run.text.as_str()).collect();
+        assert!(text.starts_with("line 0"), "{text:?}");
+    }
+
+    #[test]
+    fn growing_the_height_pads_below_the_content() {
+        let (mut engine, _queue) = engine_with_output(20, 5, b"one\r\ntwo");
+
+        engine.resize(20, 8);
+
+        let screen = engine.snapshot();
+        assert_eq!(screen.top, 0);
+        let rows: Vec<String> = screen
+            .rows
+            .iter()
+            .map(|row| row.runs.iter().map(|run| run.text.as_str()).collect())
+            .collect();
+        assert!(rows[0].starts_with("one"), "{rows:?}");
+        assert!(rows[1].starts_with("two"), "{rows:?}");
+        assert!(rows[7].trim().is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn a_round_trip_through_a_narrow_pane_keeps_the_page() {
+        // `ls`-style output: lines that fill the pane. A 5x5 pane wraps each
+        // row into sixteen, the history cap drops the oldest, and widening
+        // back must keep the retained rows on the page instead of dumping them
+        // into the scrollback.
+        let output: String = (0..30)
+            .map(|index| format!("L{index:02}-{}\r\n", "x".repeat(75)))
+            .collect();
+        let (mut engine, _queue) = engine_with_output(80, 6, output.as_bytes());
+
+        engine.resize(5, 5);
+        engine.resize(80, 6);
+
+        let screen = engine.snapshot();
+        let text: String = screen
+            .rows
+            .iter()
+            .map(|row| row.runs.iter().map(|run| run.text.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("L29-"), "the newest line is not on the page: {text:?}");
+        assert!(
+            text.lines().next().is_some_and(|row| row.starts_with("L29-")),
+            "the newest line is not at the top of the page: {text:?}"
+        );
+        assert!(engine.max_scroll() > 0, "the scrollback is empty");
+    }
+
+    #[test]
     fn a_pump_with_no_bytes_reports_nothing() {
         let (mut engine, queue) = engine(4, 2);
 

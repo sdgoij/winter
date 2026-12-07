@@ -54,6 +54,12 @@ pub struct LogicalLine {
     cursor_offset: Option<usize>,
     /// The image band of the line's first row, if any.
     image: Option<ImageSlice>,
+    /// The index into `cells` at which each source document row starts.
+    ///
+    /// One entry per row of the document the line joins. `resize` uses it to
+    /// map the top of the page through a rewrap: the old row count is not the
+    /// new row count once the width changes.
+    row_starts: Vec<usize>,
 }
 
 impl LogicalLine {
@@ -70,6 +76,16 @@ impl LogicalLine {
     /// Returns the image band of the line's first row, if any.
     pub const fn image(&self) -> Option<&ImageSlice> {
         self.image.as_ref()
+    }
+
+    /// Returns the number of document rows the line joins.
+    fn row_count(&self) -> usize {
+        self.row_starts.len()
+    }
+
+    /// Returns the cell index at which document row `row` of the line starts.
+    fn row_start(&self, row: usize) -> Option<usize> {
+        self.row_starts.get(row).copied()
     }
 
     /// Returns whether the line holds nothing but blanks with default attributes.
@@ -558,6 +574,7 @@ impl TextBuffer {
         let mut cells: Vec<OutputCell> = Vec::new();
         let mut cursor_offset: Option<usize> = None;
         let mut line_image: Option<ImageSlice> = None;
+        let mut row_starts: Vec<usize> = Vec::new();
 
         for (index, row) in self.document_rows().enumerate() {
             let is_cursor_row = index as i32 == cursor_row;
@@ -575,6 +592,7 @@ impl TextBuffer {
                 line_image = row.image_slice().cloned();
             }
 
+            row_starts.push(cells.len());
             let start = cells.len();
             for column in 0..limit {
                 cells.push(*row.get_cell(column));
@@ -588,6 +606,7 @@ impl TextBuffer {
                     cells: std::mem::take(&mut cells),
                     cursor_offset: cursor_offset.take(),
                     image: line_image.take(),
+                    row_starts: std::mem::take(&mut row_starts),
                 });
             }
         }
@@ -597,6 +616,7 @@ impl TextBuffer {
                 cells,
                 cursor_offset,
                 image: line_image,
+                row_starts,
             });
         }
 
@@ -1207,11 +1227,17 @@ impl TextBuffer {
     ///
     /// Ported from `TextBuffer::Reflow`: logical lines are rewrapped at the new
     /// width, the wrap flags are re-derived, and the cursor is remapped by its
-    /// position within its line rather than by its column. The bottom of the
-    /// document stays at the bottom of the page, so rows that no longer fit move
-    /// into the scrollback and become visible again when the buffer grows. A
-    /// cursor whose line is pushed entirely into the scrollback is clamped to
-    /// the top visible row.
+    /// position within its line rather than by its column.
+    ///
+    /// The page is anchored the way `Terminal::UserResize` places it: its top
+    /// stays where it was unless the text no longer reaches the bottom of the
+    /// new page. Growing the height therefore pads blank rows below the content
+    /// instead of pulling the scrollback onto the screen, and shrinking it moves
+    /// the rows that leave the top of the page into the scrollback. Anchoring
+    /// only on the document's end emptied the scrollback whenever the pane grew,
+    /// and a program that repaints after a resize then erased rows the user had
+    /// already scrolled past. A cursor whose line is pushed entirely into the
+    /// scrollback is clamped to the top visible row.
     pub fn resize(&mut self, new_width: i32, new_height: i32) {
         if new_width <= 0 || new_height <= 0 {
             return;
@@ -1220,6 +1246,10 @@ impl TextBuffer {
             return;
         }
 
+        // The scrollback rows sit above the page, so their count is the page's
+        // top in document rows. `Terminal::UserResize` passes the same value as
+        // `PositionInformation::mutableViewportTop`.
+        let old_top = self.scrollback.len();
         let lines = self.logical_lines();
         // Rows after the last content row are re-derived blank rows, so there is
         // nothing to rewrap there; the cursor's line is kept even when blank.
@@ -1227,14 +1257,22 @@ impl TextBuffer {
             .iter()
             .rposition(|line| !line.is_blank() || line.cursor_offset().is_some())
             .map_or(0, |index| index + 1);
-        let (mut new_rows, cursor) = rewrap_lines(&lines[..used_lines], new_width);
+        let mut rewrap = rewrap_lines(&lines[..used_lines], new_width);
 
-        while new_rows.len() < new_height as usize {
-            new_rows.push(Row::new(new_width));
+        // Map the top of the old page through the rewrap: the old row count is
+        // still the new row count only when the width did not change, and a
+        // narrow rewrap can raise the cap and drop rows before widening joins
+        // them again.
+        let from_last = rewrap.rows.len().saturating_sub(new_height as usize);
+        let mapped_top = map_rewrapped_top(&lines[..used_lines], &rewrap.starts, old_top).unwrap_or(from_last);
+        let visible_start = from_last.max(mapped_top);
+        if rewrap.rows.len() < visible_start + new_height as usize {
+            rewrap
+                .rows
+                .resize_with(visible_start + new_height as usize, || Row::new(new_width));
         }
 
-        let visible_start = new_rows.len() - new_height as usize;
-        let mut scrollback: std::collections::VecDeque<Row> = new_rows.drain(..visible_start).collect();
+        let mut scrollback: std::collections::VecDeque<Row> = rewrap.rows.drain(..visible_start).collect();
         while scrollback.len() > self.scrollback_height.max(0) as usize {
             scrollback.pop_front();
         }
@@ -1243,14 +1281,14 @@ impl TextBuffer {
         self.screen_height = new_height;
         self.buffer_height = new_height + self.scrollback_height;
         self.allocate_rows();
-        for (offset, row) in new_rows.into_iter().enumerate() {
+        for (offset, row) in rewrap.rows.into_iter().enumerate() {
             if let Some(buffered) = self.rows.get_mut(self.scrollback_height as usize + offset) {
                 buffered.row = row;
             }
         }
         self.scrollback = scrollback;
 
-        let (row, column) = cursor.unwrap_or((0, 0));
+        let (row, column) = rewrap.cursor.unwrap_or((0, 0));
         let row = (row - visible_start as i32).clamp(0, new_height - 1);
         let column = column.clamp(0, new_width - 1);
         self.cursor.set_position(row, column);
@@ -2087,19 +2125,33 @@ fn row_content_limit(row: &Row) -> i32 {
     row.measure_right()
 }
 
+/// The result of rewrapping the document's logical lines at a width.
+struct Rewrap {
+    /// The output rows, in document order.
+    rows: Vec<Row>,
+    /// The cursor's `(row, column)` in `rows`, when it survived.
+    cursor: Option<(i32, i32)>,
+    /// For each row in `rows`, the logical line it came from and the cell index
+    /// in that line at which the row starts.
+    starts: Vec<(usize, usize)>,
+}
+
 /// Rewraps logical lines at `width`.
 ///
-/// Returns the new rows and the cursor's `(row, column)` within them. A row is
-/// marked wrapped only when the next cell starts a new row; the last row of a
-/// logical line is an explicit line ending and is left unwrapped.
-fn rewrap_lines(lines: &[LogicalLine], width: i32) -> (Vec<Row>, Option<(i32, i32)>) {
+/// Returns the new rows, the cursor's `(row, column)` within them, and where
+/// each row came from. A row is marked wrapped only when the next cell starts a
+/// new row; the last row of a logical line is an explicit line ending and is
+/// left unwrapped.
+fn rewrap_lines(lines: &[LogicalLine], width: i32) -> Rewrap {
     let width_usize = width as usize;
     let mut rows = Vec::new();
+    let mut starts = Vec::new();
     let mut cursor = None;
 
-    for line in lines {
+    for (line_index, line) in lines.iter().enumerate() {
         let mut first_row = true;
         let mut cells: Vec<OutputCell> = Vec::with_capacity(width_usize);
+        let mut row_start = 0usize;
         for (offset, cell) in line.cells.iter().enumerate() {
             // A wide glyph occupies two columns. Writing its lead in the last
             // column would split the glyph across the row boundary, so the row
@@ -2117,6 +2169,8 @@ fn rewrap_lines(lines: &[LogicalLine], width: i32) -> (Vec<Row>, Option<(i32, i3
                     first_row = false;
                 }
                 rows.push(row);
+                starts.push((line_index, row_start));
+                row_start = offset;
             }
             if line.cursor_offset == Some(offset) {
                 cursor = Some((rows.len() as i32, cells.len() as i32));
@@ -2131,9 +2185,35 @@ fn rewrap_lines(lines: &[LogicalLine], width: i32) -> (Vec<Row>, Option<(i32, i3
             row.set_image_slice(line.image.clone());
         }
         rows.push(row);
+        starts.push((line_index, row_start));
     }
 
-    (rows, cursor)
+    Rewrap { rows, cursor, starts }
+}
+
+/// Maps a document row in the old buffer to the rewrapped output.
+///
+/// `lines` are the old logical lines and `starts` pairs each output row with
+/// its logical line and starting cell. The row is the one that contains the
+/// first cell of the old row's place in its line, which is what upstream's
+/// `TextBuffer::Reflow` records in `PositionInformation::mutableViewportTop`.
+fn map_rewrapped_top(lines: &[LogicalLine], starts: &[(usize, usize)], top: usize) -> Option<usize> {
+    let mut first_row = 0usize;
+    for (line_index, line) in lines.iter().enumerate() {
+        if top < first_row + line.row_count() {
+            let cell = line.row_start(top - first_row)?;
+            // Output rows for a line are contiguous and their starting cells
+            // only grow, so the last row that starts at or before the cell is
+            // the row that holds it.
+            return starts
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(row, &(source, start))| (source == line_index && start <= cell).then_some(row));
+        }
+        first_row += line.row_count();
+    }
+    None
 }
 
 impl Default for TextBuffer {
@@ -3727,6 +3807,124 @@ mod tests {
         assert_eq!(buffer.scrollback_row_text(1).unwrap(), "cd");
         assert_rows(&buffer, &[("ef", true), ("gh", false)]);
         assert_eq!(buffer.cursor().position(), (0, 0));
+    }
+
+    #[test]
+    fn growing_the_height_keeps_the_history_where_it_was() {
+        // A pane that grows vertically must pad the new rows below the content,
+        // not pull scrollback onto the screen: a program that repaints after the
+        // resize would erase rows the user had already scrolled past.
+        let mut buffer = TextBuffer::with_dimensions(6, 3, 4);
+        for line in 0..8 {
+            write_text_at(&mut buffer, 2, 0, &format!("l{line}"));
+            buffer.scroll_region_up(0, 2);
+        }
+        assert_eq!(buffer.scrollback_len(), 4, "the history is full");
+        let history: Vec<String> = (0..buffer.scrollback_len())
+            .map(|index| buffer.scrollback_row_text(index).unwrap().trim_end().to_string())
+            .collect();
+        let content = visible_lines(&buffer);
+
+        buffer.resize(6, 6);
+
+        let after: Vec<String> = (0..buffer.scrollback_len())
+            .map(|index| buffer.scrollback_row_text(index).unwrap().trim_end().to_string())
+            .collect();
+        assert_eq!(after, history, "growing the height changed the scrollback");
+        assert_eq!(visible_lines(&buffer), content, "growing the height moved the text");
+        assert!(
+            buffer.get_row_at_screen_line(5).unwrap().get_text().trim().is_empty(),
+            "the new rows below the page should be blank"
+        );
+    }
+
+    #[test]
+    fn shrinking_the_height_keeps_the_newest_rows_on_the_screen() {
+        let mut buffer = TextBuffer::with_dimensions(6, 4, 8);
+        for line in 0..12 {
+            write_text_at(&mut buffer, 3, 0, &format!("l{line}"));
+            buffer.scroll_region_up(0, 3);
+        }
+        let history = buffer.scrollback_len();
+
+        buffer.resize(6, 2);
+
+        // The rows that left the top of the page belong in the scrollback, and
+        // the newest row stays on the shrunken screen.
+        assert!(buffer.scrollback_len() >= history);
+        assert!(
+            (0..2).any(|row| buffer.get_row_at_screen_line(row).unwrap().get_text().contains("l11")),
+            "the newest row left the screen"
+        );
+    }
+
+    /// The non-blank logical lines of the whole document, oldest first.
+    fn visible_lines(buffer: &TextBuffer) -> Vec<String> {
+        buffer
+            .logical_lines()
+            .iter()
+            .map(|line| line.cells().iter().map(OutputCell::chars).collect::<String>())
+            .filter(|line| !line.trim().is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn a_round_trip_through_a_narrow_pane_keeps_the_page() {
+        // Narrowing rewraps every line into several rows and the history cap
+        // then drops the oldest ones. Widening must map the page top through
+        // that rewrap; using the old row count as the new top moved every
+        // retained row into the scrollback and left the page blank.
+        let mut buffer = TextBuffer::with_dimensions(20, 5, 10);
+        for line in 0..20 {
+            write_text_at(&mut buffer, 4, 0, &format!("l{line:02}-abcdefghij"));
+            buffer.scroll_region_up(0, 4);
+        }
+
+        buffer.resize(5, 5);
+        buffer.resize(20, 5);
+
+        let page: Vec<String> = (0..5)
+            .map(|row| {
+                buffer
+                    .get_row_at_screen_line(row)
+                    .unwrap()
+                    .get_text()
+                    .trim_end()
+                    .to_string()
+            })
+            .filter(|row| !row.is_empty())
+            .collect();
+        assert!(!page.is_empty(), "the page was left blank");
+        // The rows that survived the trip are still on the page, in order.
+        assert_eq!(page.last().map(String::as_str), Some("l19-abcdefghij"), "{page:?}");
+        if page.len() >= 2 {
+            assert_eq!(page[page.len() - 2], "l18-abcdefghij", "{page:?}");
+        }
+    }
+
+    #[test]
+    fn reflow_keeps_every_line_when_the_scrollback_has_room() {
+        let mut buffer = TextBuffer::with_dimensions(20, 5, 300);
+        for line in 0..20 {
+            let text = format!("line{line:02}-abcdefghij");
+            write_text_at(&mut buffer, 4, 0, &text);
+            buffer.scroll_region_up(0, 4);
+        }
+
+        let expected: Vec<String> = (0..20).map(|line| format!("line{line:02}-abcdefghij")).collect();
+        assert_eq!(visible_lines(&buffer), expected, "before any resize");
+
+        for (width, height) in [(10, 5), (5, 8), (20, 5), (3, 5), (30, 5), (20, 5), (12, 3), (20, 12)] {
+            buffer.resize(width, height);
+            assert_eq!(visible_lines(&buffer), expected, "content changed at {width}x{height}");
+        }
+
+        for step in 0..200 {
+            let width = 20 + (step % 11);
+            let height = 3 + (step % 9);
+            buffer.resize(width, height);
+            assert_eq!(visible_lines(&buffer), expected, "content changed at step {step}");
+        }
     }
 }
 
