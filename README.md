@@ -54,6 +54,27 @@ The workspace suite passes and clippy is clean at `-D warnings`; CI runs
 fourteen-phase plan, the milestone table, and the next module are in
 [`docs/plan.md`](docs/plan.md).
 
+## Embedding
+
+The terminal is usable without a window. [`crates/winter`](crates/winter) exposes
+[`embed::Engine`](crates/winter/src/embed/engine.rs): the `Control`, the viewport
+and the grid size over any [`Connection`](crates/winter/src/term_connection.rs) —
+a `Session` pty, or a `Queue` the host feeds. `Engine::snapshot` returns a
+toolkit-free `grid::Screen` that a host paints with its own text stack, and the
+engine carries the scroll, selection, search, link, vi and input facts a panel
+needs (ADR 105). With the `render` feature,
+[`embed::Surface`](crates/winter/src/embed/surface.rs) adds the renderer and its
+pixels for a host that wants a frame instead of cells. An embedding can build
+with `default-features = false` and leave the renderer, the settings file and
+the pty out.
+
+[Zed's `feature/winter` fork](https://github.com/sdgoij/zed/tree/feature/winter)
+embeds the engine that way: its terminal panels hand it a Winter `Session` and
+paint the snapshot's cells with GPUI. The port and the embedding gaps it drove —
+the engine/renderer split, scrollback height, focus reporting, terminal events,
+the connection's exit status — are described in
+[`DESIGN-winter.md`](https://github.com/sdgoij/zed/blob/feature/winter/crates/terminal/DESIGN-winter.md).
+
 ## Configuration
 
 `crates/settings` reads `%APPDATA%\winter\settings.toml` on Windows and
