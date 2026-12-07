@@ -6,24 +6,22 @@
 //! set-parent messages a window host would use. A pty has no window, so only
 //! resize and clear do anything.
 //!
-//! Upstream runs this on a thread of its own. The in-process host reads what is
-//! available at the top of each driver-loop iteration, which is enough because
-//! a resize is followed by new output.
+//! Upstream reads this on a thread of its own. Here a [`PipeReader`] reads the
+//! pipe on a thread and queues the bytes, and this pump frames and applies them
+//! on the host thread, so the loop can wait on the reader's event instead of
+//! polling (ADR 104).
 //!
 //! Windows only, behind the `conhost` feature (ADR 097).
 
 use std::fs::File;
-use std::io::Read;
-use std::os::windows::io::AsRawHandle;
-use std::ptr;
 
 use types::Viewport;
 use types::{InputRecord, WindowSizeEventRecord};
 use utils::Size;
-use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
 use crate::console_io::ConsoleIo;
-use crate::console_loop::SignalSource;
+use crate::console_loop::{SignalSource, WaitHandle};
+use crate::pipe_reader::{PipeRead, PipeReader};
 
 /// `PtySignal::ResizeWindow`.
 const SIGNAL_RESIZE_WINDOW: u16 = 8;
@@ -32,46 +30,33 @@ const SIGNAL_CLEAR_BUFFER: u16 = 2;
 
 /// Reads and applies the terminal's signal messages.
 pub struct SignalPump {
-    signal: File,
+    signal: PipeReader,
     /// Bytes of a message that has not arrived yet.
     pending: Vec<u8>,
 }
 
 impl SignalPump {
     /// Creates a pump reading `signal`.
-    pub fn new(signal: File) -> Self {
-        Self {
-            signal,
+    pub fn new(signal: File) -> std::io::Result<Self> {
+        Ok(Self {
+            signal: PipeReader::spawn(signal)?,
             pending: Vec::new(),
-        }
+        })
     }
 
-    /// Reads whatever the pipe holds and applies every complete message.
+    /// Drains whatever the pipe holds and applies every complete message.
     ///
     /// Returns `false` once the pipe has closed.
     fn pump_available(&mut self, io: &mut ConsoleIo<'_>) -> bool {
-        let mut available = 0u32;
-        // SAFETY: the handle is live for the pump's life, and only the available
-        // byte count is requested.
-        let peeked = unsafe {
-            PeekNamedPipe(
-                self.signal.as_raw_handle(),
-                ptr::null_mut(),
-                0,
-                ptr::null_mut(),
-                &mut available,
-                ptr::null_mut(),
-            )
-        };
-        if peeked == 0 {
-            return false;
-        }
-
-        if available > 0 {
-            let mut buffer = vec![0u8; available as usize];
-            match self.signal.read(&mut buffer) {
-                Ok(0) | Err(_) => return false,
-                Ok(read) => self.pending.extend_from_slice(&buffer[..read]),
+        let mut closed = false;
+        loop {
+            match self.signal.poll() {
+                PipeRead::Bytes(bytes) => self.pending.extend_from_slice(&bytes),
+                PipeRead::Closed => {
+                    closed = true;
+                    break;
+                }
+                PipeRead::Empty => break,
             }
         }
 
@@ -90,7 +75,7 @@ impl SignalPump {
             }
         }
 
-        true
+        !closed
     }
 
     /// Takes one complete message, or `None` when the buffer is short.
@@ -133,6 +118,10 @@ fn next_message(pending: &mut Vec<u8>) -> Option<(u16, Vec<u8>)> {
 }
 
 impl SignalSource for SignalPump {
+    fn wake(&self) -> Option<WaitHandle> {
+        Some(WaitHandle::new(self.signal.event()))
+    }
+
     fn pump(&mut self, io: &mut ConsoleIo<'_>) -> bool {
         self.pump_available(io)
     }

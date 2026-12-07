@@ -57,6 +57,8 @@
 //! - [`interact`] — `ConsoleInteractDispatch`, the input parser's host side
 //! - [`input_pump`] — `InputPump`, which feeds the pty's input pipe to the input
 //!   state machine while a read is queued
+//! - [`pipe_reader`] — `PipeReader`, a pty pipe read on a thread of its own, so
+//!   the loop can wait on an event instead of polling it (Windows, `conhost`)
 //! - [`signal_pump`] — `SignalPump`, which applies the pty's out-of-band signal
 //!   messages (resize and clear) (Windows, `conhost`)
 //! - [`console_defaults`] — the default settings, factory and IO providers the
@@ -126,6 +128,9 @@ pub mod interact;
 #[cfg(all(windows, feature = "conhost"))]
 #[allow(unsafe_code)]
 pub mod paint_loop;
+#[cfg(all(windows, feature = "conhost"))]
+#[allow(unsafe_code)]
+pub mod pipe_reader;
 #[cfg(unix)]
 #[allow(unsafe_code)]
 mod posix_pty;

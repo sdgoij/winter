@@ -1,6 +1,7 @@
 # ADR 100 — The driver read runs on its own thread
 
-- Status: Accepted; amended by ADR 104 (the loop polls every pass, not only while a read is queued)
+- Status: Accepted; amended by ADR 104 (the loop waits on events; the driver read
+  stays on this thread)
 - Date: 2026-12-04
 - Related: `crates/server/src/driver_reader.rs`,
   `crates/server/src/console_loop.rs`, `crates/server/src/input_pump.rs`,
@@ -55,7 +56,9 @@ Upstream never has this shape. Its IO loop blocks in `ReadIo` while
 - **Overlapped `ReadIo` plus `WaitForMultipleObjects` on the driver event and the
   pty.** One thread, but every driver ioctl must then use `OVERLAPPED`, and the
   pending request has to survive across loop iterations. More surface for the
-  same result.
+  same result. ADR 104's amendment reaches the same wait without overlapped
+  ioctls: this thread sets an auto-reset event when it queues a request, and the
+  loop waits on that alongside the pty's pipe events.
 - **Move the console state to `Arc<Mutex<…>>` and run `InputPump` on a thread.**
   That is upstream's shape, but it touches every host module for no gain over
   moving the read, which touches one.

@@ -949,6 +949,18 @@ fn run_in_process_host(
     }
     // SAFETY: a fresh handle this process owns.
     let _input_event = unsafe { OwnedHandle::from_raw_handle(input_event) };
+
+    // The input parser and the read path share this state, so a cooked read can
+    // echo to the active screen. The pumps start before the client attaches, so
+    // a failure to start a pipe reader ends the session before it begins.
+    let state = Rc::new(RefCell::new(ConsoleState::default()));
+    let (Ok(mut input_pump), Ok(mut signal_pump)) =
+        (InputPump::new(vt_input, Rc::clone(&state)), SignalPump::new(signal))
+    else {
+        let _ = ready.send(false);
+        return;
+    };
+
     let _ = device.set_server_information(&CdIoServerInformation {
         input_available_event: input_event,
     });
@@ -974,10 +986,6 @@ fn run_in_process_host(
     let _ = args.parse_commandline();
     // `--ambiguousIsWide` is conhost's process-wide width setting.
     types::codepoint_width::set_ambiguous_is_wide(args.ambiguous_is_wide());
-
-    // The input parser and the read path share this state, so a cooked read can
-    // echo to the active screen.
-    let state = Rc::new(RefCell::new(ConsoleState::default()));
 
     // The sorter's entries are bound to the host routines here, the way
     // upstream's `s_ConsoleDispatchTable` names a `Server*` dispatcher per row.
@@ -1010,8 +1018,6 @@ fn run_in_process_host(
     };
     let mut table = ApiTable::new(&mut api);
     let mut paint = VtPaint::new(vt_output);
-    let mut input_pump = InputPump::new(vt_input, Rc::clone(&state));
-    let mut signal_pump = SignalPump::new(signal);
 
     let _ = run_with_driver(
         &device,

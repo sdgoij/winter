@@ -1,8 +1,8 @@
 # ADR 104 — Signal the input event, so a client waiting on its stdin handle wakes
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-07 (the poll is replaced by an event-driven wait)
 - Date: 2026-12-06
-- Related: `crates/server/src/{console_io,console_loop,input_pump}.rs`,
+- Related: `crates/server/src/{console_io,console_loop,input_pump,signal_pump,pipe_reader}.rs`,
   `crates/server/tests/input_handle.rs`, ADR 097, ADR 100
 
 ## Context
@@ -45,22 +45,21 @@ not invent its own.
 - A client that waits on its stdin handle wakes on input with no read queued:
   `ssh git@github.com` reaches the GitHub banner and `Connection to
   github.com closed.`, matching the real-conhost control.
-- **Tradeoff — the loop now polls the driver every millisecond while idle.** The
-  pump has to run to notice a keystroke, and nothing on the driver wakes the
-  loop for a client that is only waiting on its handle. This is the 1 ms cadence
-  the pump already had while a read was queued, now paid continuously, so an
-  idle session's CPU use is a little higher than before. It is bounded and small
-  (a `PeekNamedPipe`, a buffer check and a driver poll that returns `Timeout`),
-  but it is why an event-driven wake is the intended follow-up below.
+- **The loop polled the driver every millisecond while idle, at first.** The
+  pump had to run to notice a keystroke, and nothing on the driver woke the loop
+  for a client that is only waiting on its handle. The amendment below removes
+  that: the loop now blocks on events and runs only when a pipe or the driver has
+  something.
 - The signal is level-triggered on "buffer not empty": while records remain it is
   re-set each pass. A client that reads on notification drains the buffer, so the
   extra sets stop; a client that ignores them would be woken repeatedly.
 
 ## Alternatives considered
 
-- **Event-driven wake (deferred; the intended follow-up for a future feature
-  release).** Do not poll unconditionally. Have the pump wait on the pty input
-  pipe (overlapped `ReadFile` with a completion event) and have the IO loop
+- **Event-driven wake (implemented 2026-12-07 by the amendment below, with
+  reader threads rather than the overlapped reads suggested here).** Do not poll
+  unconditionally. Have the pump wait on the pty input pipe (overlapped
+  `ReadFile` with a completion event) and have the IO loop
   `WaitForMultipleObjects` over the driver-read event, the pty input event and
   the signal pipe. The loop then blocks until one is ready: a keystroke sets the
   pty event, the pump turns it into a record and sets the input event, and no
@@ -78,3 +77,38 @@ not invent its own.
   shape).** Touches every host module (ADR 100 rejected it once) and does not by
   itself remove the loop's wait; the event-driven option is the smaller step from
   here.
+
+## Amendment — event-driven wake (2026-12-07)
+
+The deferred follow-up is implemented: the loop no longer polls. It blocks in
+`WaitForMultipleObjects` over the events its sources expose and runs only when
+one is signaled, so no timer runs while the session is idle.
+
+The mechanism is not the overlapped `ReadFile` suggested above. The pty's input
+and signal pipes come from `CreatePipe`, whose handles are synchronous and not
+overlapped-capable, and the input handle is the one the inbox
+`CreatePseudoConsole` fallback also consumes. Making it overlapped would touch
+the fallback and force named-pipe plumbing. Instead:
+
+- `pipe_reader::PipeReader` reads one pipe on a thread of its own, blocks in
+  `ReadFile`, queues the raw bytes and sets an auto-reset event. Only bytes cross
+  the thread boundary; the queue holds them until the host thread drains them,
+  and all console state stays on the host thread.
+- `InputPump` and `SignalPump` drain the queue and expose the reader's event;
+  `DriverReader` sets its own auto-reset event when it queues a request.
+- `run_with_driver` builds the handle array from the three sources, waits on it,
+  then drains signal, then input, fronts the driver with a non-blocking poll and
+  paints when the wake was not a request (the cooked-read echo or a resize). A
+  source with no event — the single-threaded `run` path and the test doubles —
+  keeps its blocking `receive(None)`, so its behaviour is unchanged.
+
+Consequences:
+
+- An idle session runs no timer. It uses three reader threads — the driver's, the
+  input pipe's and the signal pipe's — which matches the shape upstream gets from
+  `VtInputThread`, `PtySignalInputThread` and the driver read.
+- Console state stays on the host thread, so ADR 100's rejected `Arc<Mutex<…>>`
+  reshape is still avoided.
+- The input-available signal is unchanged: it is still set on every wake with a
+  non-empty buffer, and after each served request and VT reply. A source that
+  reports its pipe closed ends the loop, as before.
