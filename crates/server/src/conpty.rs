@@ -792,7 +792,7 @@ fn inbox_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Con
 fn create_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Console> {
     #[cfg(feature = "conhost")]
     if std::env::var_os("WINTER_INBOX_CONPTY").is_none()
-        && let Some(console) = in_process_console(input, output)?
+        && let Some(console) = in_process_console(size, input, output)?
     {
         return Ok(console);
     }
@@ -805,7 +805,7 @@ fn create_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Co
 /// register its input event before the client attaches, so this waits for the
 /// thread to say it is ready.
 #[cfg(feature = "conhost")]
-fn in_process_console(input: HANDLE, output: HANDLE) -> io::Result<Option<Console>> {
+fn in_process_console(size: PtySize, input: HANDLE, output: HANDLE) -> io::Result<Option<Console>> {
     let server = open_console_device("\\Device\\ConDrv\\Server", GENERIC_ALL, null_mut(), true, 0)?;
     let reference = match open_console_device(
         "\\Reference",
@@ -858,8 +858,17 @@ fn in_process_console(input: HANDLE, output: HANDLE) -> io::Result<Option<Consol
     let signal_host = ThreadHandle(signal_host);
     let thread = match std::thread::Builder::new()
         .name("winter-conhost".into())
-        .spawn(move || run_in_process_host(server, input_copy, output_copy, signal_host, ready_tx, host_attached))
-    {
+        .spawn(move || {
+            run_in_process_host(
+                server,
+                input_copy,
+                output_copy,
+                signal_host,
+                size,
+                ready_tx,
+                host_attached,
+            )
+        }) {
         Ok(thread) => thread,
         Err(_) => {
             close(reference);
@@ -898,6 +907,7 @@ fn run_in_process_host(
     input: ThreadHandle,
     output: ThreadHandle,
     signal: ThreadHandle,
+    size: PtySize,
     ready: std::sync::mpsc::Sender<bool>,
     attached: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
 ) {
@@ -953,6 +963,14 @@ fn run_in_process_host(
     let mut screen_buffers = NoScreenBuffers;
     let mut io_host = NoIoHost;
     let mut args = ConsoleArguments::new("", vt_in, vt_out);
+    // The client's startup information names its own default window, so the
+    // console the client attaches to must be told the pty's size instead: the
+    // host paints the first frame at the window size, before any resize can
+    // reach the terminal.
+    args.set_size(
+        i16::try_from(size.cols).unwrap_or(i16::MAX),
+        i16::try_from(size.rows).unwrap_or(i16::MAX),
+    );
     let _ = args.parse_commandline();
     // `--ambiguousIsWide` is conhost's process-wide width setting.
     types::codepoint_width::set_ambiguous_is_wide(args.ambiguous_is_wide());

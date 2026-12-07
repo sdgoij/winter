@@ -357,4 +357,33 @@ mod tests {
 
         assert_eq!(settings.launch_face_name(), "Consolas");
     }
+
+    #[test]
+    fn the_pty_size_outranks_the_clients_startup_information() {
+        // A pty client that names no size leaves its startup information at the
+        // client's own default window. The console must be the size the pty was
+        // created with instead, because the host paints its first frame at the
+        // window size before any resize can reach the terminal.
+        let mut startup = Settings::new();
+        startup.set_screen_buffer_size(Size::new(120, 30));
+        startup.set_window_size(Size::new(120, 30));
+
+        let mut launch = launch("");
+        launch.set_size(80, 24);
+
+        let mut settings = Settings::new();
+        let mut title = "Console".to_string();
+        set_up_console_settings(
+            &mut settings,
+            &startup,
+            &launch,
+            false,
+            true,
+            &mut RecordingSource::default(),
+            &mut title,
+        );
+
+        assert_eq!(settings.window_size(), Size::new(80, 24));
+        assert_eq!(settings.screen_buffer_size(), Size::new(80, 24));
+    }
 }

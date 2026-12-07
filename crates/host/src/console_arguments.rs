@@ -331,6 +331,17 @@ impl ConsoleArguments {
         self.height
     }
 
+    /// Sets the initial window size, as `--width`/`--height` would.
+    ///
+    /// A pty host creates its console before the client connects, so the size
+    /// the pty was asked for has to reach the console through the launch
+    /// arguments: the client's own startup information would otherwise name its
+    /// default, and the first paint would exceed the terminal's window.
+    pub fn set_size(&mut self, width: i16, height: i16) {
+        self.width = width;
+        self.height = height;
+    }
+
     /// `GetInheritCursor`.
     pub const fn inherit_cursor(&self) -> bool {
         self.inherit_cursor
