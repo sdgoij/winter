@@ -32,6 +32,12 @@ to the pty input never reaches the child, while CSI and OSC responses do.
   (`CSI 0;0;<byte>;1;0;1 _`). ConPTY turns those records into key events, and a
   client reading its input receives the bytes. Every other write is unchanged;
   a Unix pty passes the APC through untouched.
+- A host that cannot paint the images turns the protocol off with
+  `AdaptDispatch::set_graphics_supported`. A renderer-free `Engine` has no way
+  to deliver an image band to its painter, so it starts with the protocol off
+  and drops every kitty APC, including the support query; `Surface` turns it on
+  because its renderer paints the bands. A client then falls back to characters
+  instead of painting into a terminal that would never show it.
 - The paint path, chunking, zlib, RGB/RGBA and deletion are unchanged from ADR
   054 and ADR 057.
 
@@ -48,6 +54,8 @@ to the pty input never reaches the child, while CSI and OSC responses do.
 - Animation, Unicode placeholders, `a=t`, `a=p`, PNG payloads and z-index remain
   unimplemented; a feature query names them unsupported instead of claiming
   them.
+- An embedding that can paint images must say so; until the grid snapshot can
+  carry a band, an `Engine` host cannot, so the protocol stays off there.
 
 ## Alternatives considered
 
