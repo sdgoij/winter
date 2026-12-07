@@ -1322,20 +1322,38 @@ impl TextBuffer {
             return;
         }
         if top == 0 && bottom == self.screen_height - 1 {
-            // The reverse of the full-page scroll up: the origin moves back
-            // one slot and the revealed top row is blanked. The old bottom
-            // row lands in the first spare slot and is cleared there.
-            self.rows.rotate_start_backward();
-            if self.scrollback_height > 0
-                && let Some(row) = self.rows.get_mut(0)
-            {
-                row.row.blank();
-            }
-        } else {
-            for row in (top + 1..=bottom).rev() {
-                self.copy_row(row, row - 1);
-            }
+            self.scroll_page_down();
+            return;
         }
+
+        for row in (top + 1..=bottom).rev() {
+            self.copy_row(row, row - 1);
+        }
+        let blank = OutputCell::from_char(' ');
+        self.fill_rect(top, 0, top, self.screen_width - 1, &blank);
+        if let Some(row) = self.get_row_at_screen_line_mut(top) {
+            row.reset_scroll_metadata();
+        }
+        self.mutation_id += 1;
+    }
+
+    /// Scrolls the whole page down one row: a blank appears above and the row
+    /// that was at the bottom is dropped.
+    ///
+    /// Unlike a scroll up, no row leaves the top of the screen, so nothing
+    /// enters the history and the count a painter reads stays put.
+    fn scroll_page_down(&mut self) {
+        // The reverse of [`Self::scroll_page_up`]: the origin moves back one
+        // slot and the revealed top row is blanked. The old bottom row lands in
+        // the first spare slot and is cleared there.
+        self.rows.rotate_start_backward();
+        if self.scrollback_height > 0
+            && let Some(row) = self.rows.get_mut(0)
+        {
+            row.row.blank();
+        }
+
+        let top = 0;
         let blank = OutputCell::from_char(' ');
         self.fill_rect(top, 0, top, self.screen_width - 1, &blank);
         if let Some(row) = self.get_row_at_screen_line_mut(top) {
@@ -2078,26 +2096,10 @@ impl TextBuffer {
     }
 
     fn scroll_one_row_down(&mut self) {
-        // Remove the bottom row
-        self.rows.pop_front();
-
-        // Add a new row at the top
-        let new_row = Row::new(self.screen_width);
-        self.rows.push_front(BufferedRow::new(new_row, 0));
-
-        self.rebuild_screen_line_index();
-    }
-
-    fn rebuild_screen_line_index(&mut self) {
-        self.screen_line_index.clear();
-        for i in 0..self.screen_height {
-            let buffer_idx = i + self.scrollback_height;
-            if let Some(_row) = self.rows.get(i as usize) {
-                let _abs_idx = (self.rows.start + i as usize) % self.rows.data.len();
-                self.screen_line_index
-                    .insert(i, (buffer_idx as usize) % self.buffer_height as usize);
-            }
-        }
+        // The mirror of `scroll_one_row_up`: content moves down and a blank
+        // appears above. Nothing leaves the top, so the history and its count
+        // are untouched.
+        self.scroll_page_down();
     }
 
     fn get_buffer_row_mut_at_screen(&mut self, screen_row: i32, _screen_col: i32) -> Option<&mut BufferedRow> {
@@ -2374,6 +2376,22 @@ mod tests {
         assert_eq!(buffer.scrollback_row_text(0).as_deref().map(str::trim_end), Some("ab"));
         assert_eq!(buffer.get_row_at_screen_line(0).unwrap().get_text().trim_end(), "cd");
         assert!(!buffer.get_row_at_screen_line(1).unwrap().contains_text());
+    }
+
+    #[test]
+    fn a_plain_line_scroll_down_moves_the_rows_and_keeps_the_history() {
+        // The mirror of the scroll up: content moves down, the bottom row is
+        // dropped, and nothing enters the history or the painter's count.
+        let mut buffer = TextBuffer::with_dimensions(4, 2, 4);
+        write_text_at(&mut buffer, 0, 0, "ab");
+        write_text_at(&mut buffer, 1, 0, "cd");
+
+        buffer.scroll_one_row_down();
+
+        assert_eq!(buffer.scrolled_rows(), 0, "a scroll down does not touch the count");
+        assert_eq!(buffer.scrollback_len(), 0, "nothing enters the history");
+        assert!(!buffer.get_row_at_screen_line(0).unwrap().contains_text());
+        assert_eq!(buffer.get_row_at_screen_line(1).unwrap().get_text().trim_end(), "ab");
     }
 
     #[test]
