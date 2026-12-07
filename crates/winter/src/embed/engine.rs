@@ -62,8 +62,14 @@ impl Engine {
         rows: i32,
         scrollback_height: i32,
     ) -> Self {
+        let mut control = Control::new_with_scrollback(connection, (columns, rows), scrollback_height);
+        // The snapshot carries cells, not image bands, so a host cannot paint
+        // what the kitty graphics protocol would deliver. Ignore it, including
+        // its capability query, and let the client fall back to characters
+        // (ADR 095). `Surface` turns it back on because its renderer can paint.
+        control.set_graphics_supported(false);
         Self {
-            control: Control::new_with_scrollback(connection, (columns, rows), scrollback_height),
+            control,
             view: View::new(),
             size: (columns, rows),
             sides: input::ModifierSides::default(),
@@ -1267,5 +1273,23 @@ mod tests {
         engine.select_word_at((0, 0));
 
         assert_eq!(engine.take_events(now), [TerminalEvent::SelectionsChanged]);
+    }
+
+    #[test]
+    fn an_engine_does_not_answer_the_kitty_support_query() {
+        // The snapshot carries cells, not image bands, so an engine cannot paint
+        // what the protocol delivers. A client keys on the support reply before
+        // the device attributes, so the query must go unanswered and it must fall
+        // back to characters (ADR 095).
+        let (mut engine, queue) = engine(40, 10);
+        queue.feed(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
+        assert!(engine.pump());
+
+        let written = String::from_utf8_lossy(&queue.written()).into_owned();
+        assert!(!written.contains("OK"), "written: {written:?}");
+        assert!(!written.contains("ENOTSUP"), "written: {written:?}");
+        // The device-attributes reply still goes out, so the probe completes.
+        assert!(written.starts_with("\x1b[?"), "written: {written:?}");
+        assert!(written.ends_with('c'), "written: {written:?}");
     }
 }

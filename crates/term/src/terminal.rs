@@ -88,6 +88,16 @@ impl Terminal {
         self.dispatch_mut().set_optional_features(features);
     }
 
+    /// Tells the terminal whether the host paints the images the kitty graphics
+    /// protocol carries.
+    ///
+    /// A host with no renderer turns this off, so the protocol is ignored
+    /// entirely — including its capability query — and a client falls back to
+    /// characters (ADR 095).
+    pub fn set_graphics_supported(&mut self, supported: bool) {
+        self.dispatch_mut().set_graphics_supported(supported);
+    }
+
     /// Translates a mouse event into the bytes to write to the pty.
     ///
     /// `Some("")` means the event was consumed without producing bytes, as a

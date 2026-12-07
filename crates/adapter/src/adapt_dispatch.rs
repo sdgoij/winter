@@ -226,6 +226,12 @@ pub struct AdaptDispatch {
     unknown_sequences: usize,
     /// The kitty graphics protocol's images and chunk state (ADR 054).
     kitty: KittyGraphics,
+    /// Whether the host can paint the images the kitty protocol carries.
+    ///
+    /// A renderer-free host has no way to draw a band, so it must not answer the
+    /// protocol's capability query: a client keys on that reply to decide
+    /// between images and a character-only fallback (ADR 095).
+    graphics_supported: bool,
 }
 
 /// A MIDI note requested by DECPS.
@@ -446,7 +452,18 @@ impl AdaptDispatch {
             pending_notifications: Vec::new(),
             unknown_sequences: 0,
             kitty: KittyGraphics::new(),
+            graphics_supported: true,
         }
+    }
+
+    /// Tells the adapter whether the host paints the images the kitty protocol
+    /// carries.
+    ///
+    /// With this off, every kitty APC is dropped, including the capability
+    /// query, so a client falls back to a character-only renderer instead of
+    /// painting into a terminal that would never show it.
+    pub fn set_graphics_supported(&mut self, supported: bool) {
+        self.graphics_supported = supported;
     }
 
     /// Initializes the default tab stops for a buffer `width` wide.
@@ -2942,7 +2959,7 @@ impl ITermDispatch for AdaptDispatch {
     /// The one protocol this port carries over APC is the kitty graphics
     /// protocol, whose control data begins with `G` (ADR 054).
     fn apc(&mut self, apc: &[u8]) {
-        if apc.first() != Some(&b'G') {
+        if apc.first() != Some(&b'G') || !self.graphics_supported {
             return;
         }
         let buffer = self.page_manager.active_page().buffer();

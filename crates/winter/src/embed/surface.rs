@@ -75,7 +75,10 @@ impl Surface {
         } = setup;
 
         let cell = settings.font.cell_size;
-        let engine = Engine::new(connection, columns, rows);
+        let mut engine = Engine::new(connection, columns, rows);
+        // The renderer paints the buffer's image bands, so this host can honour
+        // the kitty graphics protocol that a renderer-free engine declines.
+        engine.control.set_graphics_supported(true);
 
         let shared = SharedBackend::new(SoftwareBackend::with_rasterizer(rasterizer));
         let mut atlas = AtlasEngine::with_settings(settings, Box::new(shared.clone()));

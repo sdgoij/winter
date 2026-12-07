@@ -354,6 +354,16 @@ impl Control {
         self.terminal.set_alternate_scroll(enabled);
     }
 
+    /// Tells the terminal whether the host paints the images the kitty graphics
+    /// protocol carries.
+    ///
+    /// With this off the protocol is ignored, including its capability query, so
+    /// a client falls back to characters rather than painting into a terminal
+    /// that would never show it (ADR 095).
+    pub fn set_graphics_supported(&mut self, supported: bool) {
+        self.terminal.set_graphics_supported(supported);
+    }
+
     /// Drops the history and lifts the cursor's line to the top of the screen.
     pub fn clear_saved_screen(&mut self) {
         let buffer = self.terminal.page_manager_mut().active_page().buffer();
