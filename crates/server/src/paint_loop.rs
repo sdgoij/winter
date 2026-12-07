@@ -190,6 +190,20 @@ impl VtPaint {
             self.invalid.invalidate_cursor();
         }
 
+        // A wrapped row is only a line's first half because the row below
+        // continues it, and the terminal learns the wrap from the character that
+        // wraps out of this row. When the row diff paints the first half but
+        // skips the continuation, the auto-wrap never happens and the row loses
+        // its flag, so a later resize cannot rejoin the halves. Paint the
+        // continuation with it, and follow a chain of wrapped rows.
+        for row in 0..height.saturating_sub(1) {
+            if self.invalid.is_invalid(row as usize)
+                && self.rows.get(row as usize).is_some_and(|snapshot| snapshot.wrapped)
+            {
+                self.invalid.invalidate((row + 1) as usize);
+            }
+        }
+
         let painted_rows = self.invalid.rows_invalid();
         if painted_rows {
             for row in 0..height {
@@ -553,6 +567,41 @@ mod tests {
         // it on the terminal's screen.
         assert!(text.contains("\x1b[1S"), "frame was {text:?}");
         assert!(text.contains("\x1b[8;1;6t"), "frame was {text:?}");
+    }
+
+    #[test]
+    fn a_wrapped_row_repaints_its_continuation() {
+        let mut screen = ScreenInformation::new(5, 2, 0, TextAttribute::new(), TextAttribute::new());
+        {
+            let buffer = screen.text_buffer_mut();
+            buffer.cursor_mut().set_position(0, 0);
+            buffer.write_string("abcde");
+            buffer.cursor_mut().set_position(1, 0);
+            buffer.write_string("ZZ");
+            // The first row continues into the second.
+            buffer.get_row_at_screen_line_mut(0).unwrap().set_wrap(true);
+        }
+
+        let mut paint = VtPaint::new(std::io::sink());
+        let _ = paint.render(&screen);
+
+        // Replace only the wrapped row; the continuation row is unchanged.
+        {
+            let buffer = screen.text_buffer_mut();
+            buffer.cursor_mut().set_position(0, 0);
+            buffer.write_string("ABCDE");
+            buffer.get_row_at_screen_line_mut(0).unwrap().set_wrap(true);
+        }
+
+        let frame = paint.render(&screen);
+        let text = String::from_utf8(frame).expect("the frame is UTF-8");
+
+        // The continuation must be painted with the wrapped row: the terminal
+        // only learns the wrap from the character that wraps out of the first
+        // row, so a skipped continuation leaves the first row unwrapped and a
+        // later resize cannot rejoin the halves.
+        assert!(text.contains("ABCDE"), "frame was {text:?}");
+        assert!(text.contains("ZZ"), "the continuation was skipped: {text:?}");
     }
 
     #[test]

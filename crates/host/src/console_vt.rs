@@ -380,6 +380,12 @@ impl ConsoleVtDispatch {
         if let Some(delayed) = screen.text_buffer().cursor().delayed_eol_wrap() {
             screen.text_buffer_mut().cursor_mut().reset_delayed_eol_wrap();
             if self.auto_wrap && delayed == (row, column) {
+                // The row is full and this character continues it, so the two
+                // rows are one logical line. Without the flag a reflow treats
+                // them as separate lines and a widened pane cannot rejoin them.
+                if let Some(line) = screen.text_buffer_mut().get_row_at_screen_line_mut(row) {
+                    line.set_wrap(true);
+                }
                 line_feed(screen, true, top, bottom, left, right);
                 (row, column) = screen.text_buffer().cursor().position();
             }
@@ -1556,6 +1562,26 @@ mod tests {
 
         assert_eq!(row_text(&screen, 0).trim_end(), "abcd");
         assert_eq!(row_text(&screen, 1).trim_end(), "e");
+    }
+
+    #[test]
+    fn a_delayed_wrap_marks_the_row_so_a_reflow_can_join_it() {
+        let screen = screen(4, 3);
+        run(&screen, "abcde");
+
+        // The fifth character wrapped out of the first row, so that row is the
+        // first half of one logical line, not a complete line of its own.
+        let wrapped = screen
+            .borrow()
+            .text_buffer()
+            .get_row_at_screen_line(0)
+            .is_some_and(|row| row.is_wrap());
+        assert!(wrapped, "the row the character wrapped from is not marked wrapped");
+
+        // Widening the pane rejoins the two rows into the line that was written.
+        screen.borrow_mut().text_buffer_mut().resize(8, 3);
+        assert_eq!(row_text(&screen, 0).trim_end(), "abcde");
+        assert_eq!(row_text(&screen, 1).trim_end(), "");
     }
 
     #[test]

@@ -197,6 +197,10 @@ impl Engine {
 
     /// Resizes the terminal to `columns` by `rows` cells.
     pub fn resize(&mut self, columns: i32, rows: i32) {
+        // Read what the host has already painted at the current size before the
+        // grid changes; pumping first also keeps a scrolled view anchored to the
+        // rows the user is reading.
+        self.pump();
         self.control.resize(columns, rows);
         self.size = (columns, rows);
     }
@@ -981,6 +985,22 @@ mod tests {
         assert!(rows[0].starts_with("one"), "{rows:?}");
         assert!(rows[1].starts_with("two"), "{rows:?}");
         assert!(rows[7].trim().is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn a_resize_reads_pending_output_first() {
+        // Frames the host already painted were laid out for the old width; the
+        // resize reads them before the grid changes, or they wrap into the new
+        // width.
+        let (mut engine, queue) = engine(20, 5);
+        queue.feed(b"hello");
+
+        engine.resize(10, 3);
+
+        let screen = engine.snapshot();
+        assert_eq!(screen.document_height, 3);
+        let text: String = screen.rows[0].runs.iter().map(|run| run.text.as_str()).collect();
+        assert_eq!(text.trim_end(), "hello");
     }
 
     #[test]
