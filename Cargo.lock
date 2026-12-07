@@ -4345,6 +4345,7 @@ dependencies = [
  "buffer",
  "host",
  "libc",
+ "term",
  "types",
  "utils",
  "vt",

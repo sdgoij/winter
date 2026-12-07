@@ -21,6 +21,11 @@ buffer.workspace = true
 vt.workspace = true
 adapter.workspace = true
 
+[dev-dependencies]
+# The streaming-resize test drives the painted frames through the same terminal
+# the client runs, so the host's output can be compared with its source screen.
+term.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 

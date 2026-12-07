@@ -23,6 +23,13 @@ use utils::{Color, InclusiveRect, Point, PointSpan, Size};
 /// The default scrollback buffer height (number of rows).
 pub const DEFAULT_SCROLLBACK_HEIGHT: i32 = 300;
 
+/// How many rows a screen with no scrollback keeps for reflow only.
+///
+/// The viewport top can be the second half of a line whose start scrolled off;
+/// without the rows above, reflow treats that fragment as a whole line and a
+/// widened pane cannot join it. These rows are never displayed or copied.
+const REFLOW_CONTEXT_ROWS: usize = 256;
+
 /// A row in the text buffer with screen-to-buffer index mapping.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -141,6 +148,10 @@ pub struct TextBuffer {
     /// This is the storage reflow will rewrap into; until the view offset exists
     /// it is written by scrolling and cleared by `ED 3`, not displayed.
     scrollback: std::collections::VecDeque<Row>,
+    /// Rows that left a screen with no scrollback, newest last, kept only so a
+    /// reflow can see the start of a line whose top crosses the viewport edge.
+    /// Not part of the document: nothing displays or copies them.
+    reflow_context: std::collections::VecDeque<Row>,
 }
 
 /// A simple VecDeque-like wrapper for circular buffer operations.
@@ -414,6 +425,7 @@ impl TextBuffer {
             mutation_id: 0,
             scrolled_rows: 0,
             scrollback: std::collections::VecDeque::new(),
+            reflow_context: std::collections::VecDeque::new(),
         };
         buffer.allocate_rows();
         buffer
@@ -567,8 +579,15 @@ impl TextBuffer {
     /// the whitespace before a wrap is content, not padding. Scrollback rows
     /// come first, so a logical line may span the scrollback/screen boundary.
     pub fn logical_lines(&self) -> Vec<LogicalLine> {
-        let (cursor_row, cursor_column) = self.cursor.position();
+        let (cursor_row, _) = self.cursor.position();
         let cursor_row = cursor_row + self.scrollback.len() as i32;
+        self.logical_lines_from(self.document_rows(), cursor_row)
+    }
+
+    /// Joins `rows` into logical lines, with `cursor_row` the cursor's position
+    /// in `rows`'s coordinate space.
+    fn logical_lines_from<'a>(&self, rows: impl Iterator<Item = &'a Row>, cursor_row: i32) -> Vec<LogicalLine> {
+        let (_, cursor_column) = self.cursor.position();
 
         let mut lines = Vec::new();
         let mut cells: Vec<OutputCell> = Vec::new();
@@ -576,7 +595,7 @@ impl TextBuffer {
         let mut line_image: Option<ImageSlice> = None;
         let mut row_starts: Vec<usize> = Vec::new();
 
-        for (index, row) in self.document_rows().enumerate() {
+        for (index, row) in rows.enumerate() {
             let is_cursor_row = index as i32 == cursor_row;
             let mut limit = row_content_limit(row);
             if is_cursor_row {
@@ -621,6 +640,49 @@ impl TextBuffer {
         }
 
         lines
+    }
+
+    /// Joins the document with the rows kept for reflow context, and reports
+    /// how many context rows were prefixed.
+    ///
+    /// The context is non-empty only for a screen with no scrollback, and only
+    /// the rows that chain into the viewport top are used: they let a reflow
+    /// rejoin a line whose first rows left the viewport instead of treating the
+    /// visible half as a line of its own.
+    fn logical_lines_for_reflow(&self) -> (Vec<LogicalLine>, usize) {
+        let (cursor_row, _) = self.cursor.position();
+        let start = self.reflow_context_start();
+        let context_len = self.reflow_context.len() - start;
+        let cursor_row = cursor_row + context_len as i32 + self.scrollback.len() as i32;
+        if context_len == 0 {
+            return (self.logical_lines_from(self.document_rows(), cursor_row), 0);
+        }
+
+        let rows: Vec<&Row> = self
+            .reflow_context
+            .iter()
+            .skip(start)
+            .chain(self.document_rows())
+            .collect();
+        (self.logical_lines_from(rows.into_iter(), cursor_row), context_len)
+    }
+
+    /// Where the reflow context that precedes the viewport top starts.
+    ///
+    /// The row directly above the viewport matters only when it wrapped into the
+    /// top row; then the whole line it belongs to is context. Returned as an
+    /// index into `reflow_context`, or its length when no context is needed.
+    fn reflow_context_start(&self) -> usize {
+        let len = self.reflow_context.len();
+        if self.scrollback_height != 0 || len == 0 || !self.reflow_context[len - 1].is_wrap() {
+            return len;
+        }
+
+        let mut start = len - 1;
+        while start > 0 && self.reflow_context[start - 1].is_wrap() {
+            start -= 1;
+        }
+        start
     }
 
     /// Iterates the rows in document order: scrollback first, then the screen.
@@ -785,6 +847,14 @@ impl TextBuffer {
             if let Some(buffered) = self.rows.get_mut(index) {
                 let evicted = std::mem::replace(&mut buffered.row, replacement);
                 self.scrollback.push_back(evicted);
+            }
+        } else if let Some(evicted) = self.rows.get(0) {
+            // With no scrollback the row is not part of the document, but it is
+            // the only record that the new top may continue a line, so a reflow
+            // keeps it as context.
+            self.reflow_context.push_back(evicted.row.clone());
+            while self.reflow_context.len() > REFLOW_CONTEXT_ROWS {
+                self.reflow_context.pop_front();
             }
         }
         self.scrolled_rows += 1;
@@ -1197,6 +1267,7 @@ impl TextBuffer {
     /// Discards the scrollback, which is what `ED 3` asks for.
     pub fn clear_scrollback(&mut self) {
         self.scrollback.clear();
+        self.reflow_context.clear();
         self.mutation_id += 1;
     }
 
@@ -1209,6 +1280,7 @@ impl TextBuffer {
     pub fn clear_saved_screen(&mut self) {
         let (row, column) = self.cursor.position();
         self.scrollback.clear();
+        self.reflow_context.clear();
         self.copy_row(0, row);
         for screen_line in 1..self.screen_height {
             if let Some(line) = self.get_row_at_screen_line_mut(screen_line) {
@@ -1266,9 +1338,11 @@ impl TextBuffer {
 
         // The scrollback rows sit above the page, so their count is the page's
         // top in document rows. `Terminal::UserResize` passes the same value as
-        // `PositionInformation::mutableViewportTop`.
-        let old_top = self.scrollback.len();
-        let lines = self.logical_lines();
+        // `PositionInformation::mutableViewportTop`. A zero-scrollback screen
+        // also keeps the rows that left it, so the top can be mapped through a
+        // line that starts above the viewport.
+        let (lines, context_len) = self.logical_lines_for_reflow();
+        let old_top = context_len + self.scrollback.len();
         // Rows after the last content row are re-derived blank rows, so there is
         // nothing to rewrap there; the cursor's line is kept even when blank.
         let used_lines = lines
@@ -1310,6 +1384,9 @@ impl TextBuffer {
         let row = (row - visible_start as i32).clamp(0, new_height - 1);
         let column = column.clamp(0, new_width - 1);
         self.cursor.set_position(row, column);
+        // The new page top is a line start (or the lines above it are gone), so
+        // the context that described the old top no longer applies.
+        self.reflow_context.clear();
         self.mutation_id += 1;
     }
 
@@ -2112,6 +2189,11 @@ impl TextBuffer {
         if screen_row >= 0 && screen_row < self.screen_height {
             let index = screen_row as usize + self.scrollback_height as usize;
             if index < self.rows.len() {
+                // Writing the top row means the row above it no longer decides
+                // whether the top is a line start, so the reflow context is stale.
+                if screen_row == 0 {
+                    self.reflow_context.clear();
+                }
                 // Handing out a mutable row is the moment the buffer can change.
                 // The painter's row diff keys off this counter, so a caller that
                 // writes through the row (a print, a fill, an erase) must bump it
@@ -2392,6 +2474,34 @@ mod tests {
         assert_eq!(buffer.scrollback_len(), 0, "nothing enters the history");
         assert!(!buffer.get_row_at_screen_line(0).unwrap().contains_text());
         assert_eq!(buffer.get_row_at_screen_line(1).unwrap().get_text().trim_end(), "ab");
+    }
+
+    #[test]
+    fn a_reflow_sees_the_row_above_a_zero_scrollback_viewport() {
+        let mut buffer = TextBuffer::with_dimensions(4, 2, 0);
+        {
+            let row = buffer.get_row_at_screen_line_mut(0).unwrap();
+            for (column, ch) in "abcd".chars().enumerate() {
+                row.write_char(column as i32, ch, false);
+            }
+            row.set_wrap(true);
+            let row = buffer.get_row_at_screen_line_mut(1).unwrap();
+            for (column, ch) in "ef".chars().enumerate() {
+                row.write_char(column as i32, ch, false);
+            }
+        }
+
+        // The first half leaves the screen, so the viewport top is now the
+        // second half of the line.
+        buffer.scroll_region_up(0, 1);
+        assert_eq!(buffer.get_row_at_screen_line(0).unwrap().get_text().trim_end(), "ef");
+
+        // Widening must rejoin the halves even though the first one is away.
+        buffer.resize(10, 2);
+        assert_eq!(
+            buffer.get_row_at_screen_line(0).unwrap().get_text().trim_end(),
+            "abcdef"
+        );
     }
 
     #[test]

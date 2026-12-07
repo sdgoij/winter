@@ -570,6 +570,105 @@ mod tests {
     }
 
     #[test]
+    fn streaming_output_survives_repeated_resizes() {
+        use host::console_vt::ConsoleVt;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use term::Terminal;
+
+        let screen = Rc::new(RefCell::new(ScreenInformation::new(
+            120,
+            30,
+            0,
+            TextAttribute::new(),
+            TextAttribute::new(),
+        )));
+        let mut vt = ConsoleVt::new();
+        let mut client = Terminal::new();
+        client.resize(120, 30);
+        let mut paint = VtPaint::new(std::io::sink());
+
+        let sizes = [
+            (70, 12),
+            (150, 40),
+            (25, 6),
+            (120, 30),
+            (80, 18),
+            (45, 9),
+            (160, 42),
+            (120, 30),
+            (30, 7),
+            (120, 30),
+        ];
+
+        for index in 0..2000i32 {
+            vt.process(
+                Rc::clone(&screen),
+                &format!("line-{index}-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n"),
+            );
+            // The host paints what the write produced at the current size, then
+            // applies a resize before the next paint.
+            let frame = paint.render(&screen.borrow());
+            client.process_bytes(&frame);
+            if index % 7 == 0 {
+                let (width, height) = sizes[(index as usize / 7) % sizes.len()];
+                client.resize(width, height);
+                screen.borrow_mut().text_buffer_mut().resize(width, height);
+                let frame = paint.render(&screen.borrow());
+                client.process_bytes(&frame);
+            }
+        }
+        client.resize(300, 50);
+        screen.borrow_mut().text_buffer_mut().resize(300, 50);
+        let frame = paint.render(&screen.borrow());
+        client.process_bytes(&frame);
+
+        let handle = client.page_manager_mut().active_page().buffer();
+        let buffer = handle.read().expect("lock");
+        let mut text = String::new();
+        for index in 0..buffer.document_height() {
+            if let Some(row) = buffer.get_row_by_document_line(index) {
+                for ch in row.get_text().chars() {
+                    text.push(if ch == '\0' { ' ' } else { ch });
+                }
+            }
+        }
+        drop(buffer);
+        drop(handle);
+
+        // Every line the terminal kept must be whole and in order, with no gap
+        // or repeat: a duplicated row is what a scroll applied twice looks like.
+        let mut last: Option<i32> = None;
+        let mut bad = Vec::new();
+        let mut rest = text.as_str();
+        while let Some(position) = rest.find("line-") {
+            rest = &rest[position + 5..];
+            let Some(dash) = rest.find('-') else {
+                break;
+            };
+            let tail = &rest[dash + 1..];
+            if let Ok(number) = rest[..dash].parse::<i32>() {
+                let run = tail.chars().take_while(|&ch| ch == 'x').count();
+                if run < 40 {
+                    bad.push(format!("short tail ({run}) line-{number}"));
+                }
+                if let Some(previous) = last
+                    && number != previous + 1
+                {
+                    bad.push(format!("expected {}, got line-{number}", previous + 1));
+                }
+                last = Some(number);
+            }
+            rest = tail;
+        }
+        assert!(
+            bad.is_empty(),
+            "bad lines:\n{}",
+            bad.into_iter().take(20).collect::<Vec<_>>().join("\n")
+        );
+    }
+
+    #[test]
     fn a_wrapped_row_repaints_its_continuation() {
         let mut screen = ScreenInformation::new(5, 2, 0, TextAttribute::new(), TextAttribute::new());
         {
