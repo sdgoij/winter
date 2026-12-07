@@ -599,9 +599,7 @@ impl TerminalView {
         let modifiers = modifiers(event.modifierFlags());
         let button = mouse_button(button);
         let buttons = event_buttons();
-        // SAFETY: `event` is an `NSEvent` AppKit delivered to this responder, and
-        // `clickCount` is a plain integer read of that event.
-        let click_count = unsafe { event.clickCount() };
+        let click_count = event.clickCount();
         let (handled, over, divider) = {
             let mut shell = self.ivars().shell.borrow_mut();
             let handled = shell.pointer_pressed(point, button, buttons, modifiers, click_count);
@@ -690,9 +688,11 @@ impl TerminalView {
         ivars.link_cursor.set(link);
         ivars.divider_cursor.set(divider);
         if let Some(axis) = divider {
+            // A column cursor resizes horizontally and a row cursor vertically;
+            // these replace the deprecated left-right/up-down resize cursors.
             match axis {
-                Axis::Horizontal => NSCursor::resizeLeftRightCursor().set(),
-                Axis::Vertical => NSCursor::resizeUpDownCursor().set(),
+                Axis::Horizontal => NSCursor::columnResizeCursor().set(),
+                Axis::Vertical => NSCursor::rowResizeCursor().set(),
             }
         } else if link {
             NSCursor::pointingHandCursor().set();
