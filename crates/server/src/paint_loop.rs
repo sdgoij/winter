@@ -336,9 +336,10 @@ mod tests {
         let frame = paint.render(&screen);
         let text = String::from_utf8(frame).expect("the frame is UTF-8");
 
+        // The size reaches the terminal first, so its rows are the ones painted.
+        assert!(text.starts_with("\x1b[8;2;10t"), "frame was {text:?}");
         // The first row carries the text; the cursor follows it at column 2.
-        assert!(text.starts_with("hi        "), "frame was {text:?}");
-        assert!(!text.is_empty());
+        assert!(text.contains("hi        "), "frame was {text:?}");
     }
 
     #[test]
@@ -349,7 +350,8 @@ mod tests {
         let frame = paint.render(&screen);
         let text = String::from_utf8(frame).expect("the frame is UTF-8");
 
-        assert!(text.starts_with("\x1b[K"), "frame was {text:?}");
+        assert!(text.starts_with("\x1b[8;1;20t"), "frame was {text:?}");
+        assert!(text.contains("\x1b[K"), "frame was {text:?}");
     }
 
     #[test]

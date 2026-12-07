@@ -31,8 +31,6 @@ pub struct VtEngine {
     last_attributes: TextAttribute,
     /// The viewport the terminal was last told about.
     last_viewport: Viewport,
-    /// Whether the next viewport change must not be reported.
-    suppress_resize_repaint: bool,
     /// A cursor position to move to at the end of the frame.
     deferred_cursor: Option<Point>,
     /// Whether the terminal currently shows the cursor.
@@ -48,16 +46,12 @@ pub struct VtEngine {
 
 impl VtEngine {
     /// Creates an engine for a terminal whose viewport is `viewport`.
-    ///
-    /// The first [`update_viewport`](Self::update_viewport) never emits a
-    /// resize, as upstream suppresses the size of the first frame.
     pub fn new(viewport: Viewport) -> Self {
         Self {
             sequences: VtSequences::new(),
             last_text: Point::new(0, 0),
             last_attributes: TextAttribute::new(),
             last_viewport: viewport,
-            suppress_resize_repaint: true,
             deferred_cursor: None,
             cursor_visible: true,
             using_alternate_buffer: false,
@@ -78,13 +72,13 @@ impl VtEngine {
 
     /// Tracks the viewport, emitting a window resize when its size changed.
     ///
-    /// The first call after construction never reports a resize; the host
-    /// starts with a viewport it has not painted yet.
+    /// The terminal must be told before the frame's rows are painted: a row
+    /// move past the terminal's height scrolls the screen, and the top rows it
+    /// scrolls away stay in the host's scrollback as blanks.
     pub fn update_viewport(&mut self, viewport: Viewport) {
-        if viewport.size() != self.last_viewport.size() && !self.suppress_resize_repaint {
+        if viewport.size() != self.last_viewport.size() {
             self.sequences.resize_window(viewport.width(), viewport.height());
         }
-        self.suppress_resize_repaint = false;
         self.last_viewport = viewport;
     }
 
@@ -539,10 +533,12 @@ mod tests {
     }
 
     #[test]
-    fn the_first_viewport_is_not_reported() {
-        let mut engine = VtEngine::new(viewport(80, 25));
+    fn the_first_viewport_is_reported_before_the_frame_is_painted() {
+        // The rows are painted after the resize, so a resize the terminal has
+        // not heard of cannot make a row move scroll the screen.
+        let mut engine = VtEngine::new(viewport(0, 0));
         engine.update_viewport(viewport(120, 30));
-        assert!(engine.is_empty());
+        assert_eq!(frame(&mut engine), "\x1b[8;30;120t");
 
         engine.update_viewport(viewport(121, 30));
         assert_eq!(frame(&mut engine), "\x1b[8;30;121t");
