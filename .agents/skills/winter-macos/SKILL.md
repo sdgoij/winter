@@ -258,6 +258,12 @@ With the palette open, the wheel moves its selected row and nothing behind it.
   and the view's `toolTip`, and `mouseExited:` clears both. Do not set a cursor
   from `shell.rs`, and do not spend Control or Option on the link: Control is
   the secondary click and Option is block selection (ADR 089).
+- **Resize cursors are `columnResizeCursor` and `rowResizeCursor`.** The
+  `resizeLeftRightCursor`/`resizeUpDownCursor` pair is deprecated in AppKit and
+  fails the gate under `-D warnings`: a horizontal split's divider (the
+  `Axis::Horizontal` case) uses the column cursor, a vertical split's the row
+  cursor. `NSEvent::clickCount` is a safe objc2 method, so do not wrap it in
+  `unsafe`; the unused-`unsafe` lint fails the gate too.
 - **A panel's stack lays a child out in the stack's own coordinates.**
   `panels.rs` measures each node once and writes frames with no Auto Layout; the
   origin a stack gives a child is parent-relative. Adding the parent's origin
