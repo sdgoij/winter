@@ -50,9 +50,13 @@ not invent its own.
   for a client that is only waiting on its handle. The amendment below removes
   that: the loop now blocks on events and runs only when a pipe or the driver has
   something.
-- The signal is level-triggered on "buffer not empty": while records remain it is
-  re-set each pass. A client that reads on notification drains the buffer, so the
-  extra sets stop; a client that ignores them would be woken repeatedly.
+- The signal is a **manual-reset** event tracking "buffer not empty", as
+  upstream's `hInputEvent` does (`InputBuffer::_wakeupReadersImpl`): set while a
+  record waits, cleared when the buffer empties. It stays signaled for every
+  waiter, so a client with more than one wait — ssh's stdin thread and the
+  driver's own — cannot lose a keystroke to another. The first cut used an
+  auto-reset event, which woke one waiter per set and left the others until the
+  next key: the "press Enter twice" symptom.
 
 ## Alternatives considered
 
@@ -109,6 +113,6 @@ Consequences:
   `VtInputThread`, `PtySignalInputThread` and the driver read.
 - Console state stays on the host thread, so ADR 100's rejected `Arc<Mutex<…>>`
   reshape is still avoided.
-- The input-available signal is unchanged: it is still set on every wake with a
-  non-empty buffer, and after each served request and VT reply. A source that
-  reports its pipe closed ends the loop, as before.
+- The input-available signal is manual-reset and tracks the buffer: set after
+  each wake, served request and VT reply while a record waits, cleared once it
+  empties. A source that reports its pipe closed ends the loop, as before.

@@ -234,9 +234,10 @@ pub fn run_with_driver(
         if !input.pump(io) {
             return IoLoopExit::Disconnected;
         }
-        io.signal_input_available();
         // The API routine or the input parser may have raised a Ctrl event.
         io.process_ctrl_events();
+        // After any Ctrl+Break flush, so the event reflects the final buffer.
+        io.signal_input_available();
 
         // Keep the input source pointed at the current objects; a cooked read
         // queued below echoes to the screen it names.

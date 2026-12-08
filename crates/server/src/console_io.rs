@@ -24,7 +24,7 @@ use host::console_information::ConsoleInformation;
 use host::console_setup::SettingsSource;
 use host::delegation_config::DelegationPair;
 use types::WaitTerminationReason;
-use windows_sys::Win32::System::Threading::SetEvent;
+use windows_sys::Win32::System::Threading::{ResetEvent, SetEvent};
 
 use crate::api_message::ApiMessage;
 use crate::api_sorter::ApiRoutines;
@@ -103,27 +103,38 @@ impl ConsoleIo<'_> {
             .is_some_and(|input| !input.wait_queue().borrow().is_empty())
     }
 
-    /// Wakes a client that waits on its console input handle.
+    /// Drives the client-facing input event to the input buffer's state.
     ///
     /// A blocking read is completed by the input object's wait queue, but a
     /// client may instead wait on the handle and read only once input is
     /// reported (Win32-OpenSSH's stdin thread does this while its session winds
     /// down). The driver learns that input exists through the event the host
-    /// registers with `SetServerInformation`, so it is signaled whenever the
-    /// input buffer holds a record.
+    /// registers with `SetServerInformation`.
+    ///
+    /// The event is manual-reset, as upstream's `hInputEvent` is: it stays
+    /// signaled while a record is waiting, so every waiter sees it, and it is
+    /// cleared once the buffer empties (upstream's `_wakeupReadersImpl`). An
+    /// auto-reset event woke only one waiter per signal, so a second waiter —
+    /// another stdin thread, or the driver's own wait — could miss a keystroke
+    /// until the next one arrived.
     pub fn signal_input_available(&self) {
         if self.input_event.is_null() {
             return;
         }
-        let Some(input) = self.current_input.as_ref() else {
-            return;
-        };
-        if input.buffer().borrow().is_empty() {
-            return;
-        }
+        // No input object means no input: leave the event clear.
+        let empty = self
+            .current_input
+            .as_ref()
+            .is_none_or(|input| input.buffer().borrow().is_empty());
         // SAFETY: the event is created by the host and stays live for the
         // console's life; the driver is the only other user.
-        unsafe { SetEvent(self.input_event) };
+        unsafe {
+            if empty {
+                ResetEvent(self.input_event);
+            } else {
+                SetEvent(self.input_event);
+            }
+        }
     }
 
     /// Raises the Ctrl events the input parser and the API queued.
@@ -365,5 +376,78 @@ mod tests {
 
         assert!(reply.is_some());
         assert_eq!(message.reply_status(), NtStatus::SUCCESS);
+    }
+
+    #[test]
+    fn the_input_event_is_level_triggered_and_clears_when_the_buffer_empties() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+        use host::input_buffer::InputBuffer;
+        use types::{InputRecord, KeyEventRecord};
+        use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+        // SAFETY: a manual-reset event, initially unsignaled, owned here.
+        let raw: HANDLE = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        assert!(!raw.is_null(), "the event is created");
+        // SAFETY: the handle came from `CreateEventW` and is owned here.
+        let event = unsafe { OwnedHandle::from_raw_handle(raw) };
+
+        let buffer = Rc::new(RefCell::new(InputBuffer::new()));
+        let input = ConsoleInputObject::create(Rc::clone(&buffer));
+
+        let device = Rc::new(TestDevice::default());
+        let processes = Rc::new(RefCell::new(ConsoleProcessList::<ClientObject>::new()));
+        let console = Rc::new(RefCell::new(ConsoleInformation::new()));
+        let mut settings = NoSettings;
+        let mut factory = NoFactory;
+        let mut host = NoHost;
+        let launch = ConsoleArguments::new("", 0, 0);
+        let attached = std::sync::Mutex::new(Vec::new());
+        let io = ConsoleIo {
+            processes: Rc::clone(&processes),
+            attached: &attached,
+            device_comm: device.as_ref(),
+            settings_source: &mut settings,
+            launch: &launch,
+            on_desktop: false,
+            input_event: event.as_raw_handle(),
+            interactive: true,
+            handoff_target: false,
+            delegation_pair: DelegationPair::DEFAULT,
+            default_terminal_marker_check_required: false,
+            console: Rc::clone(&console),
+            current_input: Some(input),
+            current_output: None,
+            ctrl: CtrlEvents::create(),
+            images: Rc::new(RefCell::new(Vec::new())),
+            replies: Arc::new(Mutex::new(Vec::new())),
+            screen_buffers: &mut factory,
+            io_host: &mut host,
+            handoff: None,
+        };
+
+        // SAFETY: the event is live for the test.
+        let signaled = |handle: HANDLE| unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+
+        // An empty buffer leaves it clear.
+        io.signal_input_available();
+        assert!(!signaled(event.as_raw_handle()));
+
+        // A record sets it, and a manual-reset event stays set for every waiter.
+        buffer
+            .borrow_mut()
+            .write_events([InputRecord::Key(KeyEventRecord::pressed('a'))]);
+        io.signal_input_available();
+        assert!(signaled(event.as_raw_handle()));
+        assert!(
+            signaled(event.as_raw_handle()),
+            "a manual-reset event wakes every waiter"
+        );
+
+        // Draining the buffer clears it again.
+        buffer.borrow_mut().flush();
+        io.signal_input_available();
+        assert!(!signaled(event.as_raw_handle()));
     }
 }

@@ -941,8 +941,10 @@ fn run_in_process_host(
     };
     let device: Rc<dyn IDeviceComm> = Rc::new(comm);
 
-    // SAFETY: no attributes, no name, initially unsignaled.
-    let input_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    // SAFETY: no attributes, no name, initially unsignaled, and manual-reset
+    // like upstream's `hInputEvent`: the input buffer drives it to the waiting
+    // state, so every waiter sees input rather than one of them consuming it.
+    let input_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
     if input_event.is_null() {
         let _ = ready.send(false);
         return;
@@ -1515,8 +1517,9 @@ mod in_process_spike {
 
         // The driver needs the event that wakes a blocked read.
         // SAFETY: no attributes, no name, initially unsignaled.
+        // SAFETY: as `run_in_process_host`: a manual-reset input event.
         let event =
-            unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+            unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         let _event = if event.is_null() {
             None
         } else {
