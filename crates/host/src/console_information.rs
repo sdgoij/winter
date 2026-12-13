@@ -91,6 +91,12 @@ pub struct ConsoleInformation {
     number_of_history_buffers: u32,
     flags: ConsoleFlags,
     title: String,
+    /// The title the client was launched with, before any program set one.
+    ///
+    /// A program that reads the title and writes it back (PowerShell does this
+    /// around a native command) must not turn the executable path into the
+    /// program's title (ADR 107).
+    launch_title: String,
     title_prefix: String,
     title_and_prefix: String,
     original_title: String,
@@ -179,6 +185,7 @@ impl ConsoleInformation {
             number_of_history_buffers: 0,
             flags: ConsoleFlags::empty(),
             title: String::new(),
+            launch_title: String::new(),
             title_prefix: String::new(),
             title_and_prefix: String::new(),
             original_title: String::new(),
@@ -271,9 +278,19 @@ impl ConsoleInformation {
     }
 
     /// Sets the title without the prefix, as `SetConsoleTitle` does.
+    ///
+    /// Writing back the title the program just read is not a choice of title:
+    /// PowerShell does a get/set around every native command, and the launch
+    /// title is the client's executable path. Only a different title marks the
+    /// console as having a client title, so the path is never reported to the
+    /// terminal (ADR 107).
     pub fn set_title(&mut self, title: &str) {
+        let is_launch_title =
+            !self.launch_title.is_empty() && (title == self.launch_title || title == self.original_title);
+        if !is_launch_title {
+            self.client_title = true;
+        }
         self.store_title(title);
-        self.client_title = true;
     }
 
     /// Stores a title without marking it as the program's.
@@ -401,6 +418,8 @@ impl ConsoleInformation {
         self.default_output_code_page = code_page;
 
         self.store_title(title);
+        self.launch_title.clear();
+        self.launch_title.push_str(title);
         let original_title = translate_console_title(title, true, false, &self.system_root);
         self.set_original_title(&original_title);
 
@@ -648,6 +667,26 @@ mod tests {
         console.set_title("Ubuntu");
         assert!(console.has_client_title());
         assert_eq!(console.title(), "Ubuntu");
+    }
+
+    #[test]
+    fn writing_back_the_launch_title_is_not_a_title_the_program_set() {
+        let mut console = ConsoleInformation::new();
+        console.set_system_root("C:\\Windows");
+        let launch = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+        console.allocate_console(launch, &Settings::new());
+
+        // PowerShell reads the title and writes it back around a native
+        // command; the value is the launch title, not a title it chose.
+        console.set_title(launch);
+        assert!(!console.has_client_title());
+
+        // `GetConsoleOriginalTitle` gives the unexpanded form.
+        console.set_title("%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        assert!(!console.has_client_title());
+
+        console.set_title("PowerShell");
+        assert!(console.has_client_title());
     }
 
     #[test]

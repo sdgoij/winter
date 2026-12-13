@@ -777,6 +777,12 @@ mod tests {
             "the launch title is the executable path, not the program's title"
         );
 
+        // PowerShell reads the title and writes it back around a native
+        // command; the path must not reach the terminal that way either.
+        console.set_title("C:\\WINDOWS\\system32\\wsl.exe");
+        paint.write_title(&console);
+        assert!(sink.borrow().is_empty(), "writing back the launch title is not a title");
+
         console.set_title("FedoraLinux-45");
         paint.write_title(&console);
         assert_eq!(&*sink.borrow(), b"\x1b]0;FedoraLinux-45\x07");
