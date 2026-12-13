@@ -288,8 +288,23 @@ and its `+` cannot be grouped with the drop-down.
   kept for that; the strip sets a 16-DIP `Image` from `profile_icon::png_for`,
   which caches per program and runs `view` on every frame — never extract
   without going through the cache.
-- Drag-reorder is **not implemented** (ADR 064). `Tabs::reorder` is still there
-  for when it is.
+- Drag-reorder is implemented (ADR 114). A press on a tab **body** selects it
+  and arms a drag; the tab `Border` captures the pointer, a move maps the
+  pointer's window x back to strip coordinates using the strip's left edge the
+  press recovered, and the boxes come from `strip_metrics`, the same helper the
+  view lays the tabs out with. `winter::tabs::drag_target` names the slot and
+  `Tabs::move_to` applies it. The close box, the buttons and the empty strip
+  never arm a drag. Only `Border` has pointer events in the 0.108 binding, so
+  the handlers live on each tab, not on the `StackPanel`.
+- The dragged tab wears an accent outline with a thicker left edge (its drop
+  boundary) and a fill lifted towards the accent; the live reorder moves it into
+  the slot it will drop into.
+- The `TitleBar` control re-runs its non-client drag region only on its own
+  `SizeChanged` or a property change, and adding a tab grows the header, not the
+  control. So `Message::HeaderWidth` flips `is_back_button_enabled` (invisible
+  while the back button is hidden) whenever the width changes: without it the
+  tabs after the first are in the caption-drag region and dragging one moves the
+  window. Keep that toggle.
 
 The row carries a solid background and is `TITLEBAR_HEIGHT` tall (there is no
 negative top margin: the explicit height replaced it). Tabs and the button

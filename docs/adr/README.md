@@ -98,7 +98,7 @@ Rules:
 | [061](061-linux-gtk-host-own-chrome.md) | The Linux shell's host is GTK 4; the tab strip, scrollbar and grid stay our renderer's pixels | Amended by 062 (parked); resumed by 074 |
 | [062](062-linux-shell-stays-egui.md) | The GTK shell is parked at a working state; Linux ships egui, and the next native shell is macOS | Superseded by 074 |
 | [063](063-winui-gpu-direct2d.md) | The WinUI pane paints on the GPU: Direct2D fills for the grid and DirectWrite glyph runs for the text | Accepted |
-| [064](064-our-own-tab-strip.md) | The WinUI tab strip is hand-built: fills that follow the terminal, a hover state, and a tab that meets the pane | Amended by 067 (the tab's height, the overhang and the button group) |
+| [064](064-our-own-tab-strip.md) | The WinUI tab strip is hand-built: fills that follow the terminal, a hover state, and a tab that meets the pane | Amended by 067 (the tab's height, the overhang and the button group), 114 (drag-reorder) |
 | [065](065-wsl-distros-as-profiles.md) | WSL distributions are profiles the shell generates from `wsl.exe -l -q`, merged at load and never written to the settings file | Accepted |
 | [066](066-program-icons-from-the-executable.md) | A profile's icon is the icon its executable carries, extracted with GDI and carried as PNG bytes | Accepted |
 | [067](067-tab-row-height-and-split-button.md) | The tab row is a fixed 32 DIP, a tab paints past it to reach the pane, and `+`/`▾` are one split control | Amended by 068, 069 |
@@ -149,3 +149,4 @@ Rules:
 | [111](111-painter-replays-unpainted-scrolls.md) | The console's buffer keeps the rows a scroll evicted until the painter drains them, and a frame that scrolled rows it never painted replays them into the terminal's history instead of moving its previous screen's blanks there | Accepted |
 | [112](112-program-scrollback-clear-reaches-the-terminal.md) | A program's `ED 3` clears the console's history and the painter forwards one `CSI 3 J`, so the terminal's scrollback empties as Windows Terminal's does; PowerShell's `Clear-Host`, which never sends `ED 3`, keeps its history | Amended by 113 (the Clear-Host and cls shims) |
 | [113](113-clear-host-and-cls-shims.md) | The PowerShell `Clear-Host` whole-buffer space fill and cmd's `cls` whole-buffer scroll are recognised by client and arguments and answered with a full clear, so both empty the terminal's scrollback as Windows Terminal does | Accepted |
+| [114](114-winui-drag-reorder.md) | The WinUI tab strip reorders by dragging: a tab-body press arms a drag, a move is mapped to a slot by the neighbours' midpoints, and `Tabs::move_to` applies it | Accepted |

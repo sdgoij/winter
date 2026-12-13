@@ -32,7 +32,7 @@ use winter::layout::{self, Axis, Direction, Fraction, Layout, PaneId, SplitPath}
 use winter::palette::{self, Palette};
 use winter::scrollbar;
 use winter::session::Session;
-use winter::tabs::Tabs;
+use winter::tabs::{TabBox, Tabs, drag_target};
 use winter::term_control::Control;
 use winter::term_events::TerminalEvent;
 use winter::term_settings::TerminalSettings;
@@ -73,6 +73,11 @@ const TAB_ICON: f64 = 16.0;
 const CLOSE_BUTTON: f64 = 20.0;
 /// The gap between a tab's parts, in DIPs.
 const TAB_GAP: f64 = 6.0;
+/// The gap between two tabs in the strip, in DIPs.
+///
+/// The strip's own spacing, distinct from [`TAB_GAP`], which is between a tab's
+/// icon, title and close box. A drag's boxes are measured with this.
+const STRIP_GAP: f64 = 1.0;
 /// A tab's padding: left, right.
 const TAB_PADDING_LEFT: f64 = 12.0;
 const TAB_PADDING_RIGHT: f64 = 4.0;
@@ -174,6 +179,8 @@ const HOVER_MIX: f32 = 0.5;
 const LABEL_DIM: f32 = 0.35;
 /// How far a hovered close button is tinted towards the tab's label colour.
 const CLOSE_HOVER_MIX: f32 = 0.18;
+/// How far a dragged tab's fill is lifted towards the drag accent.
+const DRAG_MIX: f32 = 0.30;
 /// Far beyond any display, and it keeps a bad metric from asking the terminal
 /// for an allocation it can never fill.
 const MAX_CELLS: i32 = 1024;
@@ -513,6 +520,16 @@ pub(super) struct Shell {
     hovered_tab: Option<u64>,
     /// The tab whose close button the pointer is over, if any.
     hovered_close: Option<u64>,
+    /// The tab a strip press grabbed and the strip's left edge in window DIPs,
+    /// while the drag lasts (ADR 114).
+    tab_drag: Option<(usize, f64)>,
+    /// Toggles `TitleBar`'s `IsBackButtonEnabled`, which is invisible while the
+    /// back button is hidden. The control re-runs its non-client drag region on
+    /// any of its own property changes, and only there: a tab added or closed
+    /// changes the header's width, not the control's size, so without a
+    /// property change the new tabs would sit under the caption-drag region
+    /// (ADR 114).
+    drag_region_refresh: bool,
     /// The active terminal's background, so the selected tab matches it.
     active_background: Color,
     /// When the panes were last painted, so a fast drain does not repaint the
@@ -585,6 +602,14 @@ pub(super) enum Message {
     },
     /// The tab strip selected `id`, or nothing.
     Select(Option<u64>),
+    /// A press on a tab body also arms a reorder: `strip_left` is the strip's
+    /// left edge in window DIPs, so a move can name the slot it crossed.
+    TabDragStart(u64, f64),
+    /// The pointer moved to this window x while a tab drag is armed.
+    TabDrag(f64),
+    /// The tab drag ended: the pointer was released, or a move reported its
+    /// button already up.
+    TabDragEnd,
     /// The pointer entered (Some) or left (None) a tab.
     HoverTab(Option<u64>),
     /// The pointer entered (Some) or left (None) a tab's close button.
@@ -851,6 +876,8 @@ impl Component for Shell {
             scrollbar: scrollbar::Scrollbar::default(),
             hovered_tab: None,
             hovered_close: None,
+            tab_drag: None,
+            drag_region_refresh: false,
             active_background: Color::rgb(12, 12, 12),
             last_paint: Instant::now(),
             scrollbar_press: false,
@@ -949,24 +976,35 @@ impl Component for Shell {
         let mut strip_children: Vec<KeyedView> = Vec::new();
         // Equal widths, as upstream's `TabView` uses: a tab that does not fit the
         // window shrinks its title rather than pushing the new-tab group under
-        // the caption buttons (ADR 068).
-        let room = tab_room(pane_width(self.panel_size.0));
-        let count = self.tabs.len().max(1);
-        let gaps = count.saturating_sub(1) as f64;
-        let tab_width = ((room - gaps) / count as f64).clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH);
+        // the caption buttons (ADR 068). The width and the boxes a drag measures
+        // come from one helper, so a reorder lands where the user sees a tab.
+        let metrics = strip_metrics(self.panel_size.0, self.tabs.len());
+        let room = metrics.room;
+        let tab_width = metrics.tab_width;
+        let dragging = self.tab_drag.is_some();
+        // The tab under the drag, so it can be drawn as lifted and its left
+        // edge as the boundary it will drop at (ADR 114).
+        let dragged = self
+            .tab_drag
+            .and_then(|(index, _)| self.tabs.get(index))
+            .map(|tab| tab.id);
         for index in 0..self.tabs.len() {
             let Some(tab) = self.tabs.get(index) else {
                 continue;
             };
             let id = tab.id;
             let is_active = selected == index;
-            let background = if is_active {
+            let is_dragged = dragged == Some(id);
+            let mut background = if is_active {
                 active_fill
             } else if hovered_tab == Some(id) {
                 blend(idle_fill, active_fill, HOVER_MIX)
             } else {
                 idle_fill
             };
+            if is_dragged {
+                background = blend(background, drag_accent(), DRAG_MIX);
+            }
             // The fill names no foreground, so the label picks a side and an
             // inactive one is dimmed towards it -- the same rule the GTK and macOS strips
             // applies, and what keeps a light scheme readable (ADR 035).
@@ -978,11 +1016,15 @@ impl Component for Shell {
             };
 
             let select = keys.clone();
+            let arm = keys.clone();
             let close = keys.clone();
             let enter_close = keys.clone();
             let leave_close = keys.clone();
             let enter = keys.clone();
             let leave = keys.clone();
+            let drag = keys.clone();
+            let drag_move_end = keys.clone();
+            let drag_release_end = keys.clone();
 
             // A `Border`, not a `Button`: the stock button style's padding
             // leaves a 22-DIP box a few DIPs of content, and a glyph centred in
@@ -1057,7 +1099,7 @@ impl Component for Shell {
                 .column_spacing(TAB_GAP)
                 .children(body);
 
-            let item = Border::new()
+            let mut item = Border::new()
                 .background(background)
                 .width(tab_width)
                 .corner_radius(CornerRadius::new(6.0, 6.0, 0.0, 0.0))
@@ -1067,12 +1109,45 @@ impl Component for Shell {
                 // pane. Anything past the row is behind the pane.
                 .padding(Thickness::new(TAB_PADDING_LEFT, 0.0, TAB_PADDING_RIGHT, TAB_OVERHANG))
                 .margin(Thickness::new(0.0, 0.0, 0.0, -TAB_OVERHANG))
-                .content(body)
+                .content(body);
+            if is_dragged {
+                // A lifted card, with a thicker left edge that is the line the
+                // tab will drop against (ADR 114).
+                item = item
+                    .border_brush(drag_accent())
+                    .border_thickness(Thickness::new(3.0, 2.0, 2.0, 2.0));
+            }
+            let item = item
+                // Capture on press so a move keeps arriving after the pointer
+                // leaves this tab: that is what lets a drag cross a neighbour
+                // (ADR 114).
+                .capture_pointer_on_press(true)
                 .on_pointer_pressed(move |info: PointerEventInfo| {
                     if !info.is_left_button_pressed {
                         return;
                     }
                     let _ = select.send(Message::Select(Some(id)));
+                    // The press knows the tab it began in and that tab's slot,
+                    // so the strip's own left edge in window DIPs is recovered
+                    // and a later move can name the slot it reached.
+                    let slot_left = index as f64 * (tab_width + STRIP_GAP);
+                    let strip_left = info.window_x - info.x - slot_left;
+                    let _ = arm.send(Message::TabDragStart(id, strip_left));
+                })
+                .on_pointer_moved(move |info: PointerEventInfo| {
+                    // Attached on every tab but silent until a press arms a
+                    // drag, so a hover costs no message per pixel.
+                    if !dragging {
+                        return;
+                    }
+                    if info.is_left_button_pressed {
+                        let _ = drag.send(Message::TabDrag(info.window_x));
+                    } else {
+                        let _ = drag_move_end.send(Message::TabDragEnd);
+                    }
+                })
+                .on_pointer_released(move |_info: PointerEventInfo| {
+                    let _ = drag_release_end.send(Message::TabDragEnd);
                 })
                 .on_pointer_entered(move |_| {
                     let _ = enter.send(Message::HoverTab(Some(id)));
@@ -1088,7 +1163,7 @@ impl Component for Shell {
 
         let strip = StackPanel::new()
             .orientation(Orientation::Horizontal)
-            .spacing(1.0)
+            .spacing(STRIP_GAP)
             .height(TAB_ROW_HEIGHT)
             // A cap, not a clip: if the tabs still do not fit, the overflow stays
             // inside this slot so the new-tab group never moves (ADR 068).
@@ -1539,6 +1614,9 @@ impl Component for Shell {
             TitleBar::new()
                 .height(TITLEBAR_HEIGHT)
                 .is_back_button_visible(false)
+                // Hidden, but toggling it is what makes the control re-run its
+                // drag region when the header's width changes (ADR 114).
+                .is_back_button_enabled(self.drag_region_refresh)
                 .is_pane_toggle_button_visible(false)
                 .left_header(header),
         );
@@ -1632,6 +1710,11 @@ impl Component for Shell {
                 scale_y,
             } => self.resize(width, height, scale_x, scale_y),
             Message::Select(id) => self.select(id),
+            Message::TabDragStart(id, strip_left) => {
+                self.tab_drag = tab_index(&self.tabs, id).map(|index| (index, strip_left));
+            }
+            Message::TabDrag(window_x) => self.drag_tab(window_x),
+            Message::TabDragEnd => self.tab_drag = None,
             Message::HoverTab(id) => self.hovered_tab = id,
             Message::HoverClose(id) => self.hovered_close = id,
             Message::NewTab => self.open_tab(),
@@ -1763,7 +1846,17 @@ impl Component for Shell {
                 self.attach_status = None;
                 let _ = self.focus.request_focus();
             }
-            Message::HeaderWidth(width) => self.header_width = width,
+            Message::HeaderWidth(width) => {
+                if width != self.header_width {
+                    self.header_width = width;
+                    // A tab added or closed resizes the header but not the
+                    // `TitleBar` control, and the control re-runs its drag
+                    // region only on a property change or its own `SizeChanged`.
+                    // Flipping a hidden property makes it re-run with the
+                    // header's new width (ADR 114).
+                    self.drag_region_refresh = !self.drag_region_refresh;
+                }
+            }
         }
     }
 }
@@ -2796,6 +2889,27 @@ impl Shell {
         };
         if self.tabs.select(index) {
             self.refocus_pane();
+        }
+    }
+
+    /// Reorders the tabs while a strip press drags, once the pointer has crossed
+    /// a neighbour's midpoint (ADR 114).
+    ///
+    /// `window_x` is the pointer in window DIPs; `tab_drag` holds the dragged
+    /// tab's current index and the strip's left edge, so the two cancel to the
+    /// strip's own coordinates that the boxes are measured in.
+    fn drag_tab(&mut self, window_x: f64) {
+        let Some((from, strip_left)) = self.tab_drag else {
+            return;
+        };
+        let x = (window_x - strip_left).round() as i32;
+        let boxes = strip_metrics(self.panel_size.0, self.tabs.len()).boxes;
+        if let Some(target) = drag_target(&boxes, from, x)
+            && self.tabs.move_to(from, target)
+        {
+            // The dragged tab now sits at `target`; later moves measure from
+            // there, and the strip's left edge does not move.
+            self.tab_drag = Some((target, strip_left));
         }
     }
 
@@ -4119,6 +4233,11 @@ fn blend(a: Color, b: Color, t: f32) -> Color {
     Color::rgb(channel(a.r, b.r), channel(a.g, b.g), channel(a.b, b.b))
 }
 
+/// The accent a dragged tab and its drop boundary wear.
+fn drag_accent() -> Color {
+    Color::rgb(96, 165, 250)
+}
+
 /// The settings vocabulary key for a terminal key, if it has one.
 /// The grid cell a pane-relative position names, in DIPs.
 /// The cell a pointer position names, kept for the pointer-mapping tests.
@@ -4353,6 +4472,37 @@ fn grid_width(panel: f64) -> f64 {
 /// own buttons.
 fn tab_room(pane: f64) -> f64 {
     (pane - CAPTION_WIDTH - CAPTION_GAP - NEW_TAB_WIDTH - DROP_DOWN_WIDTH - 1.0 - TAB_ROW_GAP).max(0.0)
+}
+
+/// The strip's one tab width, the room it may use and the boxes it draws.
+///
+/// The view and a drag read the same numbers, so a reorder's midpoints are the
+/// boxes the user sees (ADR 114).
+struct StripMetrics {
+    /// One tab's width.
+    tab_width: f64,
+    /// The width the tabs may share, clear of the group and the buttons.
+    room: f64,
+    /// One box per tab, separated by [`STRIP_GAP`].
+    boxes: Vec<TabBox>,
+}
+
+/// Splits the tab room into equal boxes separated by [`STRIP_GAP`].
+fn strip_metrics(panel_width: f64, count: usize) -> StripMetrics {
+    let room = tab_room(pane_width(panel_width));
+    let count = count.max(1);
+    let gaps = (count - 1) as f64;
+    let tab_width = ((room - gaps) / count as f64).clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH);
+    let boxes = (0..count)
+        .map(|index| {
+            let left = index as f64 * (tab_width + STRIP_GAP);
+            TabBox {
+                left: left.round() as i32,
+                right: (left + tab_width).round() as i32,
+            }
+        })
+        .collect();
+    StripMetrics { tab_width, room, boxes }
 }
 
 /// The width a tab's title may use once its icon and close button are placed.
@@ -5519,6 +5669,36 @@ mod tests {
         // 400 - 10 = 390 points at scale 2 with an 8-pixel cell is 97 columns;
         // 566 points is 70 rows at 16 pixels.
         assert_eq!(pane_grid(pane, (8, 16), 2.0, 2.0), (97, 70));
+    }
+
+    #[test]
+    fn a_tab_drag_maps_to_the_slot_it_crossed() {
+        // A wide panel: three tabs at the 240-DIP cap, one DIP apart.
+        let metrics = strip_metrics(1200.0, 3);
+        assert_eq!(metrics.tab_width, MAX_TAB_WIDTH);
+        assert_eq!(metrics.boxes.len(), 3);
+        assert_eq!(metrics.boxes[1].left, (MAX_TAB_WIDTH + STRIP_GAP) as i32);
+
+        let second = metrics.boxes[1];
+        let third = metrics.boxes[2];
+        // The rule is `winter::tabs`'s: the tab stays put until the pointer
+        // passes the next tab's middle, then lands past it.
+        assert_eq!(drag_target(&metrics.boxes, 0, second.left + 2), Some(0));
+        assert_eq!(
+            drag_target(&metrics.boxes, 0, second.left + second.width() / 2 + 1),
+            Some(1)
+        );
+        assert_eq!(drag_target(&metrics.boxes, 0, third.right - 2), Some(2));
+    }
+
+    #[test]
+    fn a_narrow_strip_shrinks_its_tabs_before_it_overflows() {
+        let wide = strip_metrics(1200.0, 3);
+        let narrow = strip_metrics(400.0, 3);
+
+        assert_eq!(wide.tab_width, MAX_TAB_WIDTH);
+        assert!(narrow.tab_width < wide.tab_width);
+        assert_eq!(narrow.boxes[0].width(), narrow.tab_width.round() as i32);
     }
 
     #[test]
