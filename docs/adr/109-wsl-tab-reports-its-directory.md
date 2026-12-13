@@ -1,6 +1,6 @@
 # ADR 109 — A WSL tab reports its directory through a bash hook
 
-- Status: Accepted
+- Status: Amended by ADR 110
 - Date: 2026-12-13
 - Related: `crates/winter/src/shell_integration.rs`,
   `crates/winter/shell-integration/winter.sh`, `crates/winter/src/term_settings.rs`,

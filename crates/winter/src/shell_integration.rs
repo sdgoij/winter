@@ -15,8 +15,27 @@ use server::pty::PtyCommand;
 /// The script, embedded so the hook never depends on the install layout.
 const SCRIPT: &str = include_str!("../shell-integration/winter.ps1");
 
-/// The bash hook a WSL distribution loads with `--init-file` (ADR 109).
+/// The bash hook a WSL distribution loads with `--init-file` (ADRs 109, 110).
 const BASH: &str = include_str!("../shell-integration/winter.sh");
+
+/// The zsh startup files a WSL distribution reads through `ZDOTDIR` (ADR 110).
+const ZSH_FILES: [(&str, &str); 3] = [
+    (".zshenv", include_str!("../shell-integration/zsh/.zshenv")),
+    (".zprofile", include_str!("../shell-integration/zsh/.zprofile")),
+    (".zshrc", include_str!("../shell-integration/zsh/.zshrc")),
+];
+
+/// The hook paths a launch can be given.
+///
+/// A shell reads its own; the two WSL hooks are picked inside the distribution
+/// by the launcher, because the host cannot see which login shell a profile
+/// has.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Hooks<'a> {
+    pub powershell: Option<&'a Path>,
+    pub bash: Option<&'a Path>,
+    pub zsh: Option<&'a Path>,
+}
 
 /// The variable that keeps the hook off a shell; `0` turns it off.
 pub const OPT_OUT: &str = "WINTER_SHELL_INTEGRATION";
@@ -70,6 +89,29 @@ pub fn installed_for_bash() -> Option<PathBuf> {
         .clone()
 }
 
+/// The directory the zsh startup wrappers were written to, or `None`.
+///
+/// The launcher points `ZDOTDIR` at it; every file is refreshed like the other
+/// hooks, so an upgrade cannot leave a wrapper that names a missing bash hook.
+pub fn installed_for_zsh() -> Option<PathBuf> {
+    static WRITTEN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    WRITTEN
+        .get_or_init(|| {
+            if opted_out() {
+                return None;
+            }
+            let directory = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)?
+                .join("winter")
+                .join("zsh");
+            for (name, text) in ZSH_FILES {
+                write_named(&directory, name, text).ok()?;
+            }
+            Some(directory)
+        })
+        .clone()
+}
+
 /// Whether the user turned the hooks off with `WINTER_SHELL_INTEGRATION=0`.
 fn opted_out() -> bool {
     std::env::var_os(OPT_OUT).is_some_and(|value| value == "0")
@@ -112,23 +154,23 @@ pub fn attach(command: PtyCommand, script: Option<&Path>) -> PtyCommand {
     hooked.arg("-File").arg(script.as_os_str())
 }
 
-/// Attaches the bash hook to a plain `wsl.exe` launch, when `script` is the
-/// hook's path on this machine.
+/// Attaches the WSL hooks to a plain `wsl.exe` launch.
 ///
-/// The distribution starts `sh`, which execs the user's login shell; bash loads
-/// `script` as its init file, and any other shell is exec'd unchanged, so a
-/// zsh or fish profile keeps working (ADR 109).
-pub fn attach_wsl(command: PtyCommand, script: Option<&Path>) -> PtyCommand {
-    let Some(script) = script else {
-        return command;
-    };
+/// The distribution starts `sh`, which reads the login shell and execs it as a
+/// login shell. Bash loads `bash` (its `--init-file`), zsh reads `zsh` through
+/// `ZDOTDIR`, and any other shell is exec'd unchanged, so a fish profile keeps
+/// working (ADRs 109, 110).
+pub fn attach_wsl(command: PtyCommand, bash: Option<&Path>, zsh: Option<&Path>) -> PtyCommand {
     if !is_wsl_shell(&command) {
         return command;
     }
-    let Some(init) = wsl_path(script) else {
+    let bash = bash.and_then(wsl_path);
+    let zsh = zsh.and_then(wsl_path);
+    if bash.is_none() && zsh.is_none() {
         return command;
-    };
-    command.arg("-e").arg("sh").arg("-c").arg(wsl_launch(&init))
+    }
+    let launch = wsl_launch(bash.as_deref(), zsh.as_deref());
+    command.arg("-e").arg("sh").arg("-c").arg(launch)
 }
 
 /// Whether `command` plainly starts a distribution's shell: `wsl.exe` with only
@@ -187,21 +229,39 @@ fn wsl_path(path: &Path) -> Option<String> {
     }
 }
 
-/// The `sh -c` program that starts the user's shell with the hook when it is
-/// bash.
-fn wsl_launch(init: &str) -> String {
-    // A single quote in the path would end the shell's quoting; close, escape
-    // and reopen it.
-    let quoted = init.replace('\'', r"'\''");
-    format!(
+/// The `sh -c` program that starts the user's shell with the matching hook.
+///
+/// A login shell is preserved (`-l`): WSL starts one, so `~/.bash_profile` and
+/// `~/.zprofile` must still run (ADR 110).
+fn wsl_launch(bash: Option<&str>, zsh: Option<&str>) -> String {
+    let mut launch = String::from(
         "winter_shell=$(getent passwd \"$(id -u)\" 2>/dev/null | cut -d: -f7)\n\
          [ -n \"$winter_shell\" ] || winter_shell=$SHELL\n\
          [ -n \"$winter_shell\" ] || winter_shell=/bin/sh\n\
-         if [ -f '{quoted}' ] && [ \"${{winter_shell##*/}}\" = bash ]; then\n\
-           exec \"$winter_shell\" --init-file '{quoted}'\n\
-         fi\n\
-         exec \"$winter_shell\""
-    )
+         case \"${winter_shell##*/}\" in\n",
+    );
+    if let Some(bash) = bash {
+        let bash = shell_quote(bash);
+        // A login shell reads no init file, and it must still run for
+        // ~/.bash_profile. So the login shell execs an interactive non-login
+        // one, which reads the hook and sources ~/.bashrc (ADR 110).
+        launch.push_str(&format!(
+            "  bash) if [ -f '{bash}' ]; then exec \"$winter_shell\" -l -c \"exec '$winter_shell' --init-file '{bash}'\"; fi ;;\n"
+        ));
+    }
+    if let Some(zsh) = zsh {
+        let zsh = shell_quote(zsh);
+        launch.push_str(&format!(
+            "  zsh) if [ -d '{zsh}' ]; then WINTER_USER_ZDOTDIR=${{ZDOTDIR:-$HOME}}; export WINTER_USER_ZDOTDIR; ZDOTDIR='{zsh}'; export ZDOTDIR; fi ;;\n"
+        ));
+    }
+    launch.push_str("esac\nexec \"$winter_shell\" -l");
+    launch
+}
+
+/// `text` quoted for a POSIX shell's single-quoted string.
+fn shell_quote(text: &str) -> String {
+    text.replace('\'', r"'\''")
 }
 
 /// The switches whose next argument is their value, not a command.
@@ -415,7 +475,7 @@ mod tests {
     fn a_wsl_profile_is_started_through_the_bash_hook() {
         let command = PtyCommand::new("wsl.exe").args(["-d", "Fedora"]);
 
-        let hooked = attach_wsl(command, Some(Path::new(r"C:\cache\winter\shell-integration.sh")));
+        let hooked = attach_wsl(command, Some(Path::new(r"C:\cache\winter\shell-integration.sh")), None);
 
         let arguments = arguments(hooked);
         assert_eq!(&arguments[..2], &["-d", "Fedora"]);
@@ -437,7 +497,7 @@ mod tests {
         ] {
             let command = PtyCommand::new("wsl.exe").args(args.clone());
             assert_eq!(
-                attach_wsl(command.clone(), Some(Path::new("hook.sh"))),
+                attach_wsl(command.clone(), Some(Path::new("hook.sh")), None),
                 command,
                 "{args:?}"
             );
@@ -447,24 +507,58 @@ mod tests {
     #[test]
     fn a_program_that_is_not_wsl_gets_no_bash_hook() {
         let command = PtyCommand::new("bash").args(["-l"]);
-        assert_eq!(attach_wsl(command.clone(), Some(Path::new("hook.sh"))), command);
+        assert_eq!(attach_wsl(command.clone(), Some(Path::new("hook.sh")), None), command);
     }
 
     #[test]
     fn the_launch_script_picks_the_users_shell() {
-        let launch = wsl_launch("/mnt/c/cache/winter/shell-integration.sh");
+        let launch = wsl_launch(Some("/mnt/c/cache/winter/shell-integration.sh"), None);
 
         assert!(launch.contains("getent passwd"));
-        assert!(launch.contains("= bash"));
-        assert!(launch.contains("--init-file '/mnt/c/cache/winter/shell-integration.sh'"));
-        assert!(launch.ends_with("exec \"$winter_shell\""));
+        assert!(launch.contains("  bash) "));
+        assert!(launch.contains(
+            "exec \"$winter_shell\" -l -c \"exec '$winter_shell' --init-file '/mnt/c/cache/winter/shell-integration.sh'\""
+        ));
+        assert!(launch.ends_with("exec \"$winter_shell\" -l"));
+        assert!(!launch.contains("ZDOTDIR"), "a bash hook does not name zsh");
+        assert!(!launch.contains("{{"), "accounting braces must not reach the shell");
+    }
+
+    #[test]
+    fn a_zsh_launch_points_zdotdir_at_the_wrappers() {
+        let launch = wsl_launch(None, Some("/mnt/c/cache/winter/zsh"));
+
+        assert!(launch.contains("  zsh) "));
+        assert!(launch.contains("ZDOTDIR='/mnt/c/cache/winter/zsh'"));
+        assert!(launch.contains("export WINTER_USER_ZDOTDIR"));
+        assert!(launch.ends_with("exec \"$winter_shell\" -l"));
+        assert!(!launch.contains("--init-file"), "zsh gets no init file");
     }
 
     #[test]
     fn a_quote_in_the_hook_path_does_not_end_the_quoting() {
-        let launch = wsl_launch("/mnt/c/it's here/hook.sh");
+        let launch = wsl_launch(Some("/mnt/c/it's here/hook.sh"), None);
 
         assert!(launch.contains(r"--init-file '/mnt/c/it'\''s here/hook.sh'"));
+    }
+
+    #[test]
+    fn the_zsh_wrappers_are_written() {
+        let directory = std::env::temp_dir().join(format!("winter-zsh-hooks-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&directory);
+
+        for (name, text) in ZSH_FILES {
+            let path = write_named(&directory, name, text).expect("write");
+            assert_eq!(std::fs::read_to_string(&path).expect("read"), text, "{name}");
+        }
+
+        assert!(
+            std::fs::read_to_string(directory.join(".zshrc"))
+                .expect("read")
+                .contains("precmd_functions")
+        );
+
+        std::fs::remove_dir_all(&directory).expect("clean up");
     }
 
     #[cfg(windows)]

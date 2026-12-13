@@ -59,25 +59,35 @@ impl TerminalSettings {
     /// A command that starts a WSL distribution without a name uses the
     /// distribution's, and a terminal with no profile at all is titled after the
     /// program (ADR 107). A PowerShell profile is also given the
-    /// shell-integration hook (ADR 060), and a plain WSL profile the bash hook
-    /// (ADR 109).
+    /// shell-integration hook (ADR 060), and a plain WSL profile the bash or
+    /// zsh hook (ADRs 109, 110).
     pub fn for_profile(settings: &Settings, profile: Option<&settings::Profile>) -> Self {
         Self::with_scripts(
             settings,
             profile,
-            shell_integration::installed().as_deref(),
-            shell_integration::installed_for_bash().as_deref(),
+            shell_integration::Hooks {
+                powershell: shell_integration::installed().as_deref(),
+                bash: shell_integration::installed_for_bash().as_deref(),
+                zsh: shell_integration::installed_for_zsh().as_deref(),
+            },
         )
     }
 
     /// Resolves one profile's terminal with the PowerShell hook's location
-    /// given and no bash hook, which is what the shell tests use.
+    /// given and no WSL hook, which is what the shell tests use.
     #[cfg(test)]
     fn with_script(settings: &Settings, profile: Option<&settings::Profile>, script: Option<&Path>) -> Self {
-        Self::with_scripts(settings, profile, script, None)
+        Self::with_scripts(
+            settings,
+            profile,
+            shell_integration::Hooks {
+                powershell: script,
+                ..Default::default()
+            },
+        )
     }
 
-    /// Resolves one profile's terminal with both hooks' locations given.
+    /// Resolves one profile's terminal with the hooks' locations given.
     ///
     /// Each path is where that hook lives, or `None` to leave the matching
     /// shell alone. Tests pass paths of their own so they never touch the
@@ -85,8 +95,7 @@ impl TerminalSettings {
     fn with_scripts(
         settings: &Settings,
         profile: Option<&settings::Profile>,
-        powershell: Option<&Path>,
-        bash: Option<&Path>,
+        hooks: shell_integration::Hooks<'_>,
     ) -> Self {
         // The width policy is process-wide: the console host and the renderer
         // must agree on a cell's columns, so set it before either shapes a cell.
@@ -94,8 +103,8 @@ impl TerminalSettings {
 
         let template = profile.cloned().unwrap_or_default();
         let command = PtyCommand::new(&template.command).args(template.args.iter().cloned());
-        let command = shell_integration::attach(command, powershell);
-        let command = shell_integration::attach_wsl(command, bash);
+        let command = shell_integration::attach(command, hooks.powershell);
+        let command = shell_integration::attach_wsl(command, hooks.bash, hooks.zsh);
         let title = profile.map_or_else(|| command_title(&command), |profile| profile_title(profile, &command));
 
         Self {
@@ -353,8 +362,15 @@ mod tests {
         let settings =
             settings("[[profiles]]\nname = \"Fedora\"\ncommand = \"wsl.exe\"\nargs = [\"-d\", \"Fedora\"]\n");
 
-        let resolved = TerminalSettings::with_scripts(&settings, settings.profile(), None, Some(hook_path()))
-            .starting_in(Some("/tmp"));
+        let resolved = TerminalSettings::with_scripts(
+            &settings,
+            settings.profile(),
+            shell_integration::Hooks {
+                bash: Some(hook_path()),
+                ..Default::default()
+            },
+        )
+        .starting_in(Some("/tmp"));
 
         let arguments: Vec<String> = resolved
             .command
