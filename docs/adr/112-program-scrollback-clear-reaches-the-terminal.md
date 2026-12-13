@@ -1,6 +1,6 @@
 # ADR 112 — A program's scrollback clear reaches the terminal
 
-- Status: Accepted
+- Status: Amended by ADR 113
 - Date: 2026-12-13
 - Related: `crates/host/src/console_vt.rs`,
   `crates/host/src/screen_info.rs`, `crates/server/src/paint_loop.rs`,

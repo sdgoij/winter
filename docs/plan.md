@@ -1254,6 +1254,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `unhandled`
 - [x] `HostRoutines` shares one `Rc<RefCell<ConsoleInformation>>` with
   `ConsoleIo`, so a cooked read records into the console's own history
+- [x] the GH#3126 shims: PowerShell's whole-buffer space fill and cmd's
+  whole-buffer scroll are a screen and scrollback clear, not a fill or scroll,
+  so `clear` and `cls` empty the terminal's history as Windows Terminal does
+  (ADR 113)
 - [x] `crates/host/src/vt_sequences.rs` — the VT output engine's primitive
   sequences, ported from `src/renderer/vt/VtSequences.cpp`
 - [x] `crates/host/src/vt_engine.rs` — the frame engine's tracked cursor and

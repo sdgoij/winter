@@ -533,6 +533,26 @@ enum FillMode {
     FillCharacter,
 }
 
+/// Whether a fill covers the whole buffer from its origin.
+///
+/// PowerShell's `Clear-Host` fills the entire buffer with spaces at `(0, 0)`,
+/// which is the call upstream recognises in `FillConsoleOutputCharacterWImpl`
+/// (GH#3126).
+fn fills_whole_buffer(screen: &ScreenInformation, length: usize, position: (i16, i16)) -> bool {
+    let buffer = screen.buffer_size();
+    let area = (buffer.width().max(0) as usize).saturating_mul(buffer.height().max(0) as usize);
+    position == (0, 0) && length == area
+}
+
+/// Upstream's `WriteClearScreen`: clears the screen and the scrollback, homes
+/// the cursor, and asks the painter to clear the terminal's history too.
+fn clear_screen_and_scrollback(screen: &mut ScreenInformation) {
+    screen.clear_text_data();
+    screen.text_buffer_mut().clear_scrollback();
+    screen.note_scrollback_cleared();
+    screen.text_buffer_mut().cursor_mut().set_position(0, 0);
+}
+
 /// Upstream's `FillConsoleImpl`: a run of cells from `start`, in reading order,
 /// stopping at the last cell of the buffer.
 ///
@@ -1603,6 +1623,13 @@ impl IApiRoutines for HostRoutines {
         written: &mut usize,
         powershell: bool,
     ) -> HResult {
+        // PowerShell's Clear-Host follows the character fill with the same
+        // whole-buffer pattern; upstream ignores it because the clear already
+        // happened (GH#3126).
+        if powershell && fills_whole_buffer(screen, length, position) && attribute == 0x0007 {
+            *written = length;
+            return HResult::S_OK;
+        }
         let (_, cells) = fill_console(screen, FillMode::FillAttribute, &[attribute], length, position);
         *written = cells;
         HResult::S_OK
@@ -1617,6 +1644,14 @@ impl IApiRoutines for HostRoutines {
         written: &mut usize,
         powershell: bool,
     ) -> HResult {
+        // PowerShell's Clear-Host: a whole-buffer fill of spaces at the origin
+        // is its way of asking for a clear, and upstream answers with the VT
+        // clear sequence so the terminal's scrollback empties too (GH#3126).
+        if powershell && fills_whole_buffer(screen, length, position) && character == u16::from(b' ') {
+            clear_screen_and_scrollback(screen);
+            *written = length;
+            return HResult::S_OK;
+        }
         let (read, _) = fill_console(screen, FillMode::FillCharacter, &[character], length, position);
         *written = read;
         HResult::S_OK
@@ -1670,6 +1705,25 @@ impl IApiRoutines for HostRoutines {
         fill_attribute: u16,
         cmd_shim: bool,
     ) -> HResult {
+        // cmd's `cls` scrolls the whole buffer away; upstream recognises the
+        // exact call and writes a clear instead, so the terminal's scrollback
+        // empties (GH#3126).
+        if cmd_shim {
+            let buffer = screen.buffer_size();
+            let clears = source.origin().x() <= 0
+                && source.origin().y() <= 0
+                && source.right_inclusive() >= buffer.right_inclusive()
+                && source.bottom_inclusive() >= buffer.bottom_inclusive()
+                && i32::from(target.0) == 0
+                && i32::from(target.1) <= -buffer.height()
+                && clip.is_none()
+                && fill_character == u16::from(b' ')
+                && fill_attribute == screen.attributes().to_legacy_word();
+            if clears {
+                clear_screen_and_scrollback(screen);
+                return HResult::S_OK;
+            }
+        }
         scroll_region(screen, source, target, clip, fill_character, fill_attribute);
         HResult::S_OK
     }
@@ -2784,6 +2838,87 @@ mod tests {
         );
         assert_eq!(events.len(), 1);
         assert_eq!(bytes, input_record_wire::INPUT_RECORD_SIZE);
+    }
+
+    #[test]
+    fn powershells_clear_host_fill_clears_the_screen_and_history() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        host.write_console_into(&mut screen, "hello");
+        screen.text_buffer_mut().scroll_region_up(0, 4);
+        let area = {
+            let buffer = screen.buffer_size();
+            (buffer.width() * buffer.height()) as usize
+        };
+        let mut written = 0;
+
+        assert_eq!(
+            host.fill_console_output_character_w(&mut screen, u16::from(b' '), area, (0, 0), &mut written, true),
+            HResult::S_OK
+        );
+        assert_eq!(written, area);
+        assert!(
+            screen.text_buffer_mut().take_scrolled_rows().is_empty(),
+            "the clear drops the rows waiting for the painter"
+        );
+        assert!(screen.take_scrollback_cleared(), "the painter clears the terminal");
+        assert!(!screen.take_scrollback_cleared(), "and only once");
+        assert_eq!(screen.text_buffer().cursor().position(), (0, 0));
+        assert!(!screen.text_buffer().get_row_at_screen_line(0).unwrap().contains_text());
+
+        // The attribute fill that Clear-Host sends next is a no-op.
+        assert_eq!(
+            host.fill_console_output_attribute(&mut screen, 0x0007, area, (0, 0), &mut written, true),
+            HResult::S_OK
+        );
+        assert_eq!(written, area);
+    }
+
+    #[test]
+    fn the_clear_host_shim_needs_powershell_and_the_whole_buffer() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        let mut written = 0;
+
+        // Another client's fill is ordinary.
+        assert_eq!(
+            host.fill_console_output_character_w(&mut screen, u16::from(b' '), 10, (0, 0), &mut written, false),
+            HResult::S_OK
+        );
+        assert_eq!(written, 10);
+        assert!(!screen.take_scrollback_cleared());
+
+        // PowerShell, but not the whole buffer, is ordinary too.
+        assert_eq!(
+            host.fill_console_output_character_w(&mut screen, u16::from(b' '), 10, (0, 0), &mut written, true),
+            HResult::S_OK
+        );
+        assert_eq!(written, 10);
+        assert!(!screen.take_scrollback_cleared());
+    }
+
+    #[test]
+    fn cmds_cls_scroll_clears_the_screen_and_history() {
+        let mut host = HostRoutines::new();
+        let mut screen = screen();
+        host.write_console_into(&mut screen, "hello");
+        let source = screen.buffer_size();
+        let attribute = screen.attributes().to_legacy_word();
+
+        assert_eq!(
+            host.scroll_console_screen_buffer_w(
+                &mut screen,
+                source,
+                (0, -(source.height() as i16)),
+                None,
+                u16::from(b' '),
+                attribute,
+                true,
+            ),
+            HResult::S_OK
+        );
+        assert!(screen.take_scrollback_cleared());
+        assert!(!screen.text_buffer().get_row_at_screen_line(0).unwrap().contains_text());
     }
 
     #[test]
