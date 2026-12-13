@@ -310,6 +310,34 @@ mod tests {
     }
 
     #[test]
+    fn a_vt_input_client_reads_an_arrow_sequence_the_engine_declined() {
+        use host::input_state_machine_engine::InputStateMachineEngine;
+        use vt::StateMachine;
+
+        let state = state();
+        state
+            .borrow()
+            .input
+            .as_ref()
+            .unwrap()
+            .borrow_mut()
+            .set_modes(host::input_buffer::InputMode::VIRTUAL_TERMINAL);
+        let dispatch = Box::new(ConsoleInteractDispatch::new(Rc::clone(&state)));
+        let mut machine = StateMachine::new(InputStateMachineEngine::new(dispatch));
+
+        machine.process_string(b"\x1b[A");
+
+        let input = state.borrow().input.as_ref().unwrap().clone();
+        let text: String = input
+            .borrow_mut()
+            .read(8)
+            .iter()
+            .filter_map(|record| record.key().map(|key| key.character))
+            .collect();
+        assert_eq!(text, "\x1b[A");
+    }
+
+    #[test]
     fn vt_input_mode_follows_the_buffer() {
         let state = state();
         let dispatch = ConsoleInteractDispatch::new(Rc::clone(&state));

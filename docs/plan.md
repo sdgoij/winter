@@ -580,8 +580,9 @@ The Windows Terminal codebase maps to these Rust module groups:
   - [ ] **Fuzz target:** `honggfuzz`/`afl.rs` remains to be wired
 - [x] `crates/vt/src/i_state_machine_engine.rs` — `IStateMachineEngine`
   - [x] Byte-oriented callbacks; `IS_INPUT` selects the input grammar
-  - [x] `ActionPassThroughString` and injection tracking omitted: they exist
-    for ConPTY, and a terminal has nowhere to forward a sequence to
+  - [x] `ActionPassThroughString`: a false dispatch forwards the sequence
+    byte for byte, which is how a VT-input client reads its keys (ADR 106);
+    injection tracking is omitted because callbacks return their text instead
 - [x] `crates/types/src/dispatch_types.rs` — `VTID` (intermediates plus the
   final byte, with `subsequence`) and `VTParameters` (flat sub-parameter
   buffer with one range per parameter)
@@ -924,7 +925,8 @@ and `tracing` follow. Each module lands with its tests and its declaration in
 - [x] `crates/host/src/input_buffer.rs` — `InputBuffer`
   - [x] **Tests:** default console modes, single and batch writes, coalescing
     of a repeated key, a mouse move and a window resize, the batch boundary
-    rule, text and NUL writes, prepend, peek versus read, and both flush paths
+    rule, text and NUL writes, prepend, peek versus read, both flush paths, and
+    the `ENABLE_*` values the console API carries (ADR 106)
 - [x] `crates/host/src/read_data_cooked.rs` — `COOKED_READ_DATA`
   - [x] Ported from `readDataCooked.cpp`: the edit line (grapheme and
     overwrite-aware insert, backspace, Ctrl+Backspace, Home/End with Ctrl to

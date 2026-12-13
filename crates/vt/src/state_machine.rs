@@ -4,10 +4,12 @@
 //! collects parameters, sub-parameters, intermediates, and string payloads,
 //! and calls the [`IStateMachineEngine`] when a sequence completes.
 //!
-//! Deliberate divergences from upstream, all ConPTY-specific:
-//! `ActionPassThroughString`/`FlushToTerminal` (forwarding a sequence a host
-//! does not understand) and injection tracking are absent. A terminal that
-//! consumes its own output has nowhere to forward to.
+//! A dispatch that returns false has not consumed the sequence, so the machine
+//! forwards it to the engine byte for byte, upstream's `FlushToTerminal`. The
+//! input engine needs that: a client that enabled VT input reads the bytes the
+//! terminal sent, and an unhandled arrow key must not vanish. Injection
+//! tracking is the one upstream member still absent; the port's callbacks
+//! return their text instead of writing back into the parser.
 
 use types::dispatch_types::{VTID, VTParameter, VTParameters};
 
@@ -49,6 +51,14 @@ pub struct StateMachine<E: IStateMachineEngine> {
     osc_string: Vec<u8>,
     osc_parameter: i32,
 
+    /// The raw bytes of the sequence in flight, from its introducer to the last
+    /// byte parsed.
+    ///
+    /// A dispatch that returns false forwards them to the engine unchanged,
+    /// upstream's `FlushToTerminal`. The input engine writes them into the
+    /// console's buffer for a client that enabled VT input.
+    sequence: Vec<u8>,
+
     dcs_string_handler: Option<StringHandler>,
 
     /// A CSI injected inside an APC string is in flight; returning to ground
@@ -75,6 +85,7 @@ impl<E: IStateMachineEngine> StateMachine<E> {
             sub_parameter_counter: 0,
             osc_string: Vec::new(),
             osc_parameter: 0,
+            sequence: Vec::new(),
             dcs_string_handler: None,
             apc_csi_return: false,
         }
@@ -113,6 +124,13 @@ impl<E: IStateMachineEngine> StateMachine<E> {
 
     /// Processes one byte.
     pub fn process_char(&mut self, ch: u8) {
+        // Only the input engine has a client that can read a declined sequence,
+        // and on the output path every byte would pay for a branch and a
+        // buffer it never uses.
+        if E::IS_INPUT {
+            self.remember(ch);
+        }
+
         let interrupt = ch == ascii::CAN || ch == ascii::SUB;
 
         if interrupt && !(self.state == VtState::Escape && E::IS_INPUT) {
@@ -143,6 +161,31 @@ impl<E: IStateMachineEngine> StateMachine<E> {
             self.enter_escape();
         } else {
             self.dispatch(ch);
+        }
+    }
+
+    /// Appends `ch` to the sequence in flight.
+    ///
+    /// An OSC payload is part of its sequence, including the ESC that may end
+    /// it; any other ESC abandons the sequence before it. An APC or SOS/PM
+    /// string is delivered through its own callbacks, so its payload is left
+    /// out.
+    fn remember(&mut self, ch: u8) {
+        match self.state {
+            VtState::Ground => {
+                self.sequence.clear();
+                if ch == ascii::ESC {
+                    self.sequence.push(ch);
+                }
+            }
+            VtState::OscParam | VtState::OscString => self.sequence.push(ch),
+            VtState::SosPmApcString | VtState::ApcString => self.sequence.clear(),
+            _ => {
+                if ch == ascii::ESC {
+                    self.sequence.clear();
+                }
+                self.sequence.push(ch);
+            }
         }
     }
 
@@ -313,29 +356,47 @@ impl<E: IStateMachineEngine> StateMachine<E> {
 
     fn action_osc_dispatch(&mut self) {
         let parameter = self.osc_parameter;
-        self.engine.action_osc_dispatch(parameter, &self.osc_string);
+        let handled = self.engine.action_osc_dispatch(parameter, &self.osc_string);
+        self.flush_to_terminal(handled);
     }
 
     fn action_ss3_dispatch(&mut self, ch: u8) {
         let parameters = self.gather_parameters();
-        self.engine.action_ss3_dispatch(ch, &parameters);
+        let handled = self.engine.action_ss3_dispatch(ch, &parameters);
+        self.flush_to_terminal(handled);
     }
 
     fn action_csi_dispatch(&mut self, ch: u8) {
         let id = self.identifier.finalize_with(ch);
         let parameters = self.gather_parameters();
-        self.engine.action_csi_dispatch(id, &parameters);
+        let handled = self.engine.action_csi_dispatch(id, &parameters);
+        self.flush_to_terminal(handled);
     }
 
     fn action_esc_dispatch(&mut self, ch: u8) {
         let id = self.identifier.finalize_with(ch);
-        self.engine.action_esc_dispatch(id);
+        let handled = self.engine.action_esc_dispatch(id);
+        self.flush_to_terminal(handled);
     }
 
     fn action_vt52_esc_dispatch(&mut self, ch: u8) {
         let id = self.identifier.finalize_with(ch);
         let parameters = self.gather_parameters();
-        self.engine.action_vt52_esc_dispatch(id, &parameters);
+        let handled = self.engine.action_vt52_esc_dispatch(id, &parameters);
+        self.flush_to_terminal(handled);
+    }
+
+    /// Forwards the sequence in flight when the engine declined it.
+    ///
+    /// Upstream's `_SafeExecute` calls `FlushToTerminal` on a false result,
+    /// which hands the whole sequence to `ActionPassThroughString`.
+    fn flush_to_terminal(&mut self, handled: bool) {
+        if handled {
+            return;
+        }
+        let sequence = std::mem::take(&mut self.sequence);
+        let text = String::from_utf8_lossy(&sequence);
+        self.engine.action_pass_through_string(&text);
     }
 
     fn action_dcs_dispatch(&mut self, ch: u8) {
@@ -361,6 +422,7 @@ impl<E: IStateMachineEngine> StateMachine<E> {
     // ── State entries ───────────────────────────────────────────────
 
     fn enter_ground(&mut self) {
+        self.sequence.clear();
         if self.apc_csi_return {
             // An injected CSI ended; the APC string it interrupted continues.
             self.apc_csi_return = false;
@@ -436,6 +498,7 @@ impl<E: IStateMachineEngine> StateMachine<E> {
 
     fn enter_dcs_ignore(&mut self) {
         self.state = VtState::DcsIgnore;
+        self.sequence.clear();
     }
 
     fn enter_dcs_intermediate(&mut self) {
@@ -444,16 +507,19 @@ impl<E: IStateMachineEngine> StateMachine<E> {
 
     fn enter_dcs_pass_through(&mut self) {
         self.state = VtState::DcsPassThrough;
+        self.sequence.clear();
     }
 
     fn enter_sos_pm_apc_string(&mut self) {
         self.state = VtState::SosPmApcString;
+        self.sequence.clear();
         self.engine.unknown_sequence();
     }
 
     fn enter_apc_string(&mut self) {
         self.apc_csi_return = false;
         self.state = VtState::ApcString;
+        self.sequence.clear();
         self.engine.action_apc_start();
     }
 
@@ -474,7 +540,8 @@ impl<E: IStateMachineEngine> StateMachine<E> {
     fn event_escape(&mut self, ch: u8) {
         if is_c0(ch) {
             if E::IS_INPUT {
-                self.engine.action_execute_from_escape(ch);
+                let handled = self.engine.action_execute_from_escape(ch);
+                self.flush_to_terminal(handled);
                 self.enter_ground();
             } else {
                 self.engine.action_execute(ch);
@@ -937,6 +1004,32 @@ mod tests {
         StateMachine::new(Recorder::default())
     }
 
+    /// An input engine that can decline a sequence, as the real one does when
+    /// VT input is on, and records what the parser forwards.
+    #[derive(Default)]
+    struct Decliner {
+        decline_csi: bool,
+        decline_osc: bool,
+        passed_through: Vec<String>,
+    }
+
+    impl IStateMachineEngine for Decliner {
+        const IS_INPUT: bool = true;
+
+        fn action_csi_dispatch(&mut self, _id: VTID, _parameters: &VTParameters) -> bool {
+            !self.decline_csi
+        }
+
+        fn action_osc_dispatch(&mut self, _parameter: i32, _string: &[u8]) -> bool {
+            !self.decline_osc
+        }
+
+        fn action_pass_through_string(&mut self, string: &str) -> bool {
+            self.passed_through.push(string.to_owned());
+            true
+        }
+    }
+
     #[test]
     fn ground_prints_and_executes() {
         let mut machine = machine();
@@ -976,6 +1069,48 @@ mod tests {
         assert_eq!(parameters.at(1).value(), 2);
         assert_eq!(parameters.at(2).value(), 3);
         assert_eq!(machine.state(), VtState::Ground);
+    }
+
+    #[test]
+    fn a_declined_sequence_is_forwarded_verbatim() {
+        let mut machine = StateMachine::new(Decliner {
+            decline_csi: true,
+            ..Decliner::default()
+        });
+        machine.process_string(b"\x1b[1;5A");
+
+        assert_eq!(machine.engine().passed_through, ["\x1b[1;5A"]);
+    }
+
+    #[test]
+    fn a_declined_sequence_split_across_reads_is_forwarded_whole() {
+        let mut machine = StateMachine::new(Decliner {
+            decline_csi: true,
+            ..Decliner::default()
+        });
+        machine.process_string(b"\x1b[1;");
+        machine.process_string(b"5A");
+
+        assert_eq!(machine.engine().passed_through, ["\x1b[1;5A"]);
+    }
+
+    #[test]
+    fn a_handled_sequence_is_not_forwarded() {
+        let mut machine = StateMachine::new(Decliner::default());
+        machine.process_string(b"\x1b[1;5A");
+
+        assert!(machine.engine().passed_through.is_empty());
+    }
+
+    #[test]
+    fn a_declined_osc_is_forwarded_with_its_introducer_and_terminator() {
+        let mut machine = StateMachine::new(Decliner {
+            decline_osc: true,
+            ..Decliner::default()
+        });
+        machine.process_string(b"\x1b]11;rgb:0000/0000/0000\x07");
+
+        assert_eq!(machine.engine().passed_through, ["\x1b]11;rgb:0000/0000/0000\x07"]);
     }
 
     #[test]

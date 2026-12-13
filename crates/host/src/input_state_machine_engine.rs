@@ -414,6 +414,13 @@ impl IStateMachineEngine for InputStateMachineEngine {
         true
     }
 
+    fn action_pass_through_string(&mut self, string: &str) -> bool {
+        if !string.is_empty() {
+            self.dispatch.write_string_raw(string);
+        }
+        true
+    }
+
     fn action_esc_dispatch(&mut self, id: VTID) -> bool {
         self.flush_text();
 
@@ -1143,5 +1150,30 @@ mod tests {
         assert!(capture.keys().is_empty());
         assert_eq!(*capture.focus.borrow(), [true]);
         assert_eq!(capture.ctrl_keys.borrow().len(), 1);
+    }
+
+    #[test]
+    fn vt_input_forwards_an_unhandled_sequence_verbatim() {
+        let (capture, mut machine) = machine(true);
+        machine.process_string(b"\x1b[A");
+
+        assert_eq!(capture.raw.borrow().as_slice(), ["\x1b[A"]);
+    }
+
+    #[test]
+    fn vt_input_forwards_a_sequence_split_across_reads_whole() {
+        let (capture, mut machine) = machine(true);
+        machine.process_string(b"\x1b[1;");
+        machine.process_string(b"5A");
+
+        assert_eq!(capture.raw.borrow().as_slice(), ["\x1b[1;5A"]);
+    }
+
+    #[test]
+    fn an_osc_reply_is_passed_through_without_vt_input() {
+        let (capture, mut machine) = machine(false);
+        machine.process_string(b"\x1b]11;rgb:0000/0000/0000\x1b\\");
+
+        assert_eq!(capture.raw.borrow().as_slice(), ["\x1b]11;rgb:0000/0000/0000\x1b\\"]);
     }
 }

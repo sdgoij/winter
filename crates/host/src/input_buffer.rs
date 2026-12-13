@@ -16,18 +16,28 @@ use types::{ControlKeyState, InputRecord, KeyEventRecord, MouseEventFlags};
 pub struct InputMode(u32);
 
 impl InputMode {
-    /// `ENABLE_LINE_INPUT` — reads wait for a carriage return.
-    pub const LINE: Self = Self(1 << 0);
+    // The values are the `ENABLE_*` flags a client passes to `SetConsoleMode`;
+    // a mode is carried between the client and the host as these raw bits, so
+    // each one has to keep the SDK's value. `ENABLE_VIRTUAL_TERMINAL_INPUT` is
+    // `0x0200`, not the bit after `ENABLE_WINDOW_INPUT`.
     /// `ENABLE_PROCESSED_INPUT` — Ctrl+C and friends are handled by the host.
-    pub const PROCESSED: Self = Self(1 << 1);
+    pub const PROCESSED: Self = Self(0x0001);
+    /// `ENABLE_LINE_INPUT` — reads wait for a carriage return.
+    pub const LINE: Self = Self(0x0002);
     /// `ENABLE_ECHO_INPUT` — read characters are echoed.
-    pub const ECHO: Self = Self(1 << 2);
-    /// `ENABLE_MOUSE_INPUT` — mouse events are reported.
-    pub const MOUSE: Self = Self(1 << 3);
+    pub const ECHO: Self = Self(0x0004);
     /// `ENABLE_WINDOW_INPUT` — window size changes are reported.
-    pub const WINDOW: Self = Self(1 << 4);
+    pub const WINDOW: Self = Self(0x0008);
+    /// `ENABLE_MOUSE_INPUT` — mouse events are reported.
+    pub const MOUSE: Self = Self(0x0010);
+    /// `ENABLE_INSERT_MODE` — typed characters insert rather than overwrite.
+    pub const INSERT: Self = Self(0x0020);
+    /// `ENABLE_QUICK_EDIT_MODE` — the mouse selects text in the console.
+    pub const QUICK_EDIT: Self = Self(0x0040);
+    /// `ENABLE_EXTENDED_FLAGS` — lets a client change `ENABLE_QUICK_EDIT_MODE`.
+    pub const EXTENDED_FLAGS: Self = Self(0x0080);
     /// `ENABLE_VIRTUAL_TERMINAL_INPUT` — input is translated to VT sequences.
-    pub const VIRTUAL_TERMINAL: Self = Self(1 << 5);
+    pub const VIRTUAL_TERMINAL: Self = Self(0x0200);
 
     /// The mode a new console starts in.
     pub const fn new_console() -> Self {
@@ -254,11 +264,27 @@ mod tests {
     use types::{FocusEventRecord, KeyEventRecord, MouseEventRecord, WindowSizeEventRecord};
 
     #[test]
+    fn the_input_mode_bits_are_the_console_api_flags() {
+        // A mode is the raw `CONSOLE_MODE` a client sees through
+        // `GetConsoleMode` and writes with `SetConsoleMode`.
+        assert_eq!(InputMode::PROCESSED.bits(), 0x0001);
+        assert_eq!(InputMode::LINE.bits(), 0x0002);
+        assert_eq!(InputMode::ECHO.bits(), 0x0004);
+        assert_eq!(InputMode::WINDOW.bits(), 0x0008);
+        assert_eq!(InputMode::MOUSE.bits(), 0x0010);
+        assert_eq!(InputMode::INSERT.bits(), 0x0020);
+        assert_eq!(InputMode::QUICK_EDIT.bits(), 0x0040);
+        assert_eq!(InputMode::EXTENDED_FLAGS.bits(), 0x0080);
+        assert_eq!(InputMode::VIRTUAL_TERMINAL.bits(), 0x0200);
+        assert_eq!(InputMode::new_console().bits(), 0x0017);
+    }
+
+    #[test]
     fn the_input_mode_round_trips_through_its_bits() {
         let mode = InputMode::LINE.with(InputMode::VIRTUAL_TERMINAL);
 
         assert_eq!(InputMode::from_bits(mode.bits()), mode);
-        assert_eq!(mode.bits(), 0x21);
+        assert_eq!(mode.bits(), 0x0202);
     }
 
     fn keys(buffer: &InputBuffer) -> Vec<char> {

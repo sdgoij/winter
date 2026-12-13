@@ -1345,7 +1345,10 @@ impl IApiRoutines for HostRoutines {
         let initial = String::from_utf16_lossy(initial_data);
         let exe_name = String::from_utf16_lossy(exe_name);
         let modes = input.borrow().modes();
-        let cooked = modes.contains(InputMode::PROCESSED);
+        // Upstream's `ReadConsoleImpl` picks the line-input path by
+        // `ENABLE_LINE_INPUT`; `ENABLE_PROCESSED_INPUT` only decides how the
+        // characters are handled inside it.
+        let cooked = modes.contains(InputMode::LINE);
         let screen = self.state.as_ref().and_then(|state| state.borrow().screen.clone());
         // The popup sizes itself to half the real screen, not a guess.
         let viewport_height = screen.as_ref().map_or(READ_VIEWPORT_HEIGHT, |screen| {
@@ -2631,6 +2634,48 @@ mod tests {
 
         assert_eq!(result, ConsoleApiResult::Done);
         assert_eq!(&message.output_buffer().expect("the reply buffer")[..bytes], b"ab");
+    }
+
+    #[test]
+    fn line_input_selects_the_cooked_read_not_processed_input() {
+        use crate::test_device::TestDevice;
+
+        // `ENABLE_PROCESSED_INPUT` on with `ENABLE_LINE_INPUT` off is a raw
+        // read: the characters waiting come back without a carriage return.
+        // Upstream's `ReadConsoleImpl` keys the choice on `ENABLE_LINE_INPUT`.
+        let mut host = HostRoutines::new();
+        let input = Rc::new(RefCell::new(InputBuffer::new()));
+        input.borrow_mut().set_modes(InputMode::PROCESSED);
+        input.borrow_mut().write_text("ab");
+
+        let mut message = ApiMessage::new(Rc::new(TestDevice::default()));
+        message.packet.descriptor.output_size = 64;
+        let mut read_handle = InputReadHandleData::new();
+        let mut control_key_state = 0;
+        let mut bytes = 0;
+
+        let result = host.read_console(
+            &input,
+            &mut message,
+            &[],
+            &[],
+            &mut read_handle,
+            true,
+            std::ptr::null_mut(),
+            0,
+            &mut control_key_state,
+            &mut bytes,
+        );
+
+        assert_eq!(result, ConsoleApiResult::Done);
+        let buffer = message.output_buffer().expect("the reply buffer");
+        let units: Vec<u16> = buffer[..bytes]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| u16::from_le_bytes(*chunk))
+            .collect();
+        assert_eq!(String::from_utf16(&units).unwrap(), "ab");
     }
 
     #[test]

@@ -4,10 +4,9 @@
 //! vocabulary: every dispatch call hands the engine an identifier plus the
 //! parameters collected so far, or a run of bytes to print.
 //!
-//! Two upstream members are deliberately absent because they exist for
-//! ConPTY's pass-through (a host that forwards unknown input sequences):
-//! `ActionPassThroughString` and the injection bookkeeping. A terminal that
-//! consumes its own output has nowhere to forward a sequence to.
+//! Upstream's injection bookkeeping is absent: it exists to keep a string that
+//! a callback injects from being parsed as part of the one in flight, and the
+//! port's callbacks return their text instead.
 
 use types::dispatch_types::{VTID, VTParameters};
 
@@ -116,6 +115,19 @@ pub trait IStateMachineEngine {
 
     /// A complete SS3 sequence (input engine only).
     fn action_ss3_dispatch(&mut self, _ch: u8, _parameters: &VTParameters) -> bool {
+        true
+    }
+
+    /// A sequence the engine did not handle, forwarded verbatim.
+    ///
+    /// Upstream's `FlushToTerminal` hands `ActionPassThroughString` everything
+    /// from the introducer to the final byte when a dispatch returns false.
+    /// For the input engine the client is the destination: a client that
+    /// enabled `ENABLE_VIRTUAL_TERMINAL_INPUT` reads the bytes the terminal
+    /// sent, so the sequence is written to the input buffer unchanged. The
+    /// default consumes nothing, which is right for an engine whose
+    /// destination is a screen.
+    fn action_pass_through_string(&mut self, _string: &str) -> bool {
         true
     }
 }
