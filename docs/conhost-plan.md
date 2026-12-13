@@ -220,7 +220,8 @@ order:
   request, directly to the pty output pipe, covering only the dirty rows and the
   minimally moved cursor. A burst that scrolled rows before they were painted
   replays them from the buffer's drained queue, so the terminal's history keeps
-  every line (ADR 111).
+  every line (ADR 111). A program's `ED 3` is forwarded once as `CSI 3 J`,
+  which empties the terminal's scrollback (ADR 112).
 - **Exit:** golden byte tests per primitive; a sixel/kitty sequence reaches the
   pipe intact (the ADR 055 requirement).
 

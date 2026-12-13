@@ -1123,7 +1123,12 @@ impl ITermDispatch for ConsoleVtDispatch {
                     screen.text_buffer_mut().fill_rect(row, 0, row, column, &blank);
                 }
                 EraseType::All => screen.text_buffer_mut().fill_rect(0, 0, height - 1, width - 1, &blank),
-                EraseType::Scrollback => screen.text_buffer_mut().clear_scrollback(),
+                EraseType::Scrollback => {
+                    screen.text_buffer_mut().clear_scrollback();
+                    // The terminal's history is its own; the painter forwards
+                    // one `CSI 3 J` so it is cleared there too (ADR 112).
+                    screen.note_scrollback_cleared();
+                }
             }
         });
     }
@@ -1594,6 +1599,18 @@ mod tests {
 
         assert_eq!(screen.borrow().attributes().get_foreground().get_index(), 1);
         assert_eq!(row_text(&screen, 0).trim_end(), "red");
+    }
+
+    #[test]
+    fn clearing_the_scrollback_is_noted_for_the_painter() {
+        let screen = screen(10, 2);
+        let mut vt = ConsoleVt::new();
+
+        vt.process(Rc::clone(&screen), "\x1b[3J");
+
+        let mut screen = screen.borrow_mut();
+        assert!(screen.take_scrollback_cleared());
+        assert!(!screen.take_scrollback_cleared(), "the painter takes it once");
     }
 
     #[test]

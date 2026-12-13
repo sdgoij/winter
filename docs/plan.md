@@ -1267,7 +1267,8 @@ data first, so the layouts are pinned by tests before any FFI is written.
   moving the terminal's cursor minimally. A frame also drains the rows the
   screen scrolled away since the last one; when a burst scrolled rows it never
   painted, it replays them into the terminal's history before painting the
-  screen (ADR 111).
+  screen (ADR 111), and a program's `ED 3` is forwarded once as `CSI 3 J` so
+  the terminal's scrollback empties with the console's (ADR 112).
 - [x] `crates/server/src/interact.rs` — `ConsoleInteractDispatch`, the
   production `IInteractDispatch`, writing records into the shared input buffer
   and applying cursor reports

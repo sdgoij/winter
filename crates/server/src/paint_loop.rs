@@ -124,6 +124,7 @@ impl VtPaint {
     fn render(&mut self, screen: &mut ScreenInformation) -> Vec<u8> {
         // The rows that left the screen since the last frame are this frame's
         // history, drained before they can be evicted again.
+        let scrollback_cleared = screen.take_scrollback_cleared();
         let evicted = screen.text_buffer_mut().take_scrolled_rows();
         let buffer = screen.text_buffer();
         let width = buffer.screen_width();
@@ -149,6 +150,12 @@ impl VtPaint {
             // row diff.
             self.last_mutation = None;
             self.last_key = Some(key);
+        }
+
+        // A program's `ED 3` clears the console's history; the terminal keeps
+        // its own, so tell it once (ADR 112).
+        if scrollback_cleared {
+            self.engine.clear_scrollback();
         }
 
         // A row that left the console's screen belongs in the terminal's
@@ -477,6 +484,75 @@ mod tests {
             .map(|row| row.get_text().trim().to_string())
             .collect();
         assert_eq!(screen_text, ["gamma", "delta", "epsilon", "zeta"]);
+    }
+
+    #[test]
+    fn a_program_scrollback_clear_reaches_the_terminal_once() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        #[derive(Clone)]
+        struct Record(Rc<RefCell<Vec<u8>>>);
+        impl Write for Record {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut terminal = term::Terminal::new();
+        terminal.dispatch_mut().page_manager_mut().set_scrollback_height(10);
+        terminal.resize(10, 2);
+        let history_len = |terminal: &mut term::Terminal| {
+            let buffer = terminal.page_manager_mut().active_page().buffer();
+            buffer.read().expect("lock").scrollback_len()
+        };
+
+        let sink = Rc::new(RefCell::new(Vec::new()));
+        let mut paint = VtPaint::new(Record(Rc::clone(&sink)));
+        let mut screen = ScreenInformation::new(10, 2, 0, TextAttribute::new(), TextAttribute::new());
+
+        // Two lines on the screen, then a scroll with a third: the terminal
+        // gains a row of history exactly as in a session.
+        {
+            let buffer = screen.text_buffer_mut();
+            buffer.write_string("one");
+            buffer.cursor_mut().set_position(1, 0);
+            buffer.write_string("two");
+        }
+        let frame = paint.render(&mut screen);
+        terminal.process_bytes(&frame);
+        assert_eq!(history_len(&mut terminal), 0);
+
+        {
+            let buffer = screen.text_buffer_mut();
+            buffer.scroll_region_up(0, 1);
+            buffer.cursor_mut().set_position(1, 0);
+            buffer.write_string("three");
+        }
+        let frame = paint.render(&mut screen);
+        terminal.process_bytes(&frame);
+        assert_eq!(history_len(&mut terminal), 1, "a row scrolled into history");
+
+        // The program's ED 3 already cleared the console's history.
+        screen.text_buffer_mut().clear_scrollback();
+        screen.note_scrollback_cleared();
+        let frame = paint.render(&mut screen);
+        assert!(
+            String::from_utf8_lossy(&frame).contains("\x1b[3J"),
+            "the clear reaches the terminal"
+        );
+        terminal.process_bytes(&frame);
+        assert_eq!(history_len(&mut terminal), 0);
+
+        let frame = paint.render(&mut screen);
+        assert!(
+            !String::from_utf8_lossy(&frame).contains("\x1b[3J"),
+            "one clear is forwarded once"
+        );
     }
 
     #[test]

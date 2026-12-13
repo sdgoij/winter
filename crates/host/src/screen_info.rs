@@ -106,6 +106,11 @@ pub struct ScreenInformation {
     conpty_cursor_position_may_be_wrong: bool,
     /// The modes the program asked the connected terminal to honour.
     terminal_modes: TerminalModes,
+    /// Whether the program cleared the scrollback since the last paint.
+    ///
+    /// `ED 3` clears the console's history; the terminal's scrollback is its
+    /// own, so the painter forwards one `CSI 3 J` (ADR 112).
+    scrollback_cleared: bool,
 }
 
 impl ScreenInformation {
@@ -134,6 +139,7 @@ impl ScreenInformation {
             terminal_scrolling: false,
             conpty_cursor_position_may_be_wrong: false,
             terminal_modes: TerminalModes::default(),
+            scrollback_cleared: false,
         };
         screen.update_bottom();
         screen
@@ -460,6 +466,16 @@ impl ScreenInformation {
     /// Returns the terminal modes mutably, so the VT parser can record a change.
     pub const fn terminal_modes_mut(&mut self) -> &mut TerminalModes {
         &mut self.terminal_modes
+    }
+
+    /// Records that the program asked the terminal to drop its scrollback.
+    pub const fn note_scrollback_cleared(&mut self) {
+        self.scrollback_cleared = true;
+    }
+
+    /// Returns whether a scrollback clear is waiting to reach the terminal.
+    pub const fn take_scrollback_cleared(&mut self) -> bool {
+        std::mem::replace(&mut self.scrollback_cleared, false)
     }
 
     /// Returns the scroll wheel's scale.
