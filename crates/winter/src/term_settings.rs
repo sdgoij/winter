@@ -8,7 +8,7 @@
 //! (ADR 036).
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use server::pty::PtyCommand;
 use settings::Settings;
@@ -115,6 +115,21 @@ impl TerminalSettings {
     }
 }
 
+/// The directory a dropped file or folder names.
+///
+/// A folder is its own directory; a file's parent is, so a drop opens the shell
+/// where the user pointed (ADR 115).
+#[must_use]
+pub fn dropped_directory(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.to_path_buf())
+    }
+}
+
 /// The tab title for a command: its program's name without the extension.
 fn command_title(command: &PtyCommand) -> String {
     Path::new(command.program())
@@ -198,6 +213,20 @@ mod tests {
 
     fn settings(toml: &str) -> Settings {
         settings::parse(toml).expect("settings")
+    }
+
+    #[test]
+    fn a_dropped_path_names_its_own_or_its_parents_directory() {
+        let root = std::env::temp_dir().join(format!("winter-drop-{}", std::process::id()));
+        let folder = root.join("folder");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let file = folder.join("file.txt");
+        std::fs::write(&file, b"x").expect("file");
+
+        assert_eq!(dropped_directory(&folder), folder);
+        assert_eq!(dropped_directory(&file), folder);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

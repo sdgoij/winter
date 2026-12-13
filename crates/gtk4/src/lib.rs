@@ -55,7 +55,7 @@ use winter::session::Session;
 use winter::tabs::{self, StripHit, TabBox, Tabs};
 use winter::term_control::Control;
 use winter::term_events::TerminalEvent;
-use winter::term_settings::TerminalSettings;
+use winter::term_settings::{self, TerminalSettings};
 use winter::terminal_render::TerminalData;
 use winter::view::View;
 
@@ -1056,6 +1056,27 @@ fn activate(app: &Application) {
             }
             glib::ControlFlow::Continue
         });
+    }
+
+    {
+        // A file or folder dropped on the window opens a tab in its directory
+        // (ADR 115). A file manager offers a `gdk::FileList`; a remote file has
+        // no local path, so it is refused rather than opening a wrong folder.
+        let shell = Rc::clone(&shell);
+        let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        target.connect_drop(move |_target, value, _x, _y| {
+            let Ok(files) = value.get::<gdk::FileList>() else {
+                return false;
+            };
+            let Some(path) = files.files().first().and_then(|file| file.path()) else {
+                return false;
+            };
+            if let Ok(mut shell) = shell.try_borrow_mut() {
+                shell.drop_path(&path);
+            }
+            true
+        });
+        window.add_controller(target);
     }
 
     window.present();
@@ -2351,18 +2372,31 @@ impl Shell {
 
     /// Opens the profile's shell in a new tab and activates it.
     fn open_tab(&mut self, profile: Option<&settings::Profile>) {
+        self.open_tab_in(profile, None);
+    }
+
+    /// Opens a tab in the directory a dropped file or folder names (ADR 115).
+    fn drop_path(&mut self, path: &Path) {
+        let directory = term_settings::dropped_directory(path);
+        self.open_tab_in(None, Some(directory.to_string_lossy().into_owned()));
+    }
+
+    /// Opens the profile's shell in a new tab, in `directory` when the caller
+    /// names one (a drop), else where the active tab is.
+    fn open_tab_in(&mut self, profile: Option<&settings::Profile>, directory: Option<String>) {
         let template = match profile {
             Some(profile) => TerminalSettings::for_profile(&self.document, Some(profile)),
             None => self.template.clone(),
         };
         // A new tab opens where the active one is, when its program has said
         // where that is (ADR 108).
-        let directory = self
-            .tabs
-            .active()
-            .and_then(|tab| tab.focused_pane())
-            .and_then(|pane| pane.control.working_directory_path())
-            .map(str::to_string);
+        let directory = directory.or_else(|| {
+            self.tabs
+                .active()
+                .and_then(|tab| tab.focused_pane())
+                .and_then(|pane| pane.control.working_directory_path())
+                .map(str::to_string)
+        });
         let template = template.starting_in(directory.as_deref());
         let id = PaneId(self.next_pane);
         match Pane::spawn(id, &template, self.grid, self.font_size, self.scale, self.gl.clone()) {

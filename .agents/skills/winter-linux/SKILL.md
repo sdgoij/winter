@@ -421,6 +421,12 @@ shells share.
   the release path) queues one again to take it away. `drag_strip` redraws only
   when the order changed, so do not expect a frame for a move that crosses no
   midpoint.
+- **A file dropped on the window opens a tab there.** A `DropTarget` for
+  `gdk::FileList` on the window (ADR 115) takes the first file's
+  `gio::File::path` — a remote file has none and is refused — and
+  `winter::term_settings::dropped_directory` maps a folder to itself and a file
+  to its parent. The tab opens through `open_tab_in`, the new-tab path, so the
+  drop only overrides the starting directory.
 - **A session-leader host must open the pty slave with `O_NOCTTY`.** KIO starts a
   downloaded AppImage as a systemd user service, so Winter is a session leader
   before `main`. Without `O_NOCTTY` the parent's open adopts the slave as its

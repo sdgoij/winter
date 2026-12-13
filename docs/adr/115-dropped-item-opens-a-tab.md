@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-13
-- Related: `crates/winui/src/app.rs`, ADR 108, ADR 114
+- Related: `crates/winui/src/app.rs`, `crates/gtk4/src/lib.rs`, `crates/winter/src/term_settings.rs`, ADR 108, ADR 114
 
 ## Context
 
@@ -16,7 +16,8 @@ The WinUI binding (`windows-reactor-pre` 0.108) exposes `DragEnter`, `DragOver`,
 — that property is generated for `ListView`/`GridView` — but setting the
 `DropPolicy` property casts the border to `IUIElement` and calls
 `SetAllowDrop(true)` itself, and its drop event reads the storage items into
-`DroppedData::StorageItems`.
+`DroppedData::StorageItems`. GTK offers a file manager's drag as a
+`gdk::FileList` through a `DropTarget`, and a remote file has no local path.
 
 ## Decision
 
@@ -25,9 +26,12 @@ The WinUI binding (`windows-reactor-pre` 0.108) exposes `DragEnter`, `DragOver`,
   so a drop anywhere in the window (pane or strip) reaches it.
 - `on_drop` takes the first dropped item's path. A folder is its own directory;
   a file's parent is, so dropping either opens the shell where the user pointed.
-- The tab opens on the current template through the same `add_tab_in` the new-tab
-  chord uses, so profile, font and scheme are unchanged; the named directory
-  only replaces the active tab's as the starting directory.
+  The rule is `winter::term_settings::dropped_directory`, so both shells agree.
+- The tab opens on the current template through the same `add_tab_in`/`open_tab_in`
+  the new-tab chord uses, so profile, font and scheme are unchanged; the named
+  directory only replaces the active tab's as the starting directory.
+- GTK adds a `DropTarget` for `gdk::FileList` to the window (so a drop on the
+  strip works too) and refuses a file with no local path.
 
 ## Rationale
 
@@ -45,6 +49,8 @@ name no valid working directory at all.
   process's working directory, so the tab still opens.
 - The root `Border` exists for the preview key handler (ADR 052); the drop
   policy is the second reason it is a `Border` rather than a bare `Grid`.
+- A GTK drop whose first file is remote (no `gio::File::path`) opens nothing,
+  rather than resolving the URI to some local folder.
 
 ## Alternatives considered
 

@@ -318,9 +318,9 @@ The window's root `Border` takes a dropped file or folder (ADR 115). Its
 `AllowDrop` on the border — the 0.108 binding generates no separate
 `allow_drop` for `Border`, and the policy setter casts it to `IUIElement` and
 calls `SetAllowDrop(true)`. `on_drop` opens a tab through `add_tab_in`, the same
-path the new-tab chord uses, in the dropped folder (a file's parent). Only
-storage items are accepted: a text drop is unsupported and opens nothing, and
-several items use the first.
+path the new-tab chord uses, in the dropped folder (a file's parent, named by
+`winter::term_settings::dropped_directory`). Only storage items are accepted: a
+text drop is unsupported and opens nothing, and several items use the first.
 
 ## Profiles and the drop-down
 

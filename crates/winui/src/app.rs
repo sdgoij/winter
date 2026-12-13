@@ -35,7 +35,7 @@ use winter::session::Session;
 use winter::tabs::{TabBox, Tabs, drag_target};
 use winter::term_control::Control;
 use winter::term_events::TerminalEvent;
-use winter::term_settings::TerminalSettings;
+use winter::term_settings::{self, TerminalSettings};
 use winter::terminal_render::TerminalData;
 use winter::view::View as ViewState;
 
@@ -2595,7 +2595,7 @@ impl Shell {
     /// A folder is its own directory; a file's parent is, so dropping either
     /// lands the new shell where the user pointed.
     fn drop_path(&mut self, path: &str) {
-        let directory = dropped_directory(PathBuf::from(path));
+        let directory = term_settings::dropped_directory(Path::new(path));
         let terminal = self.template.clone();
         self.add_tab_in(terminal, Some(directory.to_string_lossy().into_owned()));
     }
@@ -4224,18 +4224,6 @@ fn tab_index(tabs: &Tabs<Tab>, id: u64) -> Option<usize> {
     (0..tabs.len()).find(|&index| tabs.get(index).is_some_and(|tab| tab.id == id))
 }
 
-/// The directory a dropped file or folder names.
-///
-/// A folder is its own directory; a file's parent is, so a drop opens the tab
-/// where the user pointed.
-fn dropped_directory(path: PathBuf) -> PathBuf {
-    if path.is_dir() {
-        path
-    } else {
-        path.parent().map(Path::to_path_buf).unwrap_or(path)
-    }
-}
-
 /// Black or white, whichever reads on `fill`.
 ///
 /// A fill names no foreground, so a tab's label has to pick a side; a light
@@ -5744,20 +5732,6 @@ mod tests {
         assert_eq!(wide.tab_width, MAX_TAB_WIDTH);
         assert!(narrow.tab_width < wide.tab_width);
         assert_eq!(narrow.boxes[0].width(), narrow.tab_width.round() as i32);
-    }
-
-    #[test]
-    fn a_dropped_path_names_its_own_or_its_parents_directory() {
-        let root = std::env::temp_dir().join(format!("winter-drop-{}", std::process::id()));
-        let folder = root.join("folder");
-        std::fs::create_dir_all(&folder).expect("folder");
-        let file = folder.join("file.txt");
-        std::fs::write(&file, b"x").expect("file");
-
-        assert_eq!(dropped_directory(folder.clone()), folder);
-        assert_eq!(dropped_directory(file), folder);
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
