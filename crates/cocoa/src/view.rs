@@ -7,18 +7,20 @@
 //! same rules the WinUI shell uses.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Sel};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibilityRole, NSAccessibilityTextAreaRole, NSCursor, NSEvent, NSEventModifierFlags, NSTextInputClient,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSAccessibilityRole, NSAccessibilityTextAreaRole, NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo,
+    NSEvent, NSEventModifierFlags, NSPasteboardTypeFileURL, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions,
+    NSView, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString,
-    NSUInteger, NSURL,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
+    NSString, NSUInteger, NSURL,
 };
 
 use term::input::Key;
@@ -133,6 +135,7 @@ define_class!(
                 programs: shell.programs(),
                 hovered_tab: shell.hovered_tab(),
                 hovered_close: shell.hovered_close(),
+                tab_drag: shell.tab_drag(),
                 hovered_new: shell.hovered_new(),
                 hovered_menu: shell.hovered_menu(),
                 colors: shell.strip_colors(),
@@ -450,7 +453,46 @@ define_class!(
                 .unwrap_or(local)
         }
     }
+
+    unsafe impl NSObjectProtocol for TerminalView {}
+
+    unsafe impl NSDraggingDestination for TerminalView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if dragged_path(sender).is_some() {
+                NSDragOperation::Copy
+            } else {
+                NSDragOperation::None
+            }
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            let Some(path) = dragged_path(sender) else {
+                return false.into();
+            };
+            self.ivars().shell.borrow_mut().drop_path(&path);
+            self.setNeedsDisplay(true);
+            true
+        }
+    }
 );
+
+/// The path of the first local file or folder a drag carries.
+fn dragged_path(sender: &ProtocolObject<dyn NSDraggingInfo>) -> Option<PathBuf> {
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    // SAFETY: `classes` names `NSURL`, which conforms to `NSPasteboardReading`,
+    // and nil options are allowed.
+    let objects = unsafe {
+        sender
+            .draggingPasteboard()
+            .readObjectsForClasses_options(&classes, None)
+    }?;
+    let object = objects.firstObject()?;
+    let url = object.downcast_ref::<NSURL>()?;
+    let path = url.isFileURL().then(|| url.path()).flatten()?;
+    Some(PathBuf::from(path.to_string()))
+}
 
 /// The palette's instance state.
 pub struct PaletteIvars {
@@ -547,7 +589,13 @@ impl TerminalView {
         });
         // SAFETY: NSView's designated initializer, called on the main thread
         // with an allocated instance of this subclass.
-        unsafe { msg_send![super(this), initWithFrame: frame] }
+        let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        // A file or folder drag names a directory a tab can open in (ADR 115).
+        // SAFETY: `NSPasteboardTypeFileURL` is AppKit's file-URL type, a
+        // constant `NSString` that lives for the process.
+        let types = NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]);
+        view.registerForDraggedTypes(&types);
+        view
     }
 
     /// Tells the view that the content and its overlays are layers above it.

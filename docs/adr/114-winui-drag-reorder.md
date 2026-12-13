@@ -30,7 +30,8 @@ coordinate a reorder is measured in.
 - The dragged tab is drawn as a lifted card: its fill moves towards an accent
   colour and it carries a 2-DIP accent outline whose left edge is thicker. The
   live reorder puts the tab in the slot it would drop into, and that left edge
-  is the boundary it drops against.
+  is the boundary it drops against. GTK and macOS wear the same lift, reading
+  the index their own reorder already tracks (`Shell::tab_drag` on macOS).
 - Adding or closing a tab resizes the header content but not the `TitleBar`
   control, and the control re-runs its non-client drag region only on its own
   `SizeChanged` or one of its own property changes. The shell therefore flips

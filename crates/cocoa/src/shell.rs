@@ -34,7 +34,7 @@ use winter::sound::Sound;
 use winter::tabs::Tabs;
 use winter::term_control::Control;
 use winter::term_events::TerminalEvent;
-use winter::term_settings::TerminalSettings;
+use winter::term_settings::{self, TerminalSettings};
 use winter::terminal_render::TerminalData;
 use winter::view::View as ViewState;
 #[cfg(feature = "share")]
@@ -513,6 +513,11 @@ impl Shell {
     /// The active tab's split tree, for the chrome's dividers.
     pub(crate) fn splits(&self) -> Vec<(SplitPath, Axis, Fraction, f32)> {
         self.tabs.active().map_or_else(Vec::new, |tab| tab.layout.splits())
+    }
+
+    /// The tab a strip press is dragging, by its live index.
+    pub(crate) fn tab_drag(&self) -> Option<usize> {
+        self.tab_drag
     }
 
     /// The split whose divider is under the pointer, for the chrome's handle
@@ -1199,17 +1204,30 @@ impl Shell {
 
     /// Starts a terminal and adds it as the active tab.
     pub(crate) fn add_tab(&mut self, terminal: TerminalSettings) {
+        self.add_tab_in(terminal, None);
+    }
+
+    /// Opens a tab in the directory a dropped file or folder names (ADR 115).
+    pub(crate) fn drop_path(&mut self, path: &Path) {
+        let directory = term_settings::dropped_directory(path);
+        self.add_tab_in(self.template.clone(), Some(directory.to_string_lossy().into_owned()));
+    }
+
+    /// Starts a terminal and adds it as the active tab, in `directory` when the
+    /// caller names one (a drop), else where the active tab is.
+    fn add_tab_in(&mut self, terminal: TerminalSettings, directory: Option<String>) {
         let Some(mtm) = objc2::MainThreadMarker::new() else {
             return;
         };
         // A new tab opens where the active one is, when its program has said
         // where that is (ADR 108).
-        let directory = self
-            .tabs
-            .active()
-            .and_then(|tab| tab.focused_pane())
-            .and_then(|pane| pane.control.working_directory_path())
-            .map(str::to_string);
+        let directory = directory.or_else(|| {
+            self.tabs
+                .active()
+                .and_then(|tab| tab.focused_pane())
+                .and_then(|pane| pane.control.working_directory_path())
+                .map(str::to_string)
+        });
         let terminal = terminal.starting_in(directory.as_deref());
         self.clear_composition();
         let title = terminal.title.clone();

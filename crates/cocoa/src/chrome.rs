@@ -46,6 +46,10 @@ const RADIUS: f64 = 6.0;
 const GLYPH: f64 = 9.0;
 /// A tab's program icon.
 const TAB_ICON: f64 = 14.0;
+/// How far a dragged tab's fill is lifted towards the accent colour.
+const DRAG_MIX: f32 = 0.30;
+/// The accent a dragged tab and its drop boundary wear.
+const DRAG_ACCENT: (u8, u8, u8) = (96, 165, 250);
 
 /// Where the tabs and the two buttons sit in the strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -490,6 +494,8 @@ pub(crate) struct ChromeState<'a> {
     pub(crate) hovered_tab: Option<usize>,
     /// The tab whose close box the pointer is over.
     pub(crate) hovered_close: Option<usize>,
+    /// The tab a strip press is dragging, by its live index.
+    pub(crate) tab_drag: Option<usize>,
     /// Whether the pointer is over the new-tab button.
     pub(crate) hovered_new: bool,
     /// Whether the pointer is over the drop-down.
@@ -591,6 +597,10 @@ fn draw_tabs(bounds: NSRect, state: &ChromeState<'_>, mtm: MainThreadMarker) {
         if state.hovered_tab == Some(index) && index != state.active {
             fill_color = blend(fill_color, state.colors.active_text, 0.08);
         }
+        let is_dragged = state.tab_drag == Some(index);
+        if is_dragged {
+            fill_color = blend(fill_color, DRAG_ACCENT, DRAG_MIX);
+        }
         let (text_color, close_tint) = if index == state.active {
             (state.colors.active_text, state.colors.active_text)
         } else {
@@ -631,6 +641,26 @@ fn draw_tabs(bounds: NSRect, state: &ChromeState<'_>, mtm: MainThreadMarker) {
             STRIP_HEIGHT / 2.0,
         );
         glyph_cross(centre, close);
+
+        if is_dragged {
+            // A lifted card: an accent outline whose left edge is thicker, the
+            // line it will drop against.
+            let outline = NSRect::new(
+                NSPoint::new(rect.origin.x + 1.0, rect.origin.y + 1.0),
+                NSSize::new((rect.size.width - 2.0).max(1.0), (rect.size.height - 2.0).max(1.0)),
+            );
+            fill(
+                NSRect::new(
+                    NSPoint::new(rect.origin.x, rect.origin.y + 1.0),
+                    NSSize::new(3.0, (rect.size.height - 2.0).max(1.0)),
+                ),
+                DRAG_ACCENT,
+            );
+            let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(outline, RADIUS, RADIUS);
+            color(DRAG_ACCENT).setStroke();
+            path.setLineWidth(2.0);
+            path.stroke();
+        }
     }
 }
 

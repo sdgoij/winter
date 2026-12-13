@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-13
-- Related: `crates/winui/src/app.rs`, `crates/gtk4/src/lib.rs`, `crates/winter/src/term_settings.rs`, ADR 108, ADR 114
+- Related: `crates/winui/src/app.rs`, `crates/gtk4/src/lib.rs`, `crates/cocoa/src/view.rs`, `crates/winter/src/term_settings.rs`, ADR 108, ADR 114
 
 ## Context
 
@@ -32,6 +32,10 @@ The WinUI binding (`windows-reactor-pre` 0.108) exposes `DragEnter`, `DragOver`,
   directory only replaces the active tab's as the starting directory.
 - GTK adds a `DropTarget` for `gdk::FileList` to the window (so a drop on the
   strip works too) and refuses a file with no local path.
+- macOS registers `NSPasteboardTypeFileURL` on the content view (which covers
+  the strip and every pane) and implements `NSDraggingDestination`:
+  `performDragOperation:` reads the first `NSURL`, ignores a non-file URL, and
+  opens the tab through the same path.
 
 ## Rationale
 
@@ -50,7 +54,8 @@ name no valid working directory at all.
 - The root `Border` exists for the preview key handler (ADR 052); the drop
   policy is the second reason it is a `Border` rather than a bare `Grid`.
 - A GTK drop whose first file is remote (no `gio::File::path`) opens nothing,
-  rather than resolving the URI to some local folder.
+  rather than resolving the URI to some local folder. A macOS drop of a
+  non-file URL is refused for the same reason.
 
 ## Alternatives considered
 

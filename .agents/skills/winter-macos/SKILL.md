@@ -228,10 +228,18 @@ With the palette open, the wheel moves its selected row and nothing behind it.
 - **The strip starts after the traffic lights.** The window is
   `FullSizeContentView` with a transparent hidden title bar; `LEFT_INSET` is the
   gap. A press on the empty strip drags the window; a press on a tab selects it
-  and arms a drag, which reorders past a neighbour's midpoint. Full screen hides
-  the buttons, so `windowWillEnterFullScreen:` / `windowWillExitFullScreen:`
-  tell the shell and the inset becomes zero; otherwise the tabs float behind an
-  empty gap.
+  and arms a drag, which reorders past a neighbour's midpoint and paints the
+  dragged tab as a lifted card (`chrome::draw_tabs` reads `Shell::tab_drag`).
+  Full screen hides the buttons, so `windowWillEnterFullScreen:` /
+  `windowWillExitFullScreen:` tell the shell and the inset becomes zero;
+  otherwise the tabs float behind an empty gap.
+- **A file drop is `NSDraggingDestination` on the content view.** `TerminalView`
+  registers `NSPasteboardTypeFileURL` in `new` and implements
+  `draggingEntered:`/`performDragOperation:` inside `define_class!`; the class
+  must also `unsafe impl NSObjectProtocol`. `performDragOperation:` returns
+  objc2's `Bool`, so an early `return` needs `false.into()` (the tail expression
+  is converted for you). Read the first `NSURL` and ignore a non-file URL;
+  `Shell::drop_path` applies the shared folder-versus-file rule (ADR 115).
 - **IME needs `interpretKeyEvents:` in `keyDown:` and a commit-only-once rule.**
   `interpretKeyEvents:` calls `setMarkedText:`/`insertText:`/`doCommandBySelector:`
   synchronously. `insertText:` must commit only when marked text existed, because
