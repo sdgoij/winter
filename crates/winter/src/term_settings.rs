@@ -33,9 +33,12 @@ impl TerminalSettings {
 
     /// Resolves one profile's terminal.
     ///
-    /// A profile that names a title keeps it; otherwise the tab is titled after
-    /// the program, which is what `command_title` gives. A PowerShell profile
-    /// is also given the shell-integration hook (ADR 060).
+    /// The tab is titled by the profile's `title` when it names one, else by the
+    /// profile's `name`, which is what a shell's profile has always been called.
+    /// A command that starts a WSL distribution without a name uses the
+    /// distribution's, and a terminal with no profile at all is titled after the
+    /// program (ADR 107). A PowerShell profile is also given the
+    /// shell-integration hook (ADR 060).
     pub fn for_profile(settings: &Settings, profile: Option<&settings::Profile>) -> Self {
         Self::with_script(settings, profile, shell_integration::installed().as_deref())
     }
@@ -50,10 +53,10 @@ impl TerminalSettings {
         // must agree on a cell's columns, so set it before either shapes a cell.
         types::codepoint_width::set_ambiguous_is_wide(settings.compatibility.ambiguous_width);
 
-        let profile = profile.cloned().unwrap_or_default();
-        let command = PtyCommand::new(&profile.command).args(profile.args.iter().cloned());
+        let template = profile.cloned().unwrap_or_default();
+        let command = PtyCommand::new(&template.command).args(template.args.iter().cloned());
         let command = shell_integration::attach(command, script);
-        let title = profile.title.clone().unwrap_or_else(|| command_title(&command));
+        let title = profile.map_or_else(|| command_title(&command), |profile| profile_title(profile, &command));
 
         Self {
             command,
@@ -70,6 +73,43 @@ fn command_title(command: &PtyCommand) -> String {
         .and_then(std::ffi::OsStr::to_str)
         .unwrap_or("shell")
         .to_string()
+}
+
+/// The title a profile gives its tab, or the program's when it names none.
+fn profile_title(profile: &settings::Profile, command: &PtyCommand) -> String {
+    profile
+        .title
+        .clone()
+        .filter(|title| !title.is_empty())
+        .or_else(|| (!profile.name.is_empty()).then_some(profile.name.clone()))
+        .or_else(|| wsl_distribution(command))
+        .unwrap_or_else(|| command_title(command))
+}
+
+/// The WSL distribution a command starts, when it names one.
+///
+/// The generated WSL profiles carry the distribution as their name already;
+/// this is for a profile a person wrote by hand, whose command is
+/// `wsl.exe -d <name>`.
+fn wsl_distribution(command: &PtyCommand) -> Option<String> {
+    let program = Path::new(command.program())
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)?;
+    if !program.eq_ignore_ascii_case("wsl") {
+        return None;
+    }
+
+    let mut arguments = command.arguments();
+    while let Some(argument) = arguments.next() {
+        let argument = argument.to_string_lossy();
+        if argument == "-d" || argument == "--distribution" {
+            return arguments.next().map(|name| name.to_string_lossy().into_owned());
+        }
+        if let Some(name) = argument.strip_prefix("--distribution=") {
+            return Some(name.to_string());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -93,12 +133,12 @@ mod tests {
         let resolved = TerminalSettings::resolve(&settings);
 
         assert_eq!(resolved.command.program(), "zsh");
-        assert_eq!(resolved.title, "zsh");
+        assert_eq!(resolved.title, "only");
         assert_eq!(resolved.scheme, None);
     }
 
     #[test]
-    fn a_profile_title_wins_over_the_program_name() {
+    fn a_profile_title_wins_over_its_name() {
         let settings = settings(
             r##"
                 [[profiles]]
@@ -163,7 +203,45 @@ mod tests {
 
     #[test]
     fn a_program_without_a_name_is_still_titled() {
-        let settings = settings("[[profiles]]\nname = \"a\"\ncommand = \"sh\"\n");
-        assert!(!TerminalSettings::resolve(&settings).title.is_empty());
+        let profile = settings::Profile {
+            name: String::new(),
+            command: "sh".to_string(),
+            ..settings::Profile::default()
+        };
+        let resolved = TerminalSettings::with_script(&Settings::default(), Some(&profile), None);
+        assert_eq!(resolved.title, "sh");
+    }
+
+    fn wsl_profile(command: &str, args: &[&str]) -> settings::Profile {
+        settings::Profile {
+            name: String::new(),
+            command: command.to_string(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            title: None,
+        }
+    }
+
+    #[test]
+    fn a_wsl_profile_without_a_name_is_titled_by_its_distribution() {
+        let profile = wsl_profile("wsl.exe", &["-d", "FedoraLinux-45"]);
+        let resolved = TerminalSettings::with_script(&Settings::default(), Some(&profile), None);
+        assert_eq!(resolved.title, "FedoraLinux-45");
+    }
+
+    #[test]
+    fn a_long_distribution_option_names_the_tab_too() {
+        let profile = wsl_profile("C:\\WINDOWS\\system32\\wsl.exe", &["--distribution=Debian"]);
+        let resolved = TerminalSettings::with_script(&Settings::default(), Some(&profile), None);
+        assert_eq!(resolved.title, "Debian");
+    }
+
+    #[test]
+    fn a_wsl_profile_with_a_name_keeps_the_name() {
+        let profile = settings::Profile {
+            name: "Fedora".to_string(),
+            ..wsl_profile("wsl.exe", &["-d", "FedoraLinux-45"])
+        };
+        let resolved = TerminalSettings::with_script(&Settings::default(), Some(&profile), None);
+        assert_eq!(resolved.title, "Fedora");
     }
 }

@@ -14,6 +14,7 @@
 use std::io::Write;
 
 use buffer::Row;
+use host::console_information::ConsoleInformation;
 use host::screen_info::{ScreenInformation, TerminalModes};
 use host::vt_engine::{InvalidMap, VtEngine};
 use types::{TextAttribute, Viewport};
@@ -257,6 +258,26 @@ impl VtPaint {
         sequences.as_bytes().to_vec()
     }
 
+    /// Sends the title the program set, once per change.
+    ///
+    /// The launch title is not sent: it is the client's executable path, and the
+    /// tab already has the profile's title. Upstream writes the title in
+    /// `SetConsoleTitleWImpl` through the Vt writer, so only a title the program
+    /// chose reaches the terminal (ADR 107).
+    fn write_title(&mut self, console: &ConsoleInformation) {
+        if !console.has_client_title() {
+            return;
+        }
+        let title = console.title();
+        if self.last_title.as_deref() == Some(title) {
+            return;
+        }
+        let mut sequences = host::vt_sequences::VtSequences::new();
+        sequences.change_title(title);
+        let _ = self.output.write_all(sequences.as_bytes());
+        self.last_title = Some(title.to_string());
+    }
+
     /// Paints one row's runs, letting only the last erase its trailing spaces.
     fn paint_row(engine: &mut VtEngine, snapshot: &RowSnapshot, row: i32) {
         let last = snapshot.runs.len().saturating_sub(1);
@@ -284,13 +305,8 @@ impl PaintSink for VtPaint {
             let _ = self.output.write_all(&modes);
         }
 
-        let title = io.console.borrow().title().to_string();
-        if self.last_title.as_deref() != Some(title.as_str()) {
-            let mut sequences = host::vt_sequences::VtSequences::new();
-            sequences.change_title(&title);
-            let _ = self.output.write_all(sequences.as_bytes());
-            self.last_title = Some(title);
-        }
+        let title = io.console.borrow();
+        self.write_title(&title);
 
         let frame = self.render(&screen);
         if !frame.is_empty() {
@@ -728,5 +744,44 @@ mod tests {
 
         assert_eq!(&*sink.borrow(), b"\x1bPq~~\x1b\\");
         assert!(images.borrow().is_empty(), "the queue is drained");
+    }
+
+    #[test]
+    fn the_launch_title_is_not_forwarded_but_a_set_title_is() {
+        use host::console_information::ConsoleInformation;
+        use host::settings::Settings;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        #[derive(Clone)]
+        struct Record(Rc<RefCell<Vec<u8>>>);
+        impl Write for Record {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let sink = Rc::new(RefCell::new(Vec::new()));
+        let mut paint = VtPaint::new(Record(Rc::clone(&sink)));
+        let mut console = ConsoleInformation::new();
+        console.allocate_console("C:\\WINDOWS\\system32\\wsl.exe", &Settings::new());
+
+        paint.write_title(&console);
+        assert!(
+            sink.borrow().is_empty(),
+            "the launch title is the executable path, not the program's title"
+        );
+
+        console.set_title("FedoraLinux-45");
+        paint.write_title(&console);
+        assert_eq!(&*sink.borrow(), b"\x1b]0;FedoraLinux-45\x07");
+
+        let sent = sink.borrow().len();
+        paint.write_title(&console);
+        assert_eq!(sink.borrow().len(), sent, "an unchanged title is sent once");
     }
 }

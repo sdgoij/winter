@@ -610,6 +610,20 @@ mod tests {
     }
 
     #[test]
+    fn the_defaults_switch_tabs_with_ctrl_tab() {
+        let action = |text: &str| {
+            let chord = Chord::parse(text).expect("chord");
+            DEFAULT_KEYBINDINGS
+                .iter()
+                .find(|binding| binding.keys == chord)
+                .map(|binding| binding.action)
+        };
+
+        assert_eq!(action("ctrl+tab"), Some(Action::NextTab));
+        assert_eq!(action("ctrl+shift+tab"), Some(Action::PrevTab));
+    }
+
+    #[test]
     fn a_file_without_keybindings_gets_the_defaults() {
         let settings = parse("[[profiles]]\nname = \"a\"\ncommand = \"sh\"\n").expect("parse");
         assert_eq!(settings.keybindings, DEFAULT_KEYBINDINGS);

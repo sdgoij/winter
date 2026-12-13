@@ -1757,9 +1757,11 @@ profile by name. The rest of `src/cascadia` remains.
 - [x] `crates/winter/src/term_settings.rs` — Per-terminal settings
   - `TerminalSettings` resolves the command, the tab's title and the scheme when
     a tab opens, as upstream's `TerminalSettings` is resolved from a profile.
-    The command-and-title rules moved here from the shell (ADR 036). **Tests:**
-    the default profile's command and title, a named profile, a profile title
-    overriding the program name, the scheme, and a program with no stem.
+    The command-and-title rules moved here from the shell (ADR 036); the title
+    is the profile's `title`, else its `name`, else a WSL `-d` distribution
+    (ADR 107). **Tests:** the default profile's command and title, a named
+    profile, a profile title overriding its name, a WSL distribution, the
+    scheme, and a program with no stem.
 - [x] `crates/winter/src/term_events.rs` — Event callbacks
   - `TerminalEvent::{Bell, Notification, TitleChanged, WorkingDirectoryChanged,
     CursorBlinkingChanged, ClipboardStore, SelectionsChanged, Exited { code }}`,

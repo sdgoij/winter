@@ -95,6 +95,12 @@ pub struct ConsoleInformation {
     title_and_prefix: String,
     original_title: String,
     link_title: String,
+    /// Whether a client set the title with `SetConsoleTitle`.
+    ///
+    /// The launch title is the client's executable path, not a title the
+    /// program asked for, so the pty host does not report it to the terminal
+    /// (ADR 107).
+    client_title: bool,
     bracketed_paste_mode: bool,
     pending_clipboard: Option<ClipboardData>,
     code_page: u32,
@@ -177,6 +183,7 @@ impl ConsoleInformation {
             title_and_prefix: String::new(),
             original_title: String::new(),
             link_title: String::new(),
+            client_title: false,
             bracketed_paste_mode: false,
             pending_clipboard: None,
             code_page: 0,
@@ -263,8 +270,14 @@ impl ConsoleInformation {
         &mut self.flags
     }
 
-    /// Sets the title without the prefix.
+    /// Sets the title without the prefix, as `SetConsoleTitle` does.
     pub fn set_title(&mut self, title: &str) {
+        self.store_title(title);
+        self.client_title = true;
+    }
+
+    /// Stores a title without marking it as the program's.
+    fn store_title(&mut self, title: &str) {
         self.title.clear();
         self.title.push_str(title);
         self.recompose_title();
@@ -293,6 +306,12 @@ impl ConsoleInformation {
     /// Returns the title without the prefix.
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// Returns whether a client set the title, rather than the launch title
+    /// being the only one the console has.
+    pub const fn has_client_title(&self) -> bool {
+        self.client_title
     }
 
     /// Returns the title with its prefix, as a window shows it.
@@ -381,7 +400,7 @@ impl ConsoleInformation {
         self.default_code_page = code_page;
         self.default_output_code_page = code_page;
 
-        self.set_title(title);
+        self.store_title(title);
         let original_title = translate_console_title(title, true, false, &self.system_root);
         self.set_original_title(&original_title);
 
@@ -617,6 +636,18 @@ mod tests {
         assert_eq!(state.window_size, Size::new(120, 30));
         assert_eq!(state.cursor_size, 50);
         assert_eq!(state.popup_fill_attribute, 0x0007);
+    }
+
+    #[test]
+    fn the_launch_title_is_not_a_title_the_program_set() {
+        let mut console = ConsoleInformation::new();
+        console.allocate_console("C:\\WINDOWS\\system32\\wsl.exe", &Settings::new());
+
+        assert!(!console.has_client_title());
+
+        console.set_title("Ubuntu");
+        assert!(console.has_client_title());
+        assert_eq!(console.title(), "Ubuntu");
     }
 
     #[test]

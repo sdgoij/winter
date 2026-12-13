@@ -55,7 +55,7 @@ Rules:
 | [018](018-egui-first-shell.md) | egui is the first shell; native backends come later | Superseded by ADR 079 |
 | [019](019-terminal-selection-is-app-state.md) | The terminal's viewport and selection are application state | Accepted |
 | [020](020-selection-adds-document-rows.md) | Selection addresses document rows (history first) | Accepted |
-| [021](021-tabs-own-terminals.md) | A tab owns one terminal; the window owns the chords | Accepted |
+| [021](021-tabs-own-terminals.md) | A tab owns one terminal; the window owns the chords | Amended by 107 (the tab's fallback title) |
 | [022](022-settings-json-profiles.md) | Settings are a JSON file of named profiles | Superseded in part by 026 (format and file name) |
 | [023](023-keybindings-are-settings.md) | Keybindings are settings data: typed chords, flat action names, merged over the defaults | Accepted |
 | [024](024-colour-schemes.md) | Colour schemes are settings; `settings` may depend on `types` for the colour vocabulary | Accepted |
@@ -142,3 +142,4 @@ Rules:
 | [104](104-input-event-wakes-a-handle-waiting-client.md) | A client that waits on its stdin handle (Win32-OpenSSH's stdin thread) is woken by setting the input event, so the IO loop polls the driver every pass, even idle; an event-driven wake is the deferred follow-up | Accepted |
 | [105](105-renderer-free-engine.md) | `winter::embed::Engine` is the composition without a renderer — `Control` + `View` + a screen snapshot — and `Surface` is `Engine` + the renderer; a host that paints cells uses the engine, and the renderer stays the separate concern | Accepted |
 | [106](106-vt-input-mode-and-passthrough.md) | An `InputMode` carries the console API's own `ENABLE_*` bits, so a client's `ENABLE_VIRTUAL_TERMINAL_INPUT` is recognised, and the parser forwards a declined sequence to that client, so Win32-OpenSSH and WSL read the arrows and function keys they asked for | Accepted |
+| [107](107-tab-title-comes-from-the-profile.md) | A tab is named by its profile's `title`, then its `name` (a WSL distribution for a nameless WSL profile), and the host never forwards the console's launch title, so a fresh tab is not labelled with the shell's path | Accepted |

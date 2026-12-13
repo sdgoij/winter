@@ -1,6 +1,6 @@
 # ADR 021 — A tab owns one terminal; the window owns the chords
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 107 (the tab's fallback title)
 - Date: 2026-11-22
 - Related: `crates/winter/src/tabs.rs`, `crates/winter/src/ui.rs`;
   ADR 018, ADR 019
