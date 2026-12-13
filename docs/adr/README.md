@@ -106,7 +106,7 @@ Rules:
 | [069](069-tab-grid-and-header-alignment.md) | A tab's icon, title and close are grid columns; the close button hovers; the header sits at the slot's bottom | Amended by 091 (the bar is pinned to 32 DIP) |
 | [070](070-profile-icons-and-menu-groups.md) | A profile with no icon wears the shell's own; the drop-down groups its commands behind a hairline with gear and help glyphs; the About dialog links the repository | Accepted |
 | [071](071-settings-dialog-buttons.md) | The settings dialog's Save and Revert are its primary and secondary buttons, not the last two rows of its content | Accepted |
-| [072](072-macos-appkit-shell.md) | The macOS shell is AppKit for the host and `renderer`'s pixels for the strip and grid; `unsafe` is confined to `macos` | Accepted |
+| [072](072-macos-appkit-shell.md) | The macOS shell is AppKit for the host and `renderer`'s pixels for the strip and grid; `unsafe` is confined to `macos` | Amended by 116 (the settings form) |
 | [072](072-win32-record-character.md) | A Win32 input record carries the character a key types, so Enter, Tab, Backspace and Escape reach a character-reading client | Accepted |
 | [073](073-macos-metal-content.md) | The macOS content path is Metal, presented through a `CAMetalLayer` drawable and read back only for screenshots and the fallback; the software backend is the fallback | Accepted |
 | [074](074-macos-app-bundle.md) | macOS ships as a `Winter.app` bundle in a disk image: the plist and drawn `.icns` come from the binary, the bundle is ad-hoc signed, both architectures are cross-built, and a Finder launch starts in `$HOME` | Accepted |
@@ -151,3 +151,4 @@ Rules:
 | [113](113-clear-host-and-cls-shims.md) | The PowerShell `Clear-Host` whole-buffer space fill and cmd's `cls` whole-buffer scroll are recognised by client and arguments and answered with a full clear, so both empty the terminal's scrollback as Windows Terminal does | Accepted |
 | [114](114-winui-drag-reorder.md) | The WinUI tab strip reorders by dragging: a tab-body press arms a drag, a move is mapped to a slot by the neighbours' midpoints, and `Tabs::move_to` applies it | Accepted |
 | [115](115-dropped-item-opens-a-tab.md) | The WinUI root `Border`, the GTK window and the macOS content view accept a dropped file or folder and open a tab in that folder (a file's parent), on the current template | Accepted |
+| [116](116-macos-settings-form.md) | The macOS settings window is a native AppKit form over `winter::config::Draft`, with WinUI's sections, one document writer and a live preview | Accepted |

@@ -25,7 +25,7 @@ belongs there.
 | `frame.rs` | Software backend pixels to `NSBitmapImageRep` |
 | `metal.rs` | The Metal content backend: drawable presentation, its glyph atlas and the offscreen readback |
 | `icon.rs` | A tab's program icon from `NSWorkspace`, and the drawn app mark, both cached |
-| `settings.rs` | Native settings window over the whole TOML document |
+| `settings.rs` | The native settings form over `winter::config::Draft`, its control tags and action methods |
 | `extension.rs` | The `Host` the extension engine calls, the event pump, the discovery list the extensions window shows, and the load gate. |
 | `extension_window.rs` | The extensions window: a switch per extension, the master switch, and why a row is not running |
 | `panels.rs` | Extension panels: a native control per declarative node, the card and dock layout, and the action that returns an interaction to the shell |
@@ -125,7 +125,7 @@ WINTER_SCREENSHOT=winter-shot.png dist/Winter.app/Contents/MacOS/winter
 
 Read `winter-shot.png`; a correct first frame shows the active tab in the pane's
 fill, the strip's `+` and `▾`, the prompt and a cursor. `WINTER_OPEN_SETTINGS=1`
-opens the settings window on the same run (written as
+opens the settings form on the same run (written as
 `winter-shot-settings.png`), `WINTER_OPEN_EXTENSIONS=1` opens the extensions
 window (`winter-shot-extensions.png`; `=search` opens it on the Search tab,
 which is the one that fetches), `WINTER_OPEN_FIND=1` opens the find bar
@@ -225,6 +225,19 @@ With the palette open, the wheel moves its selected row and nothing behind it.
 - **The tick syncs the layers and the find controls.** A divider drag or a split
   changes the fractions inside the shell, so the chrome moves immediately and
   the content and find controls follow on the next 16 ms tick.
+- **A settings text field names its draft field by tag.** `controlTextDidChange:`
+  reads the tag and applies the edit without rebuilding, so focus stays in the
+  field; add/remove rebuild the form and resize the document view. The
+  registries text view is identified by identity because `NSTextView` has no
+  settable tag. Save is enabled only while the draft is dirty and valid, and
+  the preview is updated from `refresh`, not only from a rebuild.
+- **A settings reload reaches an open form through `Tick`.** `Shell::tick` sets
+  `Tick::settings`; the controller then calls `SettingsWindow::poll`, which
+  replaces a clean draft and marks a dirty one as conflicting. Do not sync the
+  form on every tick: that would fight a field the user is editing.
+- **The settings window paints its own backdrop.** AppKit draws the window
+  behind the content view, and `cacheDisplayInRect` does not include it, so
+  without `BackdropView` the capture is white under the controls.
 - **A tab press must not let AppKit drag the window.** `mouseDownCanMoveWindow`
   defaults to true for a non-opaque view, and AppKit then intercepts a press in
   the title-bar strip as a window drag before `mouseDown:` reaches the view, so

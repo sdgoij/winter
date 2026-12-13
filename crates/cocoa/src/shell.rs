@@ -185,6 +185,8 @@ pub(crate) struct Tick {
     pub(crate) notifications: Vec<(String, String)>,
     /// A registry fetch, install or uninstall moved the extensions window on.
     pub(crate) registry: bool,
+    /// The settings file was re-read by the poll.
+    pub(crate) settings: bool,
     /// Something was drawn, so the view needs a new frame.
     pub(crate) redraw: bool,
 }
@@ -1013,6 +1015,8 @@ impl Shell {
             observed,
             settings_reloaded,
         );
+
+        tick.settings = settings_reloaded;
 
         self.paint(now, mtm);
         tick.redraw = true;

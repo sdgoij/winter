@@ -1,6 +1,6 @@
 # ADR 072 — The macOS shell is AppKit, with our renderer for the chrome
 
-- Status: Accepted
+- Status: Amended by 116 (the settings window became a form over the draft)
 - Date: 2026-11-24
 - Related: `crates/cocoa/`, `crates/cocoa/Cargo.toml`,
   `docs/macos-shell-scope.md`; ADRs 040, 041, 051, 061, 062, 064, 068, 069
@@ -62,6 +62,9 @@ clipboard; `NSTimer` on the main run loop is the pty poll.
    with the reader startup uses before writing it. This is a deliberate
    divergence from WinUI's structured rows (ADRs 028–032): a native document
    editor gives every section at once without a second, drifting schema UI.
+   **Amended by ADR 116:** the window is now a native form over
+   `winter::config::Draft`, the model WinUI's dialog edits, with the same
+   sections and one document writer.
 8. **The menu bar is the platform's.** A Shell menu carries new/close/next/
    previous tab and Find; the Edit menu carries the standard `copy:`/`paste:`
    selectors with a nil target, so the responder chain gives them to the terminal

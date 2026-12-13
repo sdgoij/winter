@@ -71,9 +71,10 @@ ADRs 064, 068, 069 (the strip), `crates/cocoa/src/`.
 - DECANM, schemes, OSC titles, cursor shapes, the visual bell and `NSBeep`, and
   OSC 777 notifications through `notify-rust`.
 - The shell's drawn icon (ADR 058) as the application icon.
-- A native settings window that edits the whole TOML document — font,
-  profiles, keybindings, schemes, themes and the defaults — and validates it
-  with the same reader startup uses before saving.
+- A native settings form over `winter::config::Draft` — the model WinUI edits
+  — with the defaults, profiles, keybindings, schemes and themes, Save/Revert,
+  conflict reporting and a live TOML preview. Save goes through the same
+  reader and writer as startup (ADR 116).
 - A `Winter.app` bundle with the drawn icon (ADR 074): `just app` builds
   `dist/Winter.app`, and `just package` puts it in a compressed disk image with
   an `Applications` shortcut, so it starts from Finder or the Dock instead of
@@ -108,7 +109,7 @@ ADRs 064, 068, 069 (the strip), `crates/cocoa/src/`.
 | `frame.rs` | The software backend's pixels as an `NSBitmapImageRep`, and the byte order |
 | `metal.rs` | The Metal content backend: pipelines, glyph atlas, image textures, drawable presentation and the offscreen readback (ADR 073) |
 | `icon.rs` | A tab's program icon from Launch Services, the drawn application mark (ADR 058) and the bundle's iconset (ADR 074), all cached |
-| `settings.rs` | The native settings window and its action methods |
+| `settings.rs` | The native settings form over `config::Draft`, its control tags and action methods |
 | `keys.rs` | Virtual-key codes and layout-character selection |
 
 `main.rs` chooses this shell under `cfg(target_os = "macos")`; `lib.rs` keeps the
@@ -225,8 +226,8 @@ hdiutil verify dist/winter-<version>-<target>.dmg
 ```
 
 A first frame shows the active tab in the pane's colour, the strip, the prompt
-and the cursor. `WINTER_OPEN_SETTINGS=1` exercises the settings window's
-construction on the same run, `WINTER_OPEN_PALETTE=1` puts the card over the
+and the cursor. `WINTER_OPEN_SETTINGS=1` puts the settings form on screen on the
+same run, `WINTER_OPEN_PALETTE=1` puts the card over the
 pane with its rows and chords, and `WINTER_SPLIT=1` splits the first tab into
 side-by-side panes with their own prompts, a divider and the focused pane's
 border. A crash in any of them happens before the capture.

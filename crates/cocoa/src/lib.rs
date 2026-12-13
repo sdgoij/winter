@@ -585,6 +585,14 @@ define_class!(
                 shell.tick(Instant::now(), mtm)
             };
 
+            // A save noticed by the poll refreshes an open settings window, or
+            // tells it that a dirty draft now conflicts with the file.
+            if tick.settings
+                && let Some(window) = &*self.ivars().settings_window.borrow()
+            {
+                window.poll(mtm);
+            }
+
             if let Some(title) = tick.title {
                 self.ivars().window.setTitle(&NSString::from_str(&title));
             }
