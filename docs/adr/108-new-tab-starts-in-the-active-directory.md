@@ -1,6 +1,6 @@
 # ADR 108 — A new tab starts in the active tab's directory
 
-- Status: Accepted
+- Status: Amended by ADR 109
 - Date: 2026-12-13
 - Related: `crates/host/src/passthrough.rs`,
   `crates/winter/src/term_control.rs`, `crates/winter/src/term_settings.rs`,

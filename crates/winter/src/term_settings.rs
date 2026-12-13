@@ -7,6 +7,7 @@
 //! the colour scheme — and leaves the rest of the file where the window reads it
 //! (ADR 036).
 
+use std::ffi::OsString;
 use std::path::Path;
 
 use server::pty::PtyCommand;
@@ -36,9 +37,16 @@ impl TerminalSettings {
     ///
     /// A program reports its directory with ConEmu's OSC 9;9 (ADR 108). A
     /// missing directory is ignored: a process started in one fails to spawn,
-    /// and the app's own directory is the working fallback.
+    /// and the app's own directory is the working fallback. A WSL shell reports
+    /// a Linux path the host cannot check, so it becomes `wsl.exe --cd` instead
+    /// of the process's own working directory (ADR 109).
     pub fn starting_in(mut self, directory: Option<&str>) -> Self {
-        if let Some(directory) = directory.filter(|directory| Path::new(directory).is_dir()) {
+        let Some(directory) = directory.filter(|directory| !directory.is_empty()) else {
+            return self;
+        };
+        if shell_integration::is_wsl_program(&self.command) {
+            self.command = wsl_starting_in(self.command.clone(), directory);
+        } else if Path::new(directory).is_dir() {
             self.command = self.command.clone().current_dir(directory);
         }
         self
@@ -51,24 +59,43 @@ impl TerminalSettings {
     /// A command that starts a WSL distribution without a name uses the
     /// distribution's, and a terminal with no profile at all is titled after the
     /// program (ADR 107). A PowerShell profile is also given the
-    /// shell-integration hook (ADR 060).
+    /// shell-integration hook (ADR 060), and a plain WSL profile the bash hook
+    /// (ADR 109).
     pub fn for_profile(settings: &Settings, profile: Option<&settings::Profile>) -> Self {
-        Self::with_script(settings, profile, shell_integration::installed().as_deref())
+        Self::with_scripts(
+            settings,
+            profile,
+            shell_integration::installed().as_deref(),
+            shell_integration::installed_for_bash().as_deref(),
+        )
     }
 
-    /// Resolves one profile's terminal with the shell hook's location given.
-    ///
-    /// `script` is where the hook lives, or `None` to start the profile exactly
-    /// as the file wrote it. Tests pass a path of their own so they never touch
-    /// the user's cache directory.
+    /// Resolves one profile's terminal with the PowerShell hook's location
+    /// given and no bash hook, which is what the shell tests use.
+    #[cfg(test)]
     fn with_script(settings: &Settings, profile: Option<&settings::Profile>, script: Option<&Path>) -> Self {
+        Self::with_scripts(settings, profile, script, None)
+    }
+
+    /// Resolves one profile's terminal with both hooks' locations given.
+    ///
+    /// Each path is where that hook lives, or `None` to leave the matching
+    /// shell alone. Tests pass paths of their own so they never touch the
+    /// user's cache directory.
+    fn with_scripts(
+        settings: &Settings,
+        profile: Option<&settings::Profile>,
+        powershell: Option<&Path>,
+        bash: Option<&Path>,
+    ) -> Self {
         // The width policy is process-wide: the console host and the renderer
         // must agree on a cell's columns, so set it before either shapes a cell.
         types::codepoint_width::set_ambiguous_is_wide(settings.compatibility.ambiguous_width);
 
         let template = profile.cloned().unwrap_or_default();
         let command = PtyCommand::new(&template.command).args(template.args.iter().cloned());
-        let command = shell_integration::attach(command, script);
+        let command = shell_integration::attach(command, powershell);
+        let command = shell_integration::attach_wsl(command, bash);
         let title = profile.map_or_else(|| command_title(&command), |profile| profile_title(profile, &command));
 
         Self {
@@ -105,10 +132,7 @@ fn profile_title(profile: &settings::Profile, command: &PtyCommand) -> String {
 /// this is for a profile a person wrote by hand, whose command is
 /// `wsl.exe -d <name>`.
 fn wsl_distribution(command: &PtyCommand) -> Option<String> {
-    let program = Path::new(command.program())
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)?;
-    if !program.eq_ignore_ascii_case("wsl") {
+    if !shell_integration::is_wsl_program(command) {
         return None;
     }
 
@@ -123,6 +147,40 @@ fn wsl_distribution(command: &PtyCommand) -> Option<String> {
         }
     }
     None
+}
+
+/// Returns `command` with WSL's `--cd` set to `directory`, before any command
+/// the launch starts.
+///
+/// `--cd` is how a distribution changes directory: setting the Windows process's
+/// own directory would name a path on the wrong side of the boundary (ADR 109).
+fn wsl_starting_in(command: PtyCommand, directory: &str) -> PtyCommand {
+    let arguments: Vec<OsString> = command.arguments().map(std::ffi::OsStr::to_os_string).collect();
+    let end = arguments
+        .iter()
+        .position(|argument| matches!(argument.to_str(), Some("-e" | "--exec" | "--")))
+        .unwrap_or(arguments.len());
+
+    let mut rebuilt = Vec::with_capacity(arguments.len() + 2);
+    let mut index = 0;
+    while index < end {
+        let text = arguments[index].to_string_lossy();
+        if text == "--cd" {
+            index += 2;
+            continue;
+        }
+        if text.starts_with("--cd=") {
+            index += 1;
+            continue;
+        }
+        rebuilt.push(arguments[index].clone());
+        index += 1;
+    }
+    rebuilt.push(OsString::from("--cd"));
+    rebuilt.push(OsString::from(directory));
+    rebuilt.extend(arguments[end..].iter().cloned());
+
+    PtyCommand::new(command.program()).args(rebuilt)
 }
 
 #[cfg(test)]
@@ -275,6 +333,57 @@ mod tests {
         for directory in [Some("Z:\\definitely\\not\\here"), None] {
             let resolved = TerminalSettings::resolve(&settings).starting_in(directory);
             assert_eq!(resolved.command.working_directory(), None, "{directory:?}");
+        }
+    }
+
+    /// A hook path this platform can hand to a WSL launch.
+    fn hook_path() -> &'static Path {
+        #[cfg(windows)]
+        {
+            Path::new(r"C:\cache\winter\shell-integration.sh")
+        }
+        #[cfg(not(windows))]
+        {
+            Path::new("/mnt/c/cache/winter/shell-integration.sh")
+        }
+    }
+
+    #[test]
+    fn a_wsl_tab_starts_in_the_reported_linux_directory() {
+        let settings =
+            settings("[[profiles]]\nname = \"Fedora\"\ncommand = \"wsl.exe\"\nargs = [\"-d\", \"Fedora\"]\n");
+
+        let resolved = TerminalSettings::with_scripts(&settings, settings.profile(), None, Some(hook_path()))
+            .starting_in(Some("/tmp"));
+
+        let arguments: Vec<String> = resolved
+            .command
+            .arguments()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(&arguments[..4], &["-d", "Fedora", "--cd", "/tmp"]);
+        assert_eq!(&arguments[4..7], &["-e", "sh", "-c"]);
+        assert_eq!(resolved.command.working_directory(), None, "wsl.exe resolves the path");
+    }
+
+    #[test]
+    fn a_profiles_own_wsl_directory_is_replaced() {
+        for arguments in [vec!["-d", "Fedora", "--cd", "~"], vec!["-d", "Fedora", "--cd=~"]] {
+            let quoted: Vec<String> = arguments.iter().map(|argument| format!("\"{argument}\"")).collect();
+            let settings = settings(&format!(
+                "[[profiles]]\nname = \"Fedora\"\ncommand = \"wsl.exe\"\nargs = [{}]\n",
+                quoted.join(", ")
+            ));
+
+            let resolved =
+                TerminalSettings::with_script(&settings, settings.profile(), None).starting_in(Some("/home/t"));
+
+            let arguments: Vec<String> = resolved
+                .command
+                .arguments()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(arguments, ["-d", "Fedora", "--cd", "/home/t"]);
         }
     }
 }

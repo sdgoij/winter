@@ -1634,9 +1634,12 @@ profile by name. The rest of `src/cascadia` remains.
   reads the native path a program reported with ConEmu's `OSC 9;9`, which the
   host's `Passthrough` now forwards to the terminal, and
   `TerminalSettings::starting_in` sets the new command's `current_dir` when the
-  directory still exists (ADR 108). **Tests:** the split out of a console
-  write, the OSC kept apart from the OSC 7 URI, and a missing directory left
-  alone.
+  directory still exists (ADR 108). A plain `wsl.exe` profile is started through
+  `shell-integration.sh`: `sh -c` execs the login shell, bash loads the hook with
+  `--init-file`, the hook reports `$PWD`, and the next tab passes it to
+  `wsl.exe --cd` (ADR 109). **Tests:** the split out of a console write, the OSC
+  kept apart from the OSC 7 URI, a missing directory left alone, and the WSL
+  `--cd` inserted and replaced.
 - [x] `crates/winter/src/layout.rs` — Pane management
   - The binary split tree with fractional rectangles, restored after ADR 079
     deleted the egui shell that used it. A tab is a tree of panes, each leaf a

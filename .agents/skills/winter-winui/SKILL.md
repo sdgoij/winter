@@ -364,15 +364,21 @@ Red ticks need an exit code, and only the shell has one. The shells start a
 PowerShell profile through `shell_integration::attach`, which appends
 `-NoExit -File <script>` (ADR 060).
 
-- The script is `crates/winter/shell-integration/winter.ps1`, embedded with
-  `include_str!` and written to `%LOCALAPPDATA%\winter\`. Edit the file in the
-  tree, never the copy in the cache: the copy is rewritten when it differs.
+- The scripts are `crates/winter/shell-integration/winter.ps1` and
+  `winter.sh`, embedded with `include_str!` and written to
+  `%LOCALAPPDATA%\winter\`. Edit the file in the tree, never the copy in the
+  cache: the copy is rewritten when it differs.
 - `-File` runs after the user's profile, so the hook wraps that prompt; it
   captures the original once, so sourcing it twice does not nest.
 - It is attached only to `powershell`/`pwsh` whose arguments name nothing else
   (`-Command`, `-File`, `-EncodedCommand`, `-NonInteractive` or a bare script
   all decline). `-File` takes the rest of the command line, so appending after
   one would steal the user's arguments.
+- A plain `wsl.exe` profile gets the bash hook instead: `attach_wsl` appends
+  `-e sh -c <launcher>`, the launcher execs the login shell from `getent`, and
+  bash loads `winter.sh` with `--init-file`. The hook reports `$PWD` with
+  `OSC 9;9`, and `starting_in` turns the next tab's report into `wsl.exe --cd`
+  (ADR 109). A zsh or fish distribution is exec'd unchanged and gets no hook.
 - `WINTER_SHELL_INTEGRATION=0` turns it off for a shell.
 - `start_prompt` and `start_command` make one mark per row and never merge into
   an adjacent one (ADR 060). Merged marks were a real bug: every tick reported

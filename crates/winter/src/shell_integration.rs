@@ -15,6 +15,9 @@ use server::pty::PtyCommand;
 /// The script, embedded so the hook never depends on the install layout.
 const SCRIPT: &str = include_str!("../shell-integration/winter.ps1");
 
+/// The bash hook a WSL distribution loads with `--init-file` (ADR 109).
+const BASH: &str = include_str!("../shell-integration/winter.sh");
+
 /// The variable that keeps the hook off a shell; `0` turns it off.
 pub const OPT_OUT: &str = "WINTER_SHELL_INTEGRATION";
 
@@ -40,7 +43,7 @@ pub fn installed() -> Option<PathBuf> {
     static WRITTEN: OnceLock<Option<PathBuf>> = OnceLock::new();
     WRITTEN
         .get_or_init(|| {
-            if std::env::var_os(OPT_OUT).is_some_and(|value| value == "0") {
+            if opted_out() {
                 return None;
             }
             let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
@@ -49,12 +52,40 @@ pub fn installed() -> Option<PathBuf> {
         .clone()
 }
 
-/// Writes the script into `directory`, keeping an up-to-date copy.
+/// The path the bash hook was written to, or `None` when it could not be.
+///
+/// Worth writing beside the PowerShell hook: the shell already writes that one
+/// whether or not a profile uses it, so the two hooks share one cache directory
+/// and one refresh rule.
+pub fn installed_for_bash() -> Option<PathBuf> {
+    static WRITTEN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    WRITTEN
+        .get_or_init(|| {
+            if opted_out() {
+                return None;
+            }
+            let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
+            write_named(&base.join("winter"), "shell-integration.sh", BASH).ok()
+        })
+        .clone()
+}
+
+/// Whether the user turned the hooks off with `WINTER_SHELL_INTEGRATION=0`.
+fn opted_out() -> bool {
+    std::env::var_os(OPT_OUT).is_some_and(|value| value == "0")
+}
+
+/// Writes the PowerShell script into `directory`, keeping an up-to-date copy.
 fn write_script(directory: &Path) -> std::io::Result<PathBuf> {
-    let path = directory.join("shell-integration.ps1");
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(SCRIPT) {
+    write_named(directory, "shell-integration.ps1", SCRIPT)
+}
+
+/// Writes `text` to `directory/name`, keeping an up-to-date copy.
+fn write_named(directory: &Path, name: &str, text: &str) -> std::io::Result<PathBuf> {
+    let path = directory.join(name);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
         std::fs::create_dir_all(directory)?;
-        std::fs::write(&path, SCRIPT)?;
+        std::fs::write(&path, text)?;
     }
     Ok(path)
 }
@@ -79,6 +110,98 @@ pub fn attach(command: PtyCommand, script: Option<&Path>) -> PtyCommand {
         hooked = hooked.arg("-NoExit");
     }
     hooked.arg("-File").arg(script.as_os_str())
+}
+
+/// Attaches the bash hook to a plain `wsl.exe` launch, when `script` is the
+/// hook's path on this machine.
+///
+/// The distribution starts `sh`, which execs the user's login shell; bash loads
+/// `script` as its init file, and any other shell is exec'd unchanged, so a
+/// zsh or fish profile keeps working (ADR 109).
+pub fn attach_wsl(command: PtyCommand, script: Option<&Path>) -> PtyCommand {
+    let Some(script) = script else {
+        return command;
+    };
+    if !is_wsl_shell(&command) {
+        return command;
+    }
+    let Some(init) = wsl_path(script) else {
+        return command;
+    };
+    command.arg("-e").arg("sh").arg("-c").arg(wsl_launch(&init))
+}
+
+/// Whether `command` plainly starts a distribution's shell: `wsl.exe` with only
+/// a distribution, user or starting-directory option, and no command of its
+/// own.
+pub(crate) fn is_wsl_shell(command: &PtyCommand) -> bool {
+    if !is_wsl_program(command) {
+        return false;
+    }
+    let mut arguments = command.arguments();
+    while let Some(argument) = arguments.next() {
+        let Some(text) = argument.to_str() else {
+            return false;
+        };
+        if matches!(text, "-d" | "--distribution" | "-u" | "--user" | "--cd") {
+            if arguments.next().is_none() {
+                return false;
+            }
+        } else if text.starts_with("--distribution=") || text.starts_with("--user=") || text.starts_with("--cd=") {
+            // The value is part of the argument.
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `command` runs a WSL distribution.
+pub(crate) fn is_wsl_program(command: &PtyCommand) -> bool {
+    Path::new(command.program())
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .is_some_and(|program| program.eq_ignore_ascii_case("wsl"))
+}
+
+/// `path` as the distribution sees it, when it is on a mounted drive.
+///
+/// The default mount root is `/mnt`; a distribution that remounts its drives
+/// elsewhere is not supported, so the hook is skipped rather than guessed
+/// wrong.
+fn wsl_path(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let text = path.to_str()?;
+        let mut characters = text.chars();
+        let drive = characters.next()?;
+        if characters.next()? != ':' || !drive.is_ascii_alphabetic() {
+            return None;
+        }
+        let rest = characters.as_str().replace('\\', "/");
+        Some(format!("/mnt/{}{}", drive.to_ascii_lowercase(), rest))
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_str().map(str::to_string)
+    }
+}
+
+/// The `sh -c` program that starts the user's shell with the hook when it is
+/// bash.
+fn wsl_launch(init: &str) -> String {
+    // A single quote in the path would end the shell's quoting; close, escape
+    // and reopen it.
+    let quoted = init.replace('\'', r"'\''");
+    format!(
+        "winter_shell=$(getent passwd \"$(id -u)\" 2>/dev/null | cut -d: -f7)\n\
+         [ -n \"$winter_shell\" ] || winter_shell=$SHELL\n\
+         [ -n \"$winter_shell\" ] || winter_shell=/bin/sh\n\
+         if [ -f '{quoted}' ] && [ \"${{winter_shell##*/}}\" = bash ]; then\n\
+           exec \"$winter_shell\" --init-file '{quoted}'\n\
+         fi\n\
+         exec \"$winter_shell\""
+    )
 }
 
 /// The switches whose next argument is their value, not a command.
@@ -269,5 +392,95 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).expect("read"), SCRIPT);
 
         std::fs::remove_dir_all(&directory).expect("clean up");
+    }
+
+    #[test]
+    fn the_bash_hook_is_written_beside_the_powershell_one() {
+        let directory = std::env::temp_dir().join(format!("winter-bash-hook-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&directory);
+
+        let path = write_named(&directory, "shell-integration.sh", BASH).expect("write");
+        assert_eq!(path, directory.join("shell-integration.sh"));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), BASH);
+
+        std::fs::write(&path, "old").expect("replace");
+        write_named(&directory, "shell-integration.sh", BASH).expect("rewrite");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), BASH);
+
+        std::fs::remove_dir_all(&directory).expect("clean up");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wsl_profile_is_started_through_the_bash_hook() {
+        let command = PtyCommand::new("wsl.exe").args(["-d", "Fedora"]);
+
+        let hooked = attach_wsl(command, Some(Path::new(r"C:\cache\winter\shell-integration.sh")));
+
+        let arguments = arguments(hooked);
+        assert_eq!(&arguments[..2], &["-d", "Fedora"]);
+        assert_eq!(&arguments[2..5], &["-e", "sh", "-c"]);
+        assert!(
+            arguments[5].contains("--init-file '/mnt/c/cache/winter/shell-integration.sh'"),
+            "{}",
+            arguments[5]
+        );
+    }
+
+    #[test]
+    fn a_wsl_command_of_its_own_is_left_alone() {
+        for args in [
+            vec!["-d", "Fedora", "-e", "vim"],
+            vec!["--shutdown"],
+            vec!["-d", "Fedora", "uname"],
+            vec!["-d", "Fedora", "--"],
+        ] {
+            let command = PtyCommand::new("wsl.exe").args(args.clone());
+            assert_eq!(
+                attach_wsl(command.clone(), Some(Path::new("hook.sh"))),
+                command,
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_program_that_is_not_wsl_gets_no_bash_hook() {
+        let command = PtyCommand::new("bash").args(["-l"]);
+        assert_eq!(attach_wsl(command.clone(), Some(Path::new("hook.sh"))), command);
+    }
+
+    #[test]
+    fn the_launch_script_picks_the_users_shell() {
+        let launch = wsl_launch("/mnt/c/cache/winter/shell-integration.sh");
+
+        assert!(launch.contains("getent passwd"));
+        assert!(launch.contains("= bash"));
+        assert!(launch.contains("--init-file '/mnt/c/cache/winter/shell-integration.sh'"));
+        assert!(launch.ends_with("exec \"$winter_shell\""));
+    }
+
+    #[test]
+    fn a_quote_in_the_hook_path_does_not_end_the_quoting() {
+        let launch = wsl_launch("/mnt/c/it's here/hook.sh");
+
+        assert!(launch.contains(r"--init-file '/mnt/c/it'\''s here/hook.sh'"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_becomes_the_distros_mount_path() {
+        let path = Path::new(r"C:\Users\T\AppData\Local\winter\shell-integration.sh");
+
+        assert_eq!(
+            wsl_path(path).as_deref(),
+            Some("/mnt/c/Users/T/AppData/Local/winter/shell-integration.sh")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_without_a_drive_is_not_a_mount_path() {
+        assert_eq!(wsl_path(Path::new(r"\\server\share\hook.sh")), None);
     }
 }
