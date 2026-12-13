@@ -225,6 +225,11 @@ With the palette open, the wheel moves its selected row and nothing behind it.
 - **The tick syncs the layers and the find controls.** A divider drag or a split
   changes the fractions inside the shell, so the chrome moves immediately and
   the content and find controls follow on the next 16 ms tick.
+- **A tab press must not let AppKit drag the window.** `mouseDownCanMoveWindow`
+  defaults to true for a non-opaque view, and AppKit then intercepts a press in
+  the title-bar strip as a window drag before `mouseDown:` reaches the view, so
+  a tab cannot be grabbed. `TerminalView` returns false; `press` calls
+  `performWindowDragWithEvent:` itself when the press is in empty strip space.
 - **The strip starts after the traffic lights.** The window is
   `FullSizeContentView` with a transparent hidden title bar; `LEFT_INSET` is the
   gap. A press on the empty strip drags the window; a press on a tab selects it

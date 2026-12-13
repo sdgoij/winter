@@ -84,6 +84,15 @@ define_class!(
             true
         }
 
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            // A non-opaque view defaults to letting AppKit drag the window from
+            // a press; in the title-bar strip that happens before a tab press
+            // reaches `mouseDown:`, so the tab is never grabbed. The empty strip
+            // drags the window itself in `press`.
+            false
+        }
+
         #[unsafe(method(updateTrackingAreas))]
         fn update_tracking_areas(&self) {
             // SAFETY: `self` is an NSView; calling its inherited implementation
