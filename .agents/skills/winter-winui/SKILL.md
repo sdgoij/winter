@@ -311,6 +311,17 @@ negative top margin: the explicit height replaced it). Tabs and the button
 group stay interactive; the rest of the row drags the window. The window title
 remains the active tab's title for the taskbar.
 
+## Drag and drop
+
+The window's root `Border` takes a dropped file or folder (ADR 115). Its
+`DropPolicy` accepts storage items as a copy, which is also what sets
+`AllowDrop` on the border — the 0.108 binding generates no separate
+`allow_drop` for `Border`, and the policy setter casts it to `IUIElement` and
+calls `SetAllowDrop(true)`. `on_drop` opens a tab through `add_tab_in`, the same
+path the new-tab chord uses, in the dropped folder (a file's parent). Only
+storage items are accepted: a text drop is unsupported and opens nothing, and
+several items use the first.
+
 ## Profiles and the drop-down
 
 `Shell::profiles` is what the window offers: the settings file's profiles, then

@@ -10,7 +10,7 @@
 //! high-DPI monitor gets physical pixels rather than a stretched image.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -634,6 +634,8 @@ pub(super) enum Message {
     PanelLeave(String),
     /// The shell's window, so the wheel hook can be installed.
     Window(isize),
+    /// A file or folder was dropped on the window; open a tab in its directory.
+    Dropped(String),
     /// One edit in the settings dialog.
     Settings(SettingsMessage),
     /// The find bar's query changed.
@@ -940,6 +942,7 @@ impl Component for Shell {
         let menu_sender = keys.clone();
         let escape = keys.clone();
         let releases = keys.clone();
+        let dropped = keys.clone();
         let bindings = Rc::clone(&self.bindings);
 
         // The strip is ours, not a `TabView`: only then can a tab carry the
@@ -1640,6 +1643,18 @@ impl Component for Shell {
         }
 
         let root: View = Border::new()
+            // A file or folder dropped anywhere in the window opens a tab in
+            // its directory (a file's parent). The drop policy is also what
+            // enables `AllowDrop` on the root and lets the reactor accept the
+            // storage items; without it the drop is reported as unsupported.
+            .drop_policy(DragDropPolicy::new().storage_items(DragDropAction::new(DragDropOperation::Copy)))
+            .on_drop(move |data: DroppedData| {
+                if let DroppedData::StorageItems(items) = data
+                    && let Some(item) = items.into_iter().next()
+                {
+                    let _ = dropped.send(Message::Dropped(item.path));
+                }
+            })
             .on_preview_key_down(RoutedCallback::new(move |info: KeyEventInfo| {
                 if !menu_open || info.status.is_released {
                     return false;
@@ -1751,6 +1766,7 @@ impl Component for Shell {
                 self._wheel = wheel::install(handle);
                 icon::apply(handle);
             }
+            Message::Dropped(path) => self.drop_path(&path),
             Message::Settings(message) => self.settings_message(message),
             Message::FindQuery(text) => self.find_query(text),
             Message::FindStep(forward) => self.find_step(forward),
@@ -2571,14 +2587,31 @@ impl Shell {
 
     /// Starts a terminal and adds it as the active tab.
     fn add_tab(&mut self, terminal: TerminalSettings) {
+        self.add_tab_in(terminal, None);
+    }
+
+    /// Opens a tab in the directory a dropped file or folder names.
+    ///
+    /// A folder is its own directory; a file's parent is, so dropping either
+    /// lands the new shell where the user pointed.
+    fn drop_path(&mut self, path: &str) {
+        let directory = dropped_directory(PathBuf::from(path));
+        let terminal = self.template.clone();
+        self.add_tab_in(terminal, Some(directory.to_string_lossy().into_owned()));
+    }
+
+    /// Starts a terminal and adds it as the active tab, in `directory` when the
+    /// caller names one (a drop), else where the active tab is.
+    fn add_tab_in(&mut self, terminal: TerminalSettings, directory: Option<String>) {
         // A new tab opens where the active one is, when its program has said
         // where that is (ADR 108).
-        let directory = self
-            .tabs
-            .active()
-            .and_then(|tab| tab.focused_pane())
-            .and_then(|pane| pane.control.working_directory_path())
-            .map(str::to_string);
+        let directory = directory.or_else(|| {
+            self.tabs
+                .active()
+                .and_then(|tab| tab.focused_pane())
+                .and_then(|pane| pane.control.working_directory_path())
+                .map(str::to_string)
+        });
         let terminal = terminal.starting_in(directory.as_deref());
         let title = terminal.title.clone();
         let id = PaneId(self.next_pane);
@@ -4191,6 +4224,18 @@ fn tab_index(tabs: &Tabs<Tab>, id: u64) -> Option<usize> {
     (0..tabs.len()).find(|&index| tabs.get(index).is_some_and(|tab| tab.id == id))
 }
 
+/// The directory a dropped file or folder names.
+///
+/// A folder is its own directory; a file's parent is, so a drop opens the tab
+/// where the user pointed.
+fn dropped_directory(path: PathBuf) -> PathBuf {
+    if path.is_dir() {
+        path
+    } else {
+        path.parent().map(Path::to_path_buf).unwrap_or(path)
+    }
+}
+
 /// Black or white, whichever reads on `fill`.
 ///
 /// A fill names no foreground, so a tab's label has to pick a side; a light
@@ -5699,6 +5744,20 @@ mod tests {
         assert_eq!(wide.tab_width, MAX_TAB_WIDTH);
         assert!(narrow.tab_width < wide.tab_width);
         assert_eq!(narrow.boxes[0].width(), narrow.tab_width.round() as i32);
+    }
+
+    #[test]
+    fn a_dropped_path_names_its_own_or_its_parents_directory() {
+        let root = std::env::temp_dir().join(format!("winter-drop-{}", std::process::id()));
+        let folder = root.join("folder");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let file = folder.join("file.txt");
+        std::fs::write(&file, b"x").expect("file");
+
+        assert_eq!(dropped_directory(folder.clone()), folder);
+        assert_eq!(dropped_directory(file), folder);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
