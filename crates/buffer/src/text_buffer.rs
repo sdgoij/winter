@@ -30,6 +30,12 @@ pub const DEFAULT_SCROLLBACK_HEIGHT: i32 = 300;
 /// widened pane cannot join it. These rows are never displayed or copied.
 const REFLOW_CONTEXT_ROWS: usize = 256;
 
+/// How many rows that left the screen are kept for the painter to replay.
+///
+/// The painter drains them after every frame; the cap only bounds a burst that
+/// scrolls many more rows than one terminal screen before the next paint.
+const MAX_PENDING_SCROLL: usize = 4096;
+
 /// A row in the text buffer with screen-to-buffer index mapping.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -136,13 +142,6 @@ pub struct TextBuffer {
     hyperlinks: HyperlinkMap,
     /// The mutation ID, incremented on each write.
     mutation_id: u64,
-    /// How many rows have scrolled off the top of the screen, ever.
-    ///
-    /// A host paints the console's screen and needs to know when a row left it:
-    /// that is the only moment it can put the row in its own scrollback. The
-    /// count does not wrap when the scrollback is full, so a long session still
-    /// reports every row.
-    scrolled_rows: u64,
     /// Rows pushed off the top of the screen, oldest first.
     ///
     /// This is the storage reflow will rewrap into; until the view offset exists
@@ -152,6 +151,13 @@ pub struct TextBuffer {
     /// reflow can see the start of a line whose top crosses the viewport edge.
     /// Not part of the document: nothing displays or copies them.
     reflow_context: std::collections::VecDeque<Row>,
+    /// Rows that left the screen since the painter last looked, oldest first.
+    ///
+    /// A console with no scrollback discards them, but the terminal still has
+    /// to receive them: the painter drains this after each frame and replays
+    /// them into the terminal's history (ADR 111). They are not part of the
+    /// document, so no read API returns them.
+    pending_scroll: std::collections::VecDeque<Row>,
 }
 
 /// A simple VecDeque-like wrapper for circular buffer operations.
@@ -423,9 +429,9 @@ impl TextBuffer {
             marks: Marks::new(),
             hyperlinks: HyperlinkMap::new(),
             mutation_id: 0,
-            scrolled_rows: 0,
             scrollback: std::collections::VecDeque::new(),
             reflow_context: std::collections::VecDeque::new(),
+            pending_scroll: std::collections::VecDeque::new(),
         };
         buffer.allocate_rows();
         buffer
@@ -844,20 +850,28 @@ impl TextBuffer {
             };
             replacement.blank();
             let index = self.scrollback_height as usize;
-            if let Some(buffered) = self.rows.get_mut(index) {
-                let evicted = std::mem::replace(&mut buffered.row, replacement);
-                self.scrollback.push_back(evicted);
+            let evicted = self
+                .rows
+                .get_mut(index)
+                .map(|buffered| std::mem::replace(&mut buffered.row, replacement));
+            if let Some(evicted) = evicted {
+                self.scrollback.push_back(evicted.clone());
+                self.note_scrolled(&evicted);
             }
-        } else if let Some(evicted) = self.rows.get(0) {
+        } else {
             // With no scrollback the row is not part of the document, but it is
             // the only record that the new top may continue a line, so a reflow
-            // keeps it as context.
-            self.reflow_context.push_back(evicted.row.clone());
-            while self.reflow_context.len() > REFLOW_CONTEXT_ROWS {
-                self.reflow_context.pop_front();
+            // keeps it as context; the painter also needs it to send the line it
+            // scrolled away (ADR 111).
+            let evicted = self.rows.get(0).map(|buffered| buffered.row.clone());
+            if let Some(evicted) = evicted {
+                self.reflow_context.push_back(evicted.clone());
+                while self.reflow_context.len() > REFLOW_CONTEXT_ROWS {
+                    self.reflow_context.pop_front();
+                }
+                self.note_scrolled(&evicted);
             }
         }
-        self.scrolled_rows += 1;
         self.rows.rotate_start_forward();
 
         let bottom = self.screen_height - 1;
@@ -874,9 +888,22 @@ impl TextBuffer {
         self.scrollback.len()
     }
 
-    /// Returns how many rows have scrolled off the top of the screen, ever.
-    pub const fn scrolled_rows(&self) -> u64 {
-        self.scrolled_rows
+    /// Returns the rows that left the screen since the last call, oldest first.
+    ///
+    /// The painter drains this after every frame so the terminal receives the
+    /// lines the console scrolled away, whether or not the console keeps a
+    /// scrollback (ADR 111). The rows are not part of the document.
+    pub fn take_scrolled_rows(&mut self) -> std::collections::VecDeque<Row> {
+        std::mem::take(&mut self.pending_scroll)
+    }
+
+    /// Keeps `row` for the next paint, dropping the oldest when the queue is
+    /// full.
+    fn note_scrolled(&mut self, row: &Row) {
+        if self.pending_scroll.len() >= MAX_PENDING_SCROLL {
+            self.pending_scroll.pop_front();
+        }
+        self.pending_scroll.push_back(row.clone());
     }
 
     /// Returns how many rows the document holds: history plus the screen.
@@ -1268,6 +1295,7 @@ impl TextBuffer {
     pub fn clear_scrollback(&mut self) {
         self.scrollback.clear();
         self.reflow_context.clear();
+        self.pending_scroll.clear();
         self.mutation_id += 1;
     }
 
@@ -1481,13 +1509,7 @@ impl TextBuffer {
         // screen and belong in the history, as with a line feed. Programs that
         // drive the screen with `CSI S` — ConPTY does — would otherwise lose
         // the rows they scrolled away.
-        if delta < 0
-            && top == 0
-            && bottom == self.screen_height - 1
-            && left == 0
-            && right == self.screen_width - 1
-            && self.scrollback_height > 0
-        {
+        if delta < 0 && top == 0 && bottom == self.screen_height - 1 && left == 0 && right == self.screen_width - 1 {
             for _ in 0..amount {
                 self.scroll_region_up(0, self.screen_height - 1);
             }
@@ -2454,7 +2476,6 @@ mod tests {
 
         buffer.scroll_one_row_up();
 
-        assert_eq!(buffer.scrolled_rows(), 1, "the scroll is counted");
         assert_eq!(buffer.scrollback_row_text(0).as_deref().map(str::trim_end), Some("ab"));
         assert_eq!(buffer.get_row_at_screen_line(0).unwrap().get_text().trim_end(), "cd");
         assert!(!buffer.get_row_at_screen_line(1).unwrap().contains_text());
@@ -2463,14 +2484,13 @@ mod tests {
     #[test]
     fn a_plain_line_scroll_down_moves_the_rows_and_keeps_the_history() {
         // The mirror of the scroll up: content moves down, the bottom row is
-        // dropped, and nothing enters the history or the painter's count.
+        // dropped, and nothing enters the history.
         let mut buffer = TextBuffer::with_dimensions(4, 2, 4);
         write_text_at(&mut buffer, 0, 0, "ab");
         write_text_at(&mut buffer, 1, 0, "cd");
 
         buffer.scroll_one_row_down();
 
-        assert_eq!(buffer.scrolled_rows(), 0, "a scroll down does not touch the count");
         assert_eq!(buffer.scrollback_len(), 0, "nothing enters the history");
         assert!(!buffer.get_row_at_screen_line(0).unwrap().contains_text());
         assert_eq!(buffer.get_row_at_screen_line(1).unwrap().get_text().trim_end(), "ab");
@@ -3142,6 +3162,22 @@ mod tests {
         assert_eq!(text(0).as_deref(), Some("one"));
         assert_eq!(text(1).as_deref(), Some("two"));
         assert_eq!(text(2).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_scrolled_row_is_kept_for_the_painter_without_a_scrollback() {
+        let mut buffer = TextBuffer::with_dimensions(5, 2, 0);
+        buffer.write_string("one");
+        buffer.cursor_mut().set_position(1, 0);
+        buffer.write_string("two");
+
+        let blank = OutputCell::from_char(' ');
+        buffer.scroll_rect_vertically(0, 1, 0, 4, -1, &blank);
+
+        let rows = buffer.take_scrolled_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get_text().trim(), "one");
+        assert!(buffer.take_scrolled_rows().is_empty(), "the painter drains the queue");
     }
 
     #[test]

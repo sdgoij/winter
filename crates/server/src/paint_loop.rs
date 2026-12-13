@@ -88,10 +88,6 @@ pub struct VtPaint {
     last_cursor: Option<(i32, i32)>,
     /// The buffer mutation the last frame covered.
     last_mutation: Option<u64>,
-    /// How many rows the console had scrolled off when the last frame was
-    /// painted. The difference is how far the terminal must scroll to keep the
-    /// rows, so `None` until the first frame learns the count.
-    last_scrolled_rows: Option<u64>,
     /// The terminal modes the last frame sent.
     last_modes: Option<TerminalModes>,
     /// The title the last frame sent.
@@ -113,7 +109,6 @@ impl VtPaint {
             last_key: None,
             last_cursor: None,
             last_mutation: None,
-            last_scrolled_rows: None,
             last_modes: None,
             last_title: None,
             output: Box::new(output),
@@ -126,7 +121,10 @@ impl VtPaint {
     /// the engine's erase-character optimisation only on the row's last run.
     /// Rows whose text and attributes match the last frame are skipped, so a
     /// cursor move or a single changed line no longer repaints the screen.
-    fn render(&mut self, screen: &ScreenInformation) -> Vec<u8> {
+    fn render(&mut self, screen: &mut ScreenInformation) -> Vec<u8> {
+        // The rows that left the screen since the last frame are this frame's
+        // history, drained before they can be evicted again.
+        let evicted = screen.text_buffer_mut().take_scrolled_rows();
         let buffer = screen.text_buffer();
         let width = buffer.screen_width();
         let height = buffer.screen_height();
@@ -134,10 +132,11 @@ impl VtPaint {
         self.engine.update_viewport(Viewport::new(Size::new(width, height)));
 
         let key = (width, height, buffer.is_alternate());
+        let size_changed = self
+            .last_key
+            .is_none_or(|(old_width, old_height, _)| (old_width, old_height) != (width, height));
+        let buffer_changed = self.last_key.is_some_and(|(_, _, alternate)| alternate != key.2);
         if self.last_key != Some(key) {
-            let size_changed =
-                self.last_key.map(|(old_width, old_height, _)| (old_width, old_height)) != Some((width, height));
-            let buffer_changed = self.last_key.map(|(_, _, alternate)| alternate) != Some(key.2);
             if size_changed {
                 self.invalid.resize(height.max(0) as usize);
             }
@@ -149,28 +148,34 @@ impl VtPaint {
             // A resize or buffer swap may not bump the mutation, so force the
             // row diff.
             self.last_mutation = None;
-            // The scroll count belongs to the buffer, not the size: a row that
-            // left the screen between frames must still reach the terminal's
-            // history even when the frame also reports a new size. Only a
-            // buffer swap makes the count unrelated.
-            if buffer_changed {
-                self.last_scrolled_rows = None;
-            }
             self.last_key = Some(key);
         }
 
         // A row that left the console's screen belongs in the terminal's
-        // scrollback. Without an explicit scroll the row diff would repaint the
-        // shifted screen and the row would be lost, which is what a ConPTY
-        // client sees as an empty history.
-        let scrolled_rows = buffer.scrolled_rows();
-        if let Some(previous) = self.last_scrolled_rows {
-            let scrolled = scrolled_rows.saturating_sub(previous).min(height.max(0) as u64) as i32;
-            if scrolled > 0 && !key.2 {
-                self.engine.scroll_up(scrolled);
+        // scrollback. When the terminal already shows it (the last frame put it
+        // at the top), a scroll moves it there. A burst can scroll rows the last
+        // frame never painted, though: a plain scroll would then move the
+        // previous frame's rows into history and leave the written rows as
+        // blanks. The buffer keeps the evicted rows until this frame, so replay
+        // them in that case (ADR 111).
+        if !evicted.is_empty() {
+            let count = i32::try_from(evicted.len()).unwrap_or(i32::MAX);
+            if buffer_changed {
+                // The other buffer has its own history.
+            } else if size_changed {
+                // The rows wrap at the old width; the terminal is already the
+                // new width, so only their count can be kept.
+                self.engine.scroll_up(count.min(height.max(0)));
+            } else if self.evicted_rows_were_painted(&evicted, width, height) {
+                self.engine.scroll_up(count);
+            } else {
+                self.replay_evicted(&evicted, width, height);
+                // The screen no longer holds the previous frame's rows; repaint
+                // it all rather than diffing against a picture the terminal lost.
+                self.invalid.invalidate_all();
+                self.last_mutation = None;
             }
         }
-        self.last_scrolled_rows = Some(scrolled_rows);
 
         if self.last_mutation != Some(buffer.mutation_id()) {
             let mut current = Vec::with_capacity(height.max(0) as usize);
@@ -290,6 +295,42 @@ impl VtPaint {
             column += run.columns;
         }
     }
+
+    /// Whether the last frame painted the rows that have scrolled off since.
+    ///
+    /// The terminal still shows that frame, so scrolling it by the same count
+    /// moves exactly those rows into its history; anything else would move the
+    /// wrong rows there.
+    fn evicted_rows_were_painted(&self, evicted: &std::collections::VecDeque<Row>, width: i32, height: i32) -> bool {
+        if evicted.len() > height.max(0) as usize || evicted.len() > self.rows.len() {
+            return false;
+        }
+        evicted
+            .iter()
+            .zip(&self.rows)
+            .all(|(row, snapshot)| row_snapshot(row, width) == *snapshot)
+    }
+
+    /// Paints the rows that left the screen into the terminal's top rows and
+    /// scrolls them into its history, in screen-sized chunks.
+    ///
+    /// The caller repaints the whole screen afterwards, so the terminal's screen
+    /// may hold stale rows here.
+    fn replay_evicted(&mut self, evicted: &std::collections::VecDeque<Row>, width: i32, height: i32) {
+        if height <= 0 {
+            return;
+        }
+        let mut painted = 0;
+        while painted < evicted.len() {
+            let chunk = (evicted.len() - painted).min(height as usize);
+            for (offset, row) in evicted.iter().skip(painted).take(chunk).enumerate() {
+                let snapshot = row_snapshot(row, width);
+                Self::paint_row(&mut self.engine, &snapshot, offset as i32);
+            }
+            self.engine.scroll_up(i32::try_from(chunk).unwrap_or(i32::MAX));
+            painted += chunk;
+        }
+    }
 }
 
 impl PaintSink for VtPaint {
@@ -297,7 +338,7 @@ impl PaintSink for VtPaint {
         let Some(output) = io.current_output.as_ref() else {
             return;
         };
-        let screen = output.screen().borrow();
+        let mut screen = output.screen().borrow_mut();
 
         let modes = self.render_modes(&screen);
         if !modes.is_empty() {
@@ -308,7 +349,7 @@ impl PaintSink for VtPaint {
         let title = io.console.borrow();
         self.write_title(&title);
 
-        let frame = self.render(&screen);
+        let frame = self.render(&mut screen);
         if !frame.is_empty() {
             // A closed pipe ends the session; the driver read will report it.
             let _ = self.output.write_all(&frame);
@@ -353,7 +394,7 @@ mod tests {
         screen.text_buffer_mut().write_string("one");
 
         let mut paint = VtPaint::new(std::io::sink());
-        let _ = paint.render(&screen);
+        let _ = paint.render(&mut screen);
 
         // A scroll moves the bottom row's text up and reveals a blank row, so
         // the row that left the screen must reach the terminal's scrollback as
@@ -361,10 +402,81 @@ mod tests {
         screen.text_buffer_mut().cursor_mut().set_position(1, 0);
         screen.text_buffer_mut().write_string("two");
         screen.text_buffer_mut().scroll_region_up(0, 1);
-        let frame = paint.render(&screen);
+        let frame = paint.render(&mut screen);
         let text = String::from_utf8(frame).expect("the frame is UTF-8");
 
         assert!(text.contains("\x1b[1S"), "frame was {text:?}");
+    }
+
+    #[test]
+    fn a_burst_replays_rows_it_scrolled_before_painting_them() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        #[derive(Clone)]
+        struct Record(Rc<RefCell<Vec<u8>>>);
+        impl Write for Record {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let sink = Rc::new(RefCell::new(Vec::new()));
+        let mut paint = VtPaint::new(Record(Rc::clone(&sink)));
+        let mut screen = ScreenInformation::new(10, 4, 0, TextAttribute::new(), TextAttribute::new());
+
+        let mut terminal = term::Terminal::new();
+        terminal.dispatch_mut().page_manager_mut().set_scrollback_height(10);
+        terminal.resize(10, 4);
+
+        // The first frame: a banner and a prompt, with the cursor below them.
+        {
+            let buffer = screen.text_buffer_mut();
+            buffer.cursor_mut().set_position(0, 0);
+            buffer.write_string("banner");
+            buffer.cursor_mut().set_position(1, 0);
+            buffer.write_string("prompt");
+            buffer.cursor_mut().set_position(2, 0);
+        }
+        let frame = paint.render(&mut screen);
+        terminal.process_bytes(&frame);
+
+        // A burst writes six lines in one paint interval. Four rows scroll off,
+        // but only the two that were on screen before the burst were painted;
+        // the terminal would otherwise move its two blank rows into history.
+        {
+            let buffer = screen.text_buffer_mut();
+            buffer.cursor_mut().set_position(2, 0);
+            buffer.write_string("alpha");
+            buffer.cursor_mut().set_position(3, 0);
+            buffer.write_string("beta");
+            for line in ["gamma", "delta", "epsilon", "zeta"] {
+                buffer.scroll_region_up(0, 3);
+                buffer.cursor_mut().set_position(3, 0);
+                buffer.write_string(line);
+            }
+        }
+        let frame = paint.render(&mut screen);
+        terminal.process_bytes(&frame);
+
+        let page = terminal.page_manager_mut().active_page();
+        let buffer = page.buffer();
+        let buffer = buffer.read().expect("the terminal buffer");
+        let history: Vec<String> = (0..buffer.scrollback_len())
+            .filter_map(|index| buffer.scrollback_row_text(index))
+            .map(|text| text.trim().to_string())
+            .collect();
+        assert_eq!(history, ["banner", "prompt", "alpha", "beta"]);
+
+        let screen_text: Vec<String> = (0..4)
+            .filter_map(|line| buffer.get_row_at_screen_line(line))
+            .map(|row| row.get_text().trim().to_string())
+            .collect();
+        assert_eq!(screen_text, ["gamma", "delta", "epsilon", "zeta"]);
     }
 
     #[test]
@@ -373,7 +485,7 @@ mod tests {
         screen.text_buffer_mut().write_string("hi");
 
         let mut paint = VtPaint::new(std::io::sink());
-        let frame = paint.render(&screen);
+        let frame = paint.render(&mut screen);
         let text = String::from_utf8(frame).expect("the frame is UTF-8");
 
         // The size reaches the terminal first, so its rows are the ones painted.
@@ -384,10 +496,10 @@ mod tests {
 
     #[test]
     fn an_empty_row_is_erased_rather_than_printed() {
-        let screen = ScreenInformation::new(20, 1, 0, TextAttribute::new(), TextAttribute::new());
+        let mut screen = ScreenInformation::new(20, 1, 0, TextAttribute::new(), TextAttribute::new());
 
         let mut paint = VtPaint::new(std::io::sink());
-        let frame = paint.render(&screen);
+        let frame = paint.render(&mut screen);
         let text = String::from_utf8(frame).expect("the frame is UTF-8");
 
         assert!(text.starts_with("\x1b[8;1;20t"), "frame was {text:?}");
@@ -400,8 +512,8 @@ mod tests {
         screen.text_buffer_mut().write_string("hi");
 
         let mut paint = VtPaint::new(std::io::sink());
-        let _ = paint.render(&screen);
-        let frame = paint.render(&screen);
+        let _ = paint.render(&mut screen);
+        let frame = paint.render(&mut screen);
 
         assert!(frame.is_empty(), "nothing changed, so nothing is painted");
     }
@@ -420,13 +532,13 @@ mod tests {
         }
 
         let mut paint = VtPaint::new(std::io::sink());
-        let _ = paint.render(&screen);
+        let _ = paint.render(&mut screen);
 
         // Replace the middle row only.
         screen.text_buffer_mut().cursor_mut().set_position(1, 0);
         screen.text_buffer_mut().write_string("TWO");
 
-        let frame = paint.render(&screen);
+        let frame = paint.render(&mut screen);
         let text = String::from_utf8(frame).expect("the frame is UTF-8");
 
         assert!(text.contains("TWO"), "frame was {text:?}");
@@ -440,10 +552,10 @@ mod tests {
         screen.text_buffer_mut().write_string("hi");
 
         let mut paint = VtPaint::new(std::io::sink());
-        let _ = paint.render(&screen);
+        let _ = paint.render(&mut screen);
 
         screen.text_buffer_mut().cursor_mut().set_position(1, 0);
-        let frame = paint.render(&screen);
+        let frame = paint.render(&mut screen);
         let text = String::from_utf8(frame).expect("the frame is UTF-8");
 
         assert!(!text.is_empty(), "the cursor still moved");
@@ -497,26 +609,26 @@ mod tests {
 
         // The first frame establishes the terminal's state.
         vt.process(Rc::clone(&screen), "main");
-        let _ = paint.render(&screen.borrow());
+        let _ = paint.render(&mut screen.borrow_mut());
 
         // A program that owns the screen hides the cursor for its whole run; the
         // console buffer records it, and the frame must carry it to the terminal.
         vt.process(Rc::clone(&screen), "\x1b[?25l");
-        let hidden = String::from_utf8(paint.render(&screen.borrow())).expect("UTF-8");
+        let hidden = String::from_utf8(paint.render(&mut screen.borrow_mut())).expect("UTF-8");
         assert!(
             hidden.contains("\x1b[?25l"),
             "the client's hide must reach the terminal: {hidden:?}"
         );
 
         vt.process(Rc::clone(&screen), "\x1b[?25h");
-        let shown = String::from_utf8(paint.render(&screen.borrow())).expect("UTF-8");
+        let shown = String::from_utf8(paint.render(&mut screen.borrow_mut())).expect("UTF-8");
         assert!(
             shown.contains("\x1b[?25h"),
             "the client's show must reach the terminal: {shown:?}"
         );
 
         assert!(
-            paint.render(&screen.borrow()).is_empty(),
+            paint.render(&mut screen.borrow_mut()).is_empty(),
             "an unchanged cursor state is silent"
         );
     }
@@ -549,10 +661,10 @@ mod tests {
         let mut paint = VtPaint::new(std::io::sink());
 
         vt.process(Rc::clone(&screen), "main");
-        let _ = paint.render(&screen.borrow());
+        let _ = paint.render(&mut screen.borrow_mut());
 
         vt.process(Rc::clone(&screen), "\x1b[?1049halt");
-        let frame = paint.render(&screen.borrow());
+        let frame = paint.render(&mut screen.borrow_mut());
         let text = String::from_utf8_lossy(&frame);
 
         assert!(text.contains("\x1b[?1049h"), "frame was {text:?}");
@@ -571,12 +683,12 @@ mod tests {
         }
 
         let mut paint = VtPaint::new(std::io::sink());
-        let _ = paint.render(&screen);
+        let _ = paint.render(&mut screen);
 
         // A row leaves the screen, then the pane resizes before the next frame.
         screen.text_buffer_mut().scroll_region_up(0, 1);
         screen.text_buffer_mut().resize(6, 1);
-        let frame = paint.render(&screen);
+        let frame = paint.render(&mut screen);
         let text = String::from_utf8(frame).expect("the frame is UTF-8");
 
         // The row that left must scroll into the terminal's history even though
@@ -625,19 +737,19 @@ mod tests {
             );
             // The host paints what the write produced at the current size, then
             // applies a resize before the next paint.
-            let frame = paint.render(&screen.borrow());
+            let frame = paint.render(&mut screen.borrow_mut());
             client.process_bytes(&frame);
             if index % 7 == 0 {
                 let (width, height) = sizes[(index as usize / 7) % sizes.len()];
                 client.resize(width, height);
                 screen.borrow_mut().text_buffer_mut().resize(width, height);
-                let frame = paint.render(&screen.borrow());
+                let frame = paint.render(&mut screen.borrow_mut());
                 client.process_bytes(&frame);
             }
         }
         client.resize(300, 50);
         screen.borrow_mut().text_buffer_mut().resize(300, 50);
-        let frame = paint.render(&screen.borrow());
+        let frame = paint.render(&mut screen.borrow_mut());
         client.process_bytes(&frame);
 
         let handle = client.page_manager_mut().active_page().buffer();
@@ -699,7 +811,7 @@ mod tests {
         }
 
         let mut paint = VtPaint::new(std::io::sink());
-        let _ = paint.render(&screen);
+        let _ = paint.render(&mut screen);
 
         // Replace only the wrapped row; the continuation row is unchanged.
         {
@@ -709,7 +821,7 @@ mod tests {
             buffer.get_row_at_screen_line_mut(0).unwrap().set_wrap(true);
         }
 
-        let frame = paint.render(&screen);
+        let frame = paint.render(&mut screen);
         let text = String::from_utf8(frame).expect("the frame is UTF-8");
 
         // The continuation must be painted with the wrapped row: the terminal

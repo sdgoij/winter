@@ -1264,7 +1264,10 @@ data first, so the layouts are pinned by tests before any FFI is written.
 - [x] `crates/server/src/paint_loop.rs` — `VtPaint`, the output half of the
   in-process session: it diffs the screen against its last frame, marks changed
   rows in an `InvalidMap` and emits only those, as per-cell attribute runs,
-  moving the terminal's cursor minimally
+  moving the terminal's cursor minimally. A frame also drains the rows the
+  screen scrolled away since the last one; when a burst scrolled rows it never
+  painted, it replays them into the terminal's history before painting the
+  screen (ADR 111).
 - [x] `crates/server/src/interact.rs` — `ConsoleInteractDispatch`, the
   production `IInteractDispatch`, writing records into the shared input buffer
   and applying cursor reports

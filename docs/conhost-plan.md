@@ -218,7 +218,9 @@ order:
     108).
 - [x] Paint loop: `server::paint_loop::VtPaint` writes a frame after each served
   request, directly to the pty output pipe, covering only the dirty rows and the
-  minimally moved cursor.
+  minimally moved cursor. A burst that scrolled rows before they were painted
+  replays them from the buffer's drained queue, so the terminal's history keeps
+  every line (ADR 111).
 - **Exit:** golden byte tests per primitive; a sixel/kitty sequence reaches the
   pipe intact (the ADR 055 requirement).
 
