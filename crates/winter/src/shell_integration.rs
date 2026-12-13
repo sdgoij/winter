@@ -198,12 +198,25 @@ pub(crate) fn is_wsl_shell(command: &PtyCommand) -> bool {
     true
 }
 
+/// The file name of a program line, without its directory or extension.
+///
+/// A settings file can name a Windows path on any platform, and a program can be
+/// a Unix path on Windows, so both separators are honoured rather than the
+/// host's own path rules. A trailing dot-extension is dropped, as
+/// `Path::file_stem` would on its own platform.
+pub(crate) fn program_stem(program: &OsStr) -> Option<&str> {
+    let text = program.to_str()?;
+    let name = text.rsplit(['\\', '/']).next().unwrap_or(text);
+    Some(match name.rsplit_once('.') {
+        // A dotfile such as `.bashrc` has no extension.
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => name,
+    })
+}
+
 /// Whether `command` runs a WSL distribution.
 pub(crate) fn is_wsl_program(command: &PtyCommand) -> bool {
-    Path::new(command.program())
-        .file_stem()
-        .and_then(OsStr::to_str)
-        .is_some_and(|program| program.eq_ignore_ascii_case("wsl"))
+    program_stem(command.program()).is_some_and(|program| program.eq_ignore_ascii_case("wsl"))
 }
 
 /// `path` as the distribution sees it, when it is on a mounted drive.

@@ -132,9 +132,7 @@ pub fn dropped_directory(path: &Path) -> PathBuf {
 
 /// The tab title for a command: its program's name without the extension.
 fn command_title(command: &PtyCommand) -> String {
-    Path::new(command.program())
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)
+    shell_integration::program_stem(command.program())
         .unwrap_or("shell")
         .to_string()
 }
@@ -342,6 +340,17 @@ mod tests {
         let profile = wsl_profile("C:\\WINDOWS\\system32\\wsl.exe", &["--distribution=Debian"]);
         let resolved = TerminalSettings::with_script(&Settings::default(), Some(&profile), None);
         assert_eq!(resolved.title, "Debian");
+    }
+
+    #[test]
+    fn a_windows_program_path_is_titled_by_its_name() {
+        let profile = settings::Profile {
+            name: String::new(),
+            command: "C:\\WINDOWS\\system32\\cmd.exe".to_string(),
+            ..settings::Profile::default()
+        };
+        let resolved = TerminalSettings::with_script(&Settings::default(), Some(&profile), None);
+        assert_eq!(resolved.title, "cmd");
     }
 
     #[test]
