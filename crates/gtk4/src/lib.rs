@@ -92,6 +92,8 @@ const STRIP_HEIGHT: i32 = 28;
 const TITLE_INSET: i32 = 10;
 /// The tab's corner radius, matching Breeze's frame radius.
 const RADIUS: f64 = 5.0;
+/// How far a dragged tab's fill is lifted towards the accent colour.
+const DRAG_MIX: f64 = 0.30;
 /// The close and new-tab glyphs' size.
 const GLYPH: f64 = 9.0;
 /// What an elided title ends with.
@@ -2576,6 +2578,8 @@ impl Shell {
                 // buttons and the empty strip do not, so a close never drags.
                 self.tab_drag = Some(index);
                 self.focus_active();
+                // The lifted look starts on the press, before the pointer moves.
+                self.strip.queue_draw();
             }
             // Middle-click closes a tab, the way upstream's tabs do.
             StripHit::Tab(index) | StripHit::Close(index) if button == 2 => self.close_tab(index),
@@ -2798,7 +2802,9 @@ impl Shell {
 
     /// Forgets the tab a strip press grabbed.
     fn drop_tab_drag(&mut self) {
-        self.tab_drag = None;
+        if self.tab_drag.take().is_some() {
+            self.strip.queue_draw();
+        }
     }
 
     /// Whether the pointer is over an extension panel's overlay card.
@@ -3098,6 +3104,7 @@ impl Shell {
         }
 
         if self.tab_drag.take().is_some() {
+            self.strip.queue_draw();
             return;
         }
 
@@ -3916,6 +3923,7 @@ impl Shell {
 
         let (layout, menu) = strip_and_menu(width, self.tabs.len());
         let active = self.tabs.index();
+        let dragged = self.tab_drag;
         let baseline = self.title_baseline(height);
         // The icon is rasterised at the display's scale, like the title's face.
         let icon_pixels = (icons::SIZE * scale).round().max(1.0) as i32;
@@ -3925,6 +3933,7 @@ impl Shell {
                 continue;
             };
             let is_active = index == active;
+            let is_dragged = dragged == Some(index);
             let (fill, text) = if is_active {
                 (colors.active, colors.active_text)
             } else {
@@ -3932,6 +3941,11 @@ impl Shell {
             };
             let fill = if !is_active && self.pointer_is_over(*slots) {
                 hovered(fill)
+            } else {
+                fill
+            };
+            let fill = if is_dragged {
+                blend(fill, colors.accent, DRAG_MIX)
             } else {
                 fill
             };
@@ -3968,6 +3982,22 @@ impl Shell {
                     1.0,
                 );
                 context.fill().ok();
+            }
+
+            if is_dragged {
+                // A lifted card: an accent outline whose left edge is thicker,
+                // the line it will drop against.
+                context.save().ok();
+                set_rgb(context, colors.accent);
+                let left = f64::from(slots.left);
+                let right = f64::from(slots.right);
+                let bottom = f64::from(height);
+                context.rectangle(left, 0.0, 3.0, bottom);
+                context.fill().ok();
+                context.set_line_width(2.0);
+                context.rectangle(left + 1.0, 1.0, right - left - 2.0, bottom - 2.0);
+                context.stroke().ok();
+                context.restore().ok();
             }
 
             // A program icon takes the title's room, so a themed icon shifts

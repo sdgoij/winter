@@ -413,6 +413,14 @@ shells share.
   `.winter-titlebar` background or a band of Adwaita shows to the right. Tabs
   are flat with a 2 px accent line on the selected one, and titles use the
   desktop's UI font, not the terminal's monospace face.
+- **A dragged tab is a lifted card.** `paint_strip` reads `tab_drag` (the
+  dragged tab's live index, updated by `drag_strip`) and blends that tab's fill
+  toward `colors.accent` under `DRAG_MIX`, then strokes a 2-DIP accent outline
+  whose left edge is 3 DIP — the boundary it will drop against. The press queues
+  a redraw so the lift shows before the pointer moves, and `drop_tab_drag` (or
+  the release path) queues one again to take it away. `drag_strip` redraws only
+  when the order changed, so do not expect a frame for a move that crosses no
+  midpoint.
 - **A session-leader host must open the pty slave with `O_NOCTTY`.** KIO starts a
   downloaded AppImage as a systemd user service, so Winter is a session leader
   before `main`. Without `O_NOCTTY` the parent's open adopts the slave as its
