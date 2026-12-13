@@ -25,9 +25,9 @@ use buffer::OutputCell;
 use host::console_information::{ConsoleFlags, ConsoleInformation};
 use host::console_vt::ConsoleVt;
 use host::history::DEFAULT_MAX_COMMANDS;
-use host::image_passthrough::ImagePassthrough;
 use host::input_buffer::{InputBuffer, InputMode};
 use host::input_read_handle_data::InputReadHandleData;
+use host::passthrough::Passthrough;
 use host::read_data::ReadData;
 use host::read_data_cooked::{CookedReadData, PopupLine};
 use host::read_data_raw::RawReadData;
@@ -65,11 +65,12 @@ pub struct HostRoutines {
     console: Rc<RefCell<ConsoleInformation>>,
     /// The Ctrl events this routine queues for the IO loop to deliver.
     ctrl: Rc<RefCell<CtrlEvents>>,
-    /// Image sequences split out of the written text, for the paint loop to
-    /// forward to the terminal (ADR 055).
+    /// Image sequences and the working-directory report split out of the
+    /// written text, for the paint loop to forward to the terminal (ADRs 055,
+    /// 108).
     images: Rc<RefCell<Vec<u8>>>,
-    /// The DCS/APC scanner feeding `images`.
-    passthrough: ImagePassthrough,
+    /// The sequence scanner feeding `images`.
+    passthrough: Passthrough,
     /// The VT output parser for `ENABLE_VIRTUAL_TERMINAL_PROCESSING` writes.
     vt: ConsoleVt,
     /// Responses (DSR/DA/DECRQSS) the parser owes the client's input stream.
@@ -120,7 +121,7 @@ impl HostRoutines {
             console,
             ctrl,
             images,
-            passthrough: ImagePassthrough::new(),
+            passthrough: Passthrough::new(),
             vt: ConsoleVt::with_replies_in_pty(Arc::clone(&replies)),
             replies,
             aliases: BTreeMap::new(),
@@ -158,9 +159,10 @@ impl HostRoutines {
         self.console.borrow().output_code_page()
     }
 
-    /// Splits image sequences out of `text`, queueing them for the terminal and
-    /// returning what should be written to the screen.
-    fn split_images(&mut self, text: &str) -> String {
+    /// Splits the sequences the terminal must see out of written text,
+    /// queueing them for the terminal and returning what should be written to
+    /// the screen.
+    fn split_forwarded(&mut self, text: &str) -> String {
         let (ordinary, sequences) = self.passthrough.process(text);
         if !sequences.is_empty() {
             self.images.borrow_mut().extend_from_slice(&sequences);
@@ -271,14 +273,14 @@ impl HostRoutines {
     /// so a test can pass a borrowed screen.
     #[cfg(test)]
     fn write_console_into(&mut self, screen: &mut ScreenInformation, text: &str) {
-        let ordinary = self.split_images(text);
+        let ordinary = self.split_forwarded(text);
         self.write_text(screen, ordinary.chars());
     }
 
     /// Writes decoded output, through the VT parser when the screen has
     /// `ENABLE_VIRTUAL_TERMINAL_PROCESSING` set.
     fn write_console(&mut self, screen: &Rc<RefCell<ScreenInformation>>, text: &str) {
-        let ordinary = self.split_images(text);
+        let ordinary = self.split_forwarded(text);
         let vt = screen
             .borrow()
             .output_mode()
@@ -2334,6 +2336,23 @@ mod tests {
 
         assert_eq!(read, 9, "the client's whole write is acknowledged");
         assert_eq!(&*images.borrow(), b"\x1bPq~~\x1b\\");
+        // Only the two ordinary characters reached the screen.
+        assert_eq!(screen.cursor_position(), Point::new(2, 0));
+        let row = screen.text_buffer().get_row_at_screen_line(0).unwrap();
+        assert_eq!(row.get_text_range(0, 10).trim(), "ab");
+    }
+
+    #[test]
+    fn a_working_directory_report_is_split_out_of_a_console_write() {
+        let console = Rc::new(RefCell::new(ConsoleInformation::new()));
+        let forwarded = Rc::new(RefCell::new(Vec::new()));
+        let mut host = HostRoutines::with_console_and_ctrl(console, CtrlEvents::create(), Rc::clone(&forwarded));
+        let mut screen = screen();
+
+        let read = write(&mut host, &mut screen, "a\x1b]9;9;\"C:\\work\"\x07b");
+
+        assert_eq!(read, 18, "the client's whole write is acknowledged");
+        assert_eq!(&*forwarded.borrow(), b"\x1b]9;9;\"C:\\work\"\x07");
         // Only the two ordinary characters reached the screen.
         assert_eq!(screen.cursor_position(), Point::new(2, 0));
         let row = screen.text_buffer().get_row_at_screen_line(0).unwrap();

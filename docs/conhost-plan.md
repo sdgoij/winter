@@ -211,10 +211,11 @@ order:
   - [x] the invalid map (`src/renderer/vt/invalidate.cpp`): `InvalidMap` tracks a
     dirty row set and the cursor; `VtPaint` diffs the screen against its last
     frame and emits only changed rows, as per-cell attribute runs.
-  - [x] image pass-through (DCS/APC verbatim): `host::image_passthrough`
+  - [x] image pass-through (DCS/APC verbatim): `host::passthrough`
     splits sixel DCS and kitty APC strings out of `WriteConsole` (across write
     boundaries), and `VtPaint` forwards them unchanged to the pty after the
-    frame.
+    frame. It also forwards ConEmu's `OSC 9;9` working-directory report (ADR
+    108).
 - [x] Paint loop: `server::paint_loop::VtPaint` writes a frame after each served
   request, directly to the pty output pipe, covering only the dirty rows and the
   minimally moved cursor.

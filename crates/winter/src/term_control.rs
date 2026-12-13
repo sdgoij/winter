@@ -69,6 +69,11 @@ pub struct Control {
     title: Option<String>,
     /// The working directory the program reported, when it named one.
     working_directory: Option<String>,
+    /// The native path the program reported with ConEmu's OSC 9;9, when it did.
+    ///
+    /// Unlike [`working_directory`](Self::working_directory), which may be an
+    /// OSC 7 URI, this is a path a new tab can be started in (ADR 108).
+    native_working_directory: Option<String>,
     /// The cursor blink state last observed, so a change is one event.
     last_cursor_blinking: Option<bool>,
     /// The grid size the terminal and the connection were last told about.
@@ -120,6 +125,7 @@ impl Control {
             events: Vec::new(),
             title: None,
             working_directory: None,
+            native_working_directory: None,
             last_cursor_blinking: None,
             size,
             default_cursor_style: CursorType::Legacy,
@@ -248,10 +254,11 @@ impl Control {
 
     /// Records the working directory the program reported, when it changed.
     fn note_working_directory(&mut self) {
-        let directory = self
-            .terminal
-            .take_conemu_working_directory()
-            .or_else(|| self.terminal.current_working_directory().map(str::to_string));
+        let native = self.terminal.take_conemu_working_directory();
+        if native.is_some() {
+            self.native_working_directory = native.clone();
+        }
+        let directory = native.or_else(|| self.terminal.current_working_directory().map(str::to_string));
         if directory != self.working_directory {
             self.working_directory = directory.clone();
             self.events.push(TerminalEvent::WorkingDirectoryChanged(directory));
@@ -474,6 +481,15 @@ impl Control {
     /// The working directory the program reported, if it reported one.
     pub fn working_directory(&self) -> Option<&str> {
         self.working_directory.as_deref()
+    }
+
+    /// The native directory the program reported with OSC 9;9, if it did.
+    ///
+    /// This is the value a new tab starts in; an OSC 7 URI is deliberately not
+    /// returned, because it is not necessarily a path the host can enter
+    /// (ADR 108).
+    pub fn working_directory_path(&self) -> Option<&str> {
+        self.native_working_directory.as_deref()
     }
 
     /// Records that the application's selection changed.
@@ -1016,6 +1032,15 @@ mod tests {
             control.take_events(Instant::now()),
             [TerminalEvent::WorkingDirectoryChanged(Some("file:///tmp".to_string()))]
         );
+    }
+
+    #[test]
+    fn conemu_reports_a_native_working_directory() {
+        let (mut control, _) = control_with(b"\x1b]9;9;\"C:\\work\"\x07");
+
+        control.pump();
+        assert_eq!(control.working_directory_path(), Some("C:\\work"));
+        assert_eq!(control.working_directory(), Some("C:\\work"));
     }
 
     #[test]

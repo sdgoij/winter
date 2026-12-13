@@ -2478,6 +2478,15 @@ impl Shell {
 
     /// Starts a terminal and adds it as the active tab.
     fn add_tab(&mut self, terminal: TerminalSettings) {
+        // A new tab opens where the active one is, when its program has said
+        // where that is (ADR 108).
+        let directory = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.focused_pane())
+            .and_then(|pane| pane.control.working_directory_path())
+            .map(str::to_string);
+        let terminal = terminal.starting_in(directory.as_deref());
         let title = terminal.title.clone();
         let id = PaneId(self.next_pane);
         let Some(pane) = spawn_pane(id, &terminal, self.grid, self.font_size, self.scale, &self.surface) else {

@@ -6,6 +6,7 @@
 #   OSC 133;B          the prompt ended; the command line starts here
 #   OSC 133;C          the command line was submitted; its output starts here
 #   OSC 133;D;<code>   the command finished; <code> is nonzero when it failed
+#   OSC 9;9;"<path>"   the working directory, so a new tab can start there
 #
 # Winter loads this file with `powershell.exe -NoExit -File <this file>`.
 # Dot-source it yourself if the shell is started some other way. Set
@@ -52,6 +53,13 @@ function Global:prompt {
         $exit = if ($succeeded) { 0 } elseif ($code) { $code } else { 1 }
         __winter_osc ('133;D;' + $exit)
         $Global:__winter_command = $false
+    }
+
+    # The terminal uses this to start a new tab in the same directory. A
+    # location that is not a filesystem path (the registry, a certificate
+    # store) has no directory to start in, so it is not reported.
+    if ($PWD.Provider.Name -eq 'FileSystem') {
+        __winter_osc ('9;9;"' + $PWD.Path + '"')
     }
 
     __winter_osc '133;A'

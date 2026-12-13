@@ -1272,10 +1272,11 @@ data first, so the layouts are pinned by tests before any FFI is written.
   `PtySignalInputThread` equivalent: it frames the pty's out-of-band messages
   and applies resize (relayout and a `WindowSize` record) and clear, polled by
   the IO loop at the top of each iteration and while a read is queued
-- [x] `crates/host/src/image_passthrough.rs` — `ImagePassthrough`, the ADR 055
-  image splitter: `WriteConsole` text is scanned for DCS (sixel) and APC (kitty)
-  strings across write boundaries, the raw sequence is queued and forwarded
-  verbatim to the pty, and only the surrounding text reaches the screen
+- [x] `crates/host/src/passthrough.rs` — `Passthrough`, the ADR 055 image
+  splitter and ADR 108 working-directory splitter: `WriteConsole` text is
+  scanned for DCS (sixel), APC (kitty) and ConEmu `OSC 9;9` strings across
+  write boundaries, the raw sequence is queued and forwarded verbatim to the
+  pty, and only the surrounding text reaches the screen
 - [x] `crates/server/src/ctrl_event.rs` — `CtrlEvents`, the Ctrl+C/Ctrl+Break
   queue: the input parser and `GenerateConsoleCtrlEvent` raise a request, and
   the IO loop delivers it to the matching process group through user32's
@@ -1629,6 +1630,13 @@ profile by name. The rest of `src/cascadia` remains.
   - Landed as `tabs.rs` (the list) plus `Tab` in `app.rs` (one session, its
     terminal and its view). **Tests:** add, close, select and wrap, including
     the active index after a neighbour closes.
+- A new tab starts in the active tab's directory. `Control::working_directory_path`
+  reads the native path a program reported with ConEmu's `OSC 9;9`, which the
+  host's `Passthrough` now forwards to the terminal, and
+  `TerminalSettings::starting_in` sets the new command's `current_dir` when the
+  directory still exists (ADR 108). **Tests:** the split out of a console
+  write, the OSC kept apart from the OSC 7 URI, and a missing directory left
+  alone.
 - [x] `crates/winter/src/layout.rs` — Pane management
   - The binary split tree with fractional rectangles, restored after ADR 079
     deleted the egui shell that used it. A tab is a tree of panes, each leaf a

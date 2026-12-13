@@ -31,6 +31,19 @@ impl TerminalSettings {
         Self::for_profile(settings, settings.profile())
     }
 
+    /// Starts the terminal in `directory`, when the active pane named one that
+    /// still exists.
+    ///
+    /// A program reports its directory with ConEmu's OSC 9;9 (ADR 108). A
+    /// missing directory is ignored: a process started in one fails to spawn,
+    /// and the app's own directory is the working fallback.
+    pub fn starting_in(mut self, directory: Option<&str>) -> Self {
+        if let Some(directory) = directory.filter(|directory| Path::new(directory).is_dir()) {
+            self.command = self.command.clone().current_dir(directory);
+        }
+        self
+    }
+
     /// Resolves one profile's terminal.
     ///
     /// The tab is titled by the profile's `title` when it names one, else by the
@@ -243,5 +256,25 @@ mod tests {
         };
         let resolved = TerminalSettings::with_script(&Settings::default(), Some(&profile), None);
         assert_eq!(resolved.title, "Fedora");
+    }
+
+    #[test]
+    fn a_new_tab_starts_in_the_directory_the_active_one_named() {
+        let settings = settings("[[profiles]]\nname = \"only\"\ncommand = \"sh\"\n");
+        let directory = env!("CARGO_MANIFEST_DIR");
+
+        let resolved = TerminalSettings::resolve(&settings).starting_in(Some(directory));
+
+        assert_eq!(resolved.command.working_directory(), Some(Path::new(directory)));
+    }
+
+    #[test]
+    fn a_missing_directory_leaves_the_command_in_place() {
+        let settings = settings("[[profiles]]\nname = \"only\"\ncommand = \"sh\"\n");
+
+        for directory in [Some("Z:\\definitely\\not\\here"), None] {
+            let resolved = TerminalSettings::resolve(&settings).starting_in(directory);
+            assert_eq!(resolved.command.working_directory(), None, "{directory:?}");
+        }
     }
 }

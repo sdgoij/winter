@@ -325,19 +325,20 @@ impl PaintSink for VtPaint {
         let (row, column) = screen.text_buffer().cursor().position();
         sequences.cursor_position(Point::new(column, row));
         let _ = self.output.write_all(sequences.as_bytes());
-        self.write_images(&io.images);
+        self.write_forwarded(&io.images);
     }
 }
 
 impl VtPaint {
-    /// Forwards the queued DCS/APC strings verbatim, draining the queue.
-    fn write_images(&mut self, images: &std::cell::RefCell<Vec<u8>>) {
-        let mut images = images.borrow_mut();
-        if images.is_empty() {
+    /// Forwards the queued sequences (images and the working-directory report)
+    /// verbatim, draining the queue.
+    fn write_forwarded(&mut self, forwarded: &std::cell::RefCell<Vec<u8>>) {
+        let mut forwarded = forwarded.borrow_mut();
+        if forwarded.is_empty() {
             return;
         }
-        let _ = self.output.write_all(&images);
-        images.clear();
+        let _ = self.output.write_all(&forwarded);
+        forwarded.clear();
     }
 }
 
@@ -740,7 +741,7 @@ mod tests {
         let mut paint = VtPaint::new(Record(Rc::clone(&sink)));
         let images = RefCell::new(b"\x1bPq~~\x1b\\".to_vec());
 
-        paint.write_images(&images);
+        paint.write_forwarded(&images);
 
         assert_eq!(&*sink.borrow(), b"\x1bPq~~\x1b\\");
         assert!(images.borrow().is_empty(), "the queue is drained");

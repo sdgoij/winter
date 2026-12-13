@@ -2353,6 +2353,15 @@ impl Shell {
             Some(profile) => TerminalSettings::for_profile(&self.document, Some(profile)),
             None => self.template.clone(),
         };
+        // A new tab opens where the active one is, when its program has said
+        // where that is (ADR 108).
+        let directory = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.focused_pane())
+            .and_then(|pane| pane.control.working_directory_path())
+            .map(str::to_string);
+        let template = template.starting_in(directory.as_deref());
         let id = PaneId(self.next_pane);
         match Pane::spawn(id, &template, self.grid, self.font_size, self.scale, self.gl.clone()) {
             Ok(pane) => {
