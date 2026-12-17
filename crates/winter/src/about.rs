@@ -9,7 +9,7 @@
 pub const NAME: &str = "Winter";
 
 /// Where the shell's source lives; every About dialog links to it.
-pub const REPOSITORY: &str = "https://github.com/sdgoij/winterm";
+pub const REPOSITORY: &str = "https://github.com/sdgoij/winter";
 
 /// The description every About dialog shows, one entry per line.
 pub const DESCRIPTION: [&str; 2] = [
