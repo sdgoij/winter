@@ -64,6 +64,7 @@ mod extension;
 mod gl;
 mod icons;
 mod panels;
+mod settings_panel;
 #[cfg(feature = "share")]
 mod share;
 
@@ -1041,7 +1042,7 @@ fn activate(app: &Application) {
                 paste_from_clipboard(&shell);
             }
             if settings {
-                show_settings(&shell, &parent);
+                settings_panel::show_settings(&shell, &parent);
             }
             if extensions {
                 extension::show_extensions(&shell, &parent);
@@ -1087,7 +1088,7 @@ fn activate(app: &Application) {
     }
 
     if std::env::var_os("WINTER_OPEN_SETTINGS").is_some() {
-        show_settings(&shell, &window);
+        settings_panel::show_settings(&shell, &window);
     }
     if std::env::var_os("WINTER_OPEN_EXTENSIONS").is_some() {
         extension::show_extensions(&shell, &window);
@@ -1682,8 +1683,8 @@ struct Shell {
     accessible_text: String,
     /// Where `WINTER_SCREENSHOT` asked for a picture, if it did.
     screenshot: Option<PathBuf>,
-    /// The settings editor, kept so a capture can include it.
-    settings_window: Option<gtk::Window>,
+    /// The settings panel, kept so a capture can include it.
+    settings_window: Option<settings_panel::SettingsPanel>,
     /// The extensions screen, kept so a capture can include it.
     extensions_window: Option<gtk::Window>,
     /// The registry Search screen, while the extensions window is open.
@@ -1848,6 +1849,18 @@ impl Shell {
         if settings::stamp(path) == self.settings_stamp {
             return false;
         }
+        // A dirty draft is not overwritten: the panel says the file changed
+        // and lets Save win or Revert load it (ADR 025).
+        if self
+            .settings_window
+            .as_ref()
+            .is_some_and(settings_panel::SettingsPanel::is_dirty)
+        {
+            if let Some(panel) = &self.settings_window {
+                panel.set_conflict();
+            }
+            return false;
+        }
         self.reload_settings();
         true
     }
@@ -1864,6 +1877,9 @@ impl Shell {
         self.migrated_from = loaded.migrated_from.clone();
         if let Some(error) = loaded.error {
             self.settings_error = Some(error.to_string());
+            if let Some(panel) = self.settings_window.clone() {
+                panel.refresh_status(self);
+            }
             return;
         }
 
@@ -1902,6 +1918,9 @@ impl Shell {
         // leaves the running engine alone.
         if self.document.extensions != previous {
             self.reload_extensions();
+        }
+        if let Some(panel) = self.settings_window.clone() {
+            panel.sync_from(self);
         }
         self.after_select();
     }
@@ -3312,11 +3331,6 @@ impl Shell {
         }
     }
 
-    /// The document the settings window edits.
-    fn settings(&self) -> &settings::Settings {
-        &self.document
-    }
-
     fn settings_path(&self) -> Option<&Path> {
         self.settings_path.as_deref()
     }
@@ -3333,7 +3347,7 @@ impl Shell {
         self.settings_error.as_deref()
     }
 
-    /// Asks the timer to show the settings editor.
+    /// Asks the timer to show the settings panel.
     fn request_settings(&mut self) {
         self.settings_requested = true;
     }
@@ -4268,7 +4282,7 @@ impl Shell {
 
         capture_widget(&self.window, path);
         if let Some(settings) = &self.settings_window {
-            capture_widget(settings, &with_suffix(path, "-settings"));
+            capture_widget(settings.window(), &with_suffix(path, "-settings"));
         }
         if let Some(extensions) = &self.extensions_window {
             capture_widget(extensions, &with_suffix(path, "-extensions"));
@@ -4438,7 +4452,7 @@ fn centre(slots: TabBox) -> f64 {
     f64::from(slots.left) + f64::from(slots.width()) / 2.0
 }
 
-/// The profile list the strip's button pops up, with the settings editor after
+/// The profile list the strip's button pops up, with the settings panel after
 /// a separator.
 fn profile_menu(document: &settings::Settings) -> gtk::gio::Menu {
     let menu = gtk::gio::Menu::new();
@@ -4717,20 +4731,6 @@ fn paste_from_clipboard(shell: &Rc<RefCell<Shell>>) {
     });
 }
 
-/// Opens the native settings editor over the shell's whole document.
-///
-/// Shows the settings editor, focusing the one already open rather than
-/// stacking a second copy.
-fn show_settings(shell: &Rc<RefCell<Shell>>, parent: &ApplicationWindow) {
-    let existing = shell.borrow().settings_window.clone();
-    if let Some(window) = existing {
-        window.present();
-        return;
-    }
-    let opened = open_settings_window(shell, parent);
-    shell.borrow_mut().settings_window = Some(opened);
-}
-
 /// Shows the About window: the version this build was compiled as, what the
 /// program is, and where its source lives.
 fn show_about(parent: &ApplicationWindow) {
@@ -4788,155 +4788,6 @@ fn show_about(parent: &ApplicationWindow) {
     }
 
     window.present();
-}
-
-/// Builds the settings editor.
-///
-/// Saving parses the text with the same reader startup uses and writes it
-/// through `settings::save`, so what is in force is always the normalized file
-/// (ADR 030's rule; ADR 075 records why the document is the editor).
-fn open_settings_window(shell: &Rc<RefCell<Shell>>, parent: &ApplicationWindow) -> gtk::Window {
-    let mut builder = gtk::Window::builder()
-        .title("Winter Settings")
-        .transient_for(parent)
-        .default_width(640)
-        .default_height(540);
-    if let Some(application) = parent.application() {
-        builder = builder.application(&application);
-    }
-    let window = builder.build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let hint = gtk::Label::new(Some("Settings file — Save validates the TOML and writes it."));
-    hint.set_xalign(0.0);
-
-    let editor = gtk::TextView::new();
-    editor.set_monospace(true);
-    editor.set_wrap_mode(gtk::WrapMode::None);
-    editor.set_left_margin(8);
-    editor.set_right_margin(8);
-    editor.set_top_margin(8);
-    editor.set_bottom_margin(8);
-
-    let scroll = gtk::ScrolledWindow::builder()
-        .child(&editor)
-        .vexpand(true)
-        .has_frame(true)
-        .build();
-
-    let status = gtk::Label::new(None);
-    status.set_xalign(0.0);
-    status.set_wrap(true);
-    status.add_css_class("dim-label");
-
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    buttons.set_halign(gtk::Align::End);
-    let close = gtk::Button::with_label("Close");
-    let revert = gtk::Button::with_label("Revert");
-    let save = gtk::Button::with_label("Save");
-    save.add_css_class("suggested-action");
-    buttons.append(&close);
-    buttons.append(&revert);
-    buttons.append(&save);
-
-    root.append(&hint);
-    root.append(&scroll);
-    root.append(&status);
-    root.append(&buttons);
-    window.set_child(Some(&root));
-
-    let sync = Rc::new({
-        let shell = Rc::clone(shell);
-        let editor = editor.clone();
-        let status = status.clone();
-        move || {
-            let shell = shell.borrow();
-            editor.buffer().set_text(&settings::to_toml(shell.settings()));
-            status.set_text(&winter::config::status_text(
-                shell.settings_path(),
-                shell.migrated_from(),
-                shell.settings_error(),
-                shell.warnings(),
-            ));
-        }
-    });
-
-    {
-        let shell = Rc::clone(shell);
-        let editor = editor.clone();
-        let status = status.clone();
-        let sync = Rc::clone(&sync);
-        save.connect_clicked(move |_| {
-            let buffer = editor.buffer();
-            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-            let document = match settings::parse(text.as_str()) {
-                Ok(document) => document,
-                Err(error) => {
-                    status.set_text(&format!("The document is not valid: {error}"));
-                    return;
-                }
-            };
-            let result = shell.borrow_mut().save_document(&document);
-            match result {
-                Ok(()) => {
-                    sync();
-                    status.set_text("Saved.");
-                }
-                Err(error) => status.set_text(&error),
-            }
-        });
-    }
-
-    {
-        let shell = Rc::clone(shell);
-        let status = status.clone();
-        let sync = Rc::clone(&sync);
-        revert.connect_clicked(move |_| {
-            shell.borrow_mut().reload_settings();
-            sync();
-            status.set_text("Reverted to the file on disk.");
-        });
-    }
-
-    {
-        let window = window.clone();
-        close.connect_clicked(move |_| window.close());
-    }
-
-    {
-        let closer = window.clone();
-        let keys = EventControllerKey::new();
-        keys.connect_key_pressed(move |_controller, key, _code, _state| {
-            if key == gdk::Key::Escape {
-                closer.close();
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        window.add_controller(keys);
-    }
-
-    {
-        // Closing leaves no editor behind, so the next request reads the file
-        // again instead of presenting a disposed window.
-        let cleared = Rc::clone(shell);
-        window.connect_close_request(move |_window| {
-            if let Ok(mut shell) = cleared.try_borrow_mut() {
-                shell.settings_window = None;
-            }
-            glib::Propagation::Proceed
-        });
-    }
-
-    sync();
-    window.present();
-    window
 }
 
 /// The cell a logical pixel position falls in; a toolkit reports sub-pixel
@@ -5580,7 +5431,7 @@ mod tests {
             Some("two")
         );
 
-        // The settings editor, the extensions screen and About sit after the
+        // The settings panel, the extensions screen and About sit after the
         // profiles, inside a section so the popover draws a separator.
         let section = menu.item_link(2, "section").expect("a trailing section");
         assert_eq!(section.n_items(), 3);

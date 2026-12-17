@@ -29,7 +29,7 @@ primary selection and IME.
 | 2. Toolchain | ✅ `gtk4-devel` 4.22.5 and `libadwaita-devel` 1.9.4 installed in the guest |
 | 3. Skeleton | ✅ `crates/gtk4/src/` behind the `gtk` feature: a window, a drawing area, and a frame painted from `renderer` |
 | 4. Live terminal | ✅ `Session` + `Control` over the profile's shell, keys through the shared `input` rules, resize on every frame, the wheel into history |
-| 5. Host chrome | ✅ tabs and the profile menu, the find bar (`GtkSearchBar` + `GtkSearchEntry`), the command palette (±`WINTER_OPEN_PALETTE`), the settings editor (±`WINTER_OPEN_SETTINGS`), drag-reorder, the scrollbar with prompt marks, the pane inset, and splittable panes whose dividers drag (±`WINTER_SPLIT`) |
+| 5. Host chrome | ✅ tabs and the profile menu, the find bar (`GtkSearchBar` + `GtkSearchEntry`), the command palette (±`WINTER_OPEN_PALETTE`), the structured settings panel (±`WINTER_OPEN_SETTINGS`, ADR 118), drag-reorder, the scrollbar with prompt marks, the pane inset, and splittable panes whose dividers drag (±`WINTER_SPLIT`) |
 | 6. Linux extras | ✅ IME preedit with the candidate anchor, the screen as the pane's accessible description, bell flash and OSC 777 notifications; ⏳ primary selection |
 | 7. Cut-over | ✅ The GTK 4 shell is the Linux build and CI installs `libgtk-4-dev` (ADRs 075, 079) |
 
@@ -112,7 +112,7 @@ One module, `crates/gtk4/src/lib.rs`, chosen in `main.rs` the way
 | gl | the OpenGL content path (ADR 076): one `GtkGLArea` above the pane drawing every pane into its own scissored viewport, the two pipelines, the glyph atlas, image textures, and the software fallback |
 | input | `EventControllerKey`, the `IMContext`, `GestureClick`, `GestureDrag`, the scroll and motion controllers → `crate::input` |
 | find | `GtkSearchBar` + `GtkSearchEntry` over the shared `find::FindBar` |
-| settings | a `GtkTextView` over the whole TOML document, beside the profile `GtkPopoverMenu` |
+| settings | `settings_panel.rs`: native controls over the shared `config::Draft` — defaults, registries, profiles, keybindings, schemes, themes and a live TOML preview (ADR 118) |
 | clipboard | `gdk::Clipboard` for `CLIPBOARD`; `PRIMARY` waits for the GTK 4.16 floor |
 | a11y | the visible screen as the pane's accessible description; a cell-addressable `GtkAccessibleText` needs a custom widget class |
 
@@ -248,9 +248,11 @@ To build at all, the guest needs: `sudo dnf install gtk4-devel libadwaita-devel`
    and the profile menu's button) is painted by this shell inside a
    `GtkWindowHandle`, with the profile list, the settings command and About in
    a `GtkPopoverMenu`. The find bar is a `GtkSearchBar` whose previous/next
-   buttons and match count read like the other shells', the settings editor is
-   one `GtkTextView` over the TOML document (a second request raises the open
-   one), and a tab reorders when it is dragged past a neighbour. A tab wears
+   buttons and match count read like the other shells', the settings panel is
+   native controls over the shared `config::Draft` — defaults, registries,
+   profiles, keybindings, schemes, themes and a live TOML preview — with Save,
+   Revert and Close (a second request raises the open one, ADR 118), and a tab
+   reorders when it is dragged past a neighbour. A tab wears
    its program's icon from the desktop icon theme (`utilities-terminal` when
    the theme names none), rendered through GSK once and cached as a Cairo
    surface. Ctrl+Shift+P opens the command palette: a card over the pane whose
@@ -283,7 +285,7 @@ To build at all, the guest needs: `sudo dnf install gtk4-devel libadwaita-devel`
   backend but the context owns its objects until it is destroyed; deleting per
   rebuild is the follow-up.
 - **The module split.** `linux/mod.rs` carries entry, strip, pane, gl, input, find,
-  settings, clipboard and accessibility; splitting it is the cleanup named in
+  clipboard and accessibility; splitting it is the cleanup named in
   *Architecture*.
 
 ## Open questions
@@ -291,7 +293,6 @@ To build at all, the guest needs: `sudo dnf install gtk4-devel libadwaita-devel`
 ADR 079 removed the fallback: the GTK shell is the Linux shell, so a GTK
 problem is a Linux problem.
 
-- Should the settings window be the native document editor only, or also stay
-  available as the shared `config::Draft` form for parity testing?
+
 - When the GTK floor reaches 4.16, should `PRIMARY` and middle-click paste be
   part of the same change that raises it?

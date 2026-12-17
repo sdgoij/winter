@@ -22,7 +22,7 @@ per tab, an accessibility value VoiceOver reads, and a Metal content path
 presented through a `CAMetalLayer` drawable, with the offscreen readback drawn
 only for a screenshot or when the layer has no drawable (ADR 073). On Linux
 it is a native GTK 4 shell — the window, profile menu, find bar and settings
-editor are the platform's, while the tab strip, scrollbar and grid stay
+panel are the platform's, while the tab strip, scrollbar and grid stay
 `renderer`'s pixels (ADR 075), with pointer selection and drag scrolling,
 copy/paste, scrollback with prompt marks, tab reordering, input-method
 composition, a bell flash, notifications and an accessibility value; the grid
@@ -44,7 +44,7 @@ Linux shell to fall back to (ADR 079).
 | [`crates/audio`](crates/audio) | The bell and the DECPS tones: the upstream frequency, wave-rate and gain arithmetic, with no device | Phase 11 (ADR 033) |
 | [`crates/icon`](crates/icon) | The icon's pixels, drawn rather than shipped, as RGBA and as a Windows ICO | No dependencies (ADRs 058, 080) |
 | [`crates/winter`](crates/winter) | The shell-independent core: a `Control` over a `Connection` trait, the pty session, the grid, the input rules, the settings draft, the fonts list, the drawn icon, and the embedding `Engine`/`Surface` | The shells are built on it (ADRs 080, 105) |
-| [`crates/gtk4`](crates/gtk4) | The GTK 4 shell: the window, strip, find bar, settings editor, and the grid through GTK's OpenGL context | Linux's shell (ADRs 075, 076) |
+| [`crates/gtk4`](crates/gtk4) | The GTK 4 shell: the window, strip, find bar, settings panel, and the grid through GTK's OpenGL context | Linux's shell (ADRs 075, 076, 117) |
 | [`crates/cocoa`](crates/cocoa) | The AppKit shell, through `objc2`, with the Metal content path | macOS's shell (ADRs 072, 073) |
 | [`crates/winui`](crates/winui) | The WinUI 3 shell, through `windows-reactor` | Windows's shell (ADR 040) |
 | [`crates/app`](crates/app) | The binary: `main` selects the shell by target, and the Windows icon resource is built here | Ships as `winter` (ADR 080) |
@@ -196,7 +196,8 @@ within a second when another program writes it: chords, font size and colours
 apply at once, and a changed profile applies to the next tab. A save that does
 not parse leaves the running session alone and is reported in the window
 (ADRs 025, 028, 030–032). On Windows the same editor opens as a modal dialog
-from Ctrl+, (ADR 049).
+from Ctrl+, (ADR 049), and the GTK shell draws the shared draft with native
+GTK controls (ADR 118).
 
 ## Troubleshooting
 
