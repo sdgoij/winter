@@ -106,6 +106,11 @@ impl ConsoleWaitBlock {
         &self.message
     }
 
+    /// Whether the queued request is a raw character read.
+    pub(crate) fn is_raw_read(&self) -> bool {
+        self.waiter.is_raw_read()
+    }
+
     /// `Notify`. Asks the wait routine to finish the request and, when it can,
     /// fills the reply and completes it.
     ///

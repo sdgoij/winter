@@ -608,7 +608,7 @@ impl IStateMachineEngine for InputStateMachineEngine {
         reply.push_str("\x1b_");
         reply.push_str(&String::from_utf8_lossy(&self.apc));
         reply.push_str("\x1b\\");
-        self.dispatch.write_string_raw(&reply);
+        self.dispatch.write_reply(&reply);
         self.apc.clear();
     }
 

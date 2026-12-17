@@ -62,7 +62,17 @@ impl ConsoleWaitQueue {
     /// `NotifyWaiters(fNotifyAll, TerminationReason)`. Attempts each block in
     /// order; `notify_all` false stops after the first block, whether it
     /// completed or not, as upstream does.
+    ///
+    /// A raw read (a client that took the console out of line input, such as a
+    /// full-screen terminal program) is served before a shell's pending line
+    /// read. The shell queues its next read as soon as a GUI-subsystem program
+    /// is launched, and without this preference that old read would take the
+    /// terminal's reply to the program's query one record at a time.
     pub fn notify_waiters_with(&mut self, notify_all: bool, reason: WaitTerminationReason) -> bool {
+        if !notify_all && self.notify_raw_reader(reason) {
+            return true;
+        }
+
         let mut notified = false;
         let mut index = 0;
 
@@ -71,25 +81,56 @@ impl ConsoleWaitQueue {
             let completed = block.borrow_mut().notify(reason);
 
             if completed {
-                self.remove(&block);
-                let other_queues: Vec<_> = block.borrow().queues().to_vec();
-                for (id, weak) in other_queues {
-                    if id != self.id
-                        && let Some(queue) = weak.upgrade()
-                    {
-                        queue.borrow_mut().remove(&block);
-                    }
-                }
+                self.complete(&block);
                 notified = true;
-            } else {
-                if !notify_all {
-                    break;
-                }
+            }
+
+            if !notify_all {
+                break;
+            }
+            if !completed {
                 index += 1;
             }
         }
 
         notified
+    }
+
+    /// Serves the first queued raw read, if one can complete.
+    ///
+    /// Used for terminal query replies: only a raw reader is woken, even when
+    /// other readers wait in the queue.
+    pub fn notify_raw_readers(&mut self) -> bool {
+        self.notify_raw_reader(WaitTerminationReason::empty())
+    }
+
+    /// Attempts the first raw read in the queue, completing it when it can.
+    fn notify_raw_reader(&mut self, reason: WaitTerminationReason) -> bool {
+        let index = self.blocks.iter().position(|block| block.borrow().is_raw_read());
+        let Some(index) = index else {
+            return false;
+        };
+        let block = Rc::clone(&self.blocks[index]);
+        if block.borrow_mut().notify(reason) {
+            self.complete(&block);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes a completed block from this queue and from the other queue it
+    /// joined.
+    fn complete(&mut self, block: &Rc<RefCell<ConsoleWaitBlock>>) {
+        self.remove(block);
+        let other_queues: Vec<_> = block.borrow().queues().to_vec();
+        for (id, weak) in other_queues {
+            if id != self.id
+                && let Some(queue) = weak.upgrade()
+            {
+                queue.borrow_mut().remove(block);
+            }
+        }
     }
 
     /// How many blocks are waiting.
@@ -127,6 +168,7 @@ mod tests {
         num_bytes: usize,
         control_key_state: u32,
         events: Vec<InputRecord>,
+        raw: bool,
     }
 
     struct RecordingWaiter {
@@ -136,6 +178,10 @@ mod tests {
     impl IWaitRoutine for RecordingWaiter {
         fn reply_type(&self) -> ReplyDataType {
             ReplyDataType::Read
+        }
+
+        fn is_raw_read(&self) -> bool {
+            self.state.borrow().raw
         }
 
         fn notify(
@@ -221,6 +267,74 @@ mod tests {
         first_state.borrow_mut().result = Some(NtStatus::SUCCESS);
         assert!(process.borrow_mut().notify_waiters(true));
         assert!(process.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_completed_first_block_still_stops_when_not_notifying_all() {
+        let (process, object) = queues();
+        let (first_state, first) = waiter();
+        let (second_state, second) = waiter();
+        first_state.borrow_mut().result = Some(NtStatus::SUCCESS);
+        second_state.borrow_mut().result = Some(NtStatus::SUCCESS);
+        let _first = ConsoleWaitBlock::create(&process, &object, message(API_NUMBER_WRITECONSOLE, 0), first);
+        let _second = ConsoleWaitBlock::create(&process, &object, message(API_NUMBER_WRITECONSOLE, 0), second);
+
+        assert!(object.borrow_mut().notify_waiters(false));
+        assert_eq!(object.borrow().len(), 1);
+        assert_eq!(first_state.borrow().calls.len(), 1);
+        assert!(
+            second_state.borrow().calls.is_empty(),
+            "the sweep stops after the first block"
+        );
+    }
+
+    #[test]
+    fn a_raw_reader_is_served_before_an_earlier_line_reader() {
+        let (process, object) = queues();
+        let (line_state, line) = waiter();
+        let (raw_state, raw) = waiter();
+        line_state.borrow_mut().result = Some(NtStatus::SUCCESS);
+        raw_state.borrow_mut().result = Some(NtStatus::SUCCESS);
+        raw_state.borrow_mut().raw = true;
+        let _line = ConsoleWaitBlock::create(&process, &object, message(API_NUMBER_READCONSOLE, 0), line);
+        let _raw = ConsoleWaitBlock::create(&process, &object, message(API_NUMBER_READCONSOLE, 0), raw);
+
+        assert!(object.borrow_mut().notify_waiters(false));
+        assert_eq!(raw_state.borrow().calls.len(), 1);
+        assert!(
+            line_state.borrow().calls.is_empty(),
+            "the shell's older line read is left alone"
+        );
+        assert_eq!(object.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_reply_wakes_only_a_raw_reader() {
+        let (process, object) = queues();
+        let (line_state, line) = waiter();
+        let (raw_state, raw) = waiter();
+        line_state.borrow_mut().result = Some(NtStatus::SUCCESS);
+        raw_state.borrow_mut().result = Some(NtStatus::SUCCESS);
+        raw_state.borrow_mut().raw = true;
+        let _line = ConsoleWaitBlock::create(&process, &object, message(API_NUMBER_READCONSOLE, 0), line);
+        let _raw = ConsoleWaitBlock::create(&process, &object, message(API_NUMBER_READCONSOLE, 0), raw);
+
+        assert!(object.borrow_mut().notify_raw_readers());
+        assert_eq!(raw_state.borrow().calls.len(), 1);
+        assert!(line_state.borrow().calls.is_empty());
+        assert_eq!(object.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_reply_with_no_raw_reader_leaves_line_readers_waiting() {
+        let (process, object) = queues();
+        let (line_state, line) = waiter();
+        line_state.borrow_mut().result = Some(NtStatus::SUCCESS);
+        let _line = ConsoleWaitBlock::create(&process, &object, message(API_NUMBER_READCONSOLE, 0), line);
+
+        assert!(!object.borrow_mut().notify_raw_readers());
+        assert!(line_state.borrow().calls.is_empty());
+        assert_eq!(object.borrow().len(), 1);
     }
 
     #[test]

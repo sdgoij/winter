@@ -1266,6 +1266,10 @@ impl IWaitRoutine for ConsoleReadWait {
         ReplyDataType::Read
     }
 
+    fn is_raw_read(&self) -> bool {
+        matches!(self.read, ConsoleRead::Raw(_))
+    }
+
     fn notify(
         &mut self,
         message: &mut ApiMessage,

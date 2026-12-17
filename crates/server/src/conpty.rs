@@ -393,14 +393,19 @@ impl Pty {
 
     /// Writes one reply the terminal owes the program.
     ///
-    /// ConPTY's input parser ignores every SOS/PM/APC string, so a kitty query
-    /// reply written as bytes never reaches the client. It does turn Win32
-    /// input-mode records into key events, and a client reading its input
-    /// receives the `UnicodeChar` those records carry, so a kitty APC is
-    /// encoded one record per byte (ADR 095). Every other reply is written
-    /// unchanged.
+    /// The inbox ConPTY's input parser ignores every SOS/PM/APC string, so a
+    /// kitty query reply written as bytes never reaches the client. It does
+    /// turn Win32 input-mode records into key events, and a client reading its
+    /// input receives the `UnicodeChar` those records carry, so a kitty APC is
+    /// encoded one record per byte (ADR 095). The in-process host's input
+    /// parser reads the APC itself, so the reply keeps its raw form there.
     pub fn write_reply(&mut self, buf: &[u8]) -> io::Result<()> {
-        if kitty_apc(buf) {
+        let wrap = match &self.console {
+            Console::Inbox(_) => true,
+            #[cfg(feature = "conhost")]
+            Console::InProcess(_) => false,
+        };
+        if wrap && kitty_apc(buf) {
             self.input.write_all(&win32_input_records(buf))
         } else {
             self.input.write_all(buf)

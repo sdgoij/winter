@@ -20,6 +20,14 @@ pub trait IWaitRoutine {
     /// The kind of reply this routine produces.
     fn reply_type(&self) -> ReplyDataType;
 
+    /// Whether this is a raw character read.
+    ///
+    /// A raw read belongs to a client that has taken the console out of line
+    /// input, so its input takes precedence over a shell's pending line read.
+    fn is_raw_read(&self) -> bool {
+        false
+    }
+
     /// `Notify`. Attempts to finish the request.
     ///
     /// Returns `Some(status)` when the reply is ready, and `None` when the

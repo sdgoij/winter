@@ -152,3 +152,4 @@ Rules:
 | [114](114-winui-drag-reorder.md) | The WinUI tab strip reorders by dragging: a tab-body press arms a drag, a move is mapped to a slot by the neighbours' midpoints, and `Tabs::move_to` applies it | Accepted |
 | [115](115-dropped-item-opens-a-tab.md) | The WinUI root `Border`, the GTK window and the macOS content view accept a dropped file or folder and open a tab in that folder (a file's parent), on the current template | Accepted |
 | [116](116-macos-settings-form.md) | The macOS settings window is a native AppKit form over `winter::config::Draft`, with WinUI's sections, one document writer and a live preview | Accepted |
+| [117](117-raw-readers-own-terminal-replies.md) | A raw character read is served before a shell's pending line read, and an in-process terminal reply wakes only a raw reader through the input APC path, so `tmplay`'s kitty probe is not split with PowerShell's PSReadLine read | Accepted |

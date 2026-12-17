@@ -26,6 +26,14 @@ pub trait IInteractDispatch: std::fmt::Debug {
     /// Writes a raw string without translation.
     fn write_string_raw(&self, string: &str);
 
+    /// Writes a terminal's answer to a query.
+    ///
+    /// The default is raw passthrough; a console host overrides it to deliver
+    /// the answer without waking a line-input reader.
+    fn write_reply(&self, string: &str) {
+        self.write_string_raw(string);
+    }
+
     /// Performs window manipulation.
     fn window_manipulation(
         &self,

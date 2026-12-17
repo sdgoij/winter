@@ -169,6 +169,22 @@ impl IInteractDispatch for ConsoleInteractDispatch {
         self.write_string(string);
     }
 
+    fn write_reply(&self, string: &str) {
+        // A terminal's answer to a query belongs to the program that asked,
+        // which is a raw reader while it waits for the answer. Appending the
+        // records without waking a line reader keeps a shell's pending prompt
+        // read from taking them; if no raw reader is waiting yet, the records
+        // stay for its next read.
+        let input = self.state.borrow().input.clone();
+        if let Some(input) = input {
+            input.borrow_mut().write_text(string);
+        }
+        let queue = self.state.borrow().wait_queue.clone();
+        if let Some(queue) = queue {
+            queue.borrow_mut().notify_raw_readers();
+        }
+    }
+
     fn window_manipulation(&self, _function: WindowManipulationType, _parameter1: VTInt, _parameter2: VTInt) {
         // A pty resize arrives on the signal pipe, not through this parser.
     }
@@ -429,5 +445,91 @@ mod tests {
 
         assert!(state.borrow().input.as_ref().unwrap().borrow().is_empty());
         assert!(pending_ctrl(&state).is_empty());
+    }
+
+    #[test]
+    fn a_reply_reaches_a_raw_reader_and_not_a_line_reader() {
+        use std::cell::Cell;
+
+        use crate::api_message::ApiMessage;
+        use crate::api_sorter::API_NUMBER_READCONSOLE;
+        use crate::test_device::TestDevice;
+        use crate::wait_block::ConsoleWaitBlock;
+        use crate::wait_queue::ConsoleWaitQueue;
+        use crate::wait_routine::IWaitRoutine;
+
+        struct RecordingWaiter {
+            raw: bool,
+            calls: Rc<Cell<usize>>,
+        }
+
+        impl IWaitRoutine for RecordingWaiter {
+            fn reply_type(&self) -> types::ReplyDataType {
+                types::ReplyDataType::Read
+            }
+
+            fn is_raw_read(&self) -> bool {
+                self.raw
+            }
+
+            fn notify(
+                &mut self,
+                _: &mut ApiMessage,
+                _: types::WaitTerminationReason,
+                _: bool,
+                num_bytes: &mut usize,
+                _: &mut u32,
+                _: &mut Vec<InputRecord>,
+            ) -> Option<types::NtStatus> {
+                self.calls.set(self.calls.get() + 1);
+                *num_bytes = 0;
+                Some(types::NtStatus::SUCCESS)
+            }
+        }
+
+        let state = state();
+        let process = ConsoleWaitQueue::create();
+        let object = ConsoleWaitQueue::create();
+        state.borrow_mut().wait_queue = Some(Rc::clone(&object));
+        let message = || {
+            let device = Rc::new(TestDevice::default());
+            let mut message = ApiMessage::new(device);
+            message.header_mut().api_number = API_NUMBER_READCONSOLE;
+            message
+        };
+        let line_calls = Rc::new(Cell::new(0));
+        let raw_calls = Rc::new(Cell::new(0));
+        let _line = ConsoleWaitBlock::create(
+            &process,
+            &object,
+            message(),
+            Box::new(RecordingWaiter {
+                raw: false,
+                calls: Rc::clone(&line_calls),
+            }),
+        );
+        let _raw = ConsoleWaitBlock::create(
+            &process,
+            &object,
+            message(),
+            Box::new(RecordingWaiter {
+                raw: true,
+                calls: Rc::clone(&raw_calls),
+            }),
+        );
+
+        let dispatch = ConsoleInteractDispatch::new(Rc::clone(&state));
+        dispatch.write_reply("\x1b_Gi=31;OK\x1b\\");
+
+        let input = state.borrow().input.clone().expect("input");
+        let text: String = input
+            .borrow_mut()
+            .read(64)
+            .iter()
+            .filter_map(|record| record.key().map(|key| key.character))
+            .collect();
+        assert_eq!(text, "\x1b_Gi=31;OK\x1b\\");
+        assert_eq!(raw_calls.get(), 1, "the raw reader wakes for the reply");
+        assert_eq!(line_calls.get(), 0, "the shell's line read is left waiting");
     }
 }
