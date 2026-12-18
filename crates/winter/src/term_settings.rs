@@ -105,6 +105,7 @@ impl TerminalSettings {
         let command = PtyCommand::new(&template.command).args(template.args.iter().cloned());
         let command = shell_integration::attach(command, hooks.powershell);
         let command = shell_integration::attach_wsl(command, hooks.bash, hooks.zsh);
+        let command = without_build_environment(command);
         let title = profile.map_or_else(|| command_title(&command), |profile| profile_title(profile, &command));
 
         Self {
@@ -202,7 +203,42 @@ fn wsl_starting_in(command: PtyCommand, directory: &str) -> PtyCommand {
     rebuilt.push(OsString::from(directory));
     rebuilt.extend(arguments[end..].iter().cloned());
 
-    PtyCommand::new(command.program()).args(rebuilt)
+    command.with_arguments(rebuilt)
+}
+
+/// Removes the build-tool variables this process inherited from `cargo run`.
+///
+/// A shell started from a development build must not inherit the toolchain that
+/// launched Winter: `RUSTUP_TOOLCHAIN` overrides the project's own
+/// `rust-toolchain.toml` in every build the user starts from the terminal.
+fn without_build_environment(mut command: PtyCommand) -> PtyCommand {
+    const REMOVED: &[&str] = &[
+        "RUSTUP_TOOLCHAIN",
+        "RUSTUP_TOOLCHAIN_SOURCE",
+        "CARGO",
+        "CARGO_MANIFEST_DIR",
+        "CARGO_MANIFEST_PATH",
+        "CARGO_CRATE_NAME",
+        "CARGO_BIN_NAME",
+        "CARGO_PRIMARY_PACKAGE",
+        "CARGO_MAKEFLAGS",
+        "OUT_DIR",
+        "RUST_RECURSION_COUNT",
+    ];
+    for key in REMOVED {
+        command = command.env_remove(*key);
+    }
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if name.starts_with("CARGO_PKG_")
+            || name.starts_with("CARGO_CFG_")
+            || name.starts_with("CARGO_FEATURE_")
+            || name.starts_with("CARGO_BIN_EXE_")
+        {
+            command = command.env_remove(key);
+        }
+    }
+    command
 }
 
 #[cfg(test)]
@@ -211,6 +247,33 @@ mod tests {
 
     fn settings(toml: &str) -> Settings {
         settings::parse(toml).expect("settings")
+    }
+
+    #[test]
+    fn a_terminal_does_not_inherit_the_build_environment() {
+        let resolved = TerminalSettings::resolve(&Settings::default());
+        let removed: Vec<&std::ffi::OsStr> = resolved.command.removed_environment().collect();
+
+        assert!(removed.contains(&std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")));
+        assert!(removed.contains(&std::ffi::OsStr::new("CARGO_MANIFEST_DIR")));
+    }
+
+    #[test]
+    fn a_wsl_tab_keeps_the_build_environment_removed() {
+        let settings =
+            settings("[[profiles]]\nname = \"Fedora\"\ncommand = \"wsl.exe\"\nargs = [\"-d\", \"Fedora\"]\n");
+        let resolved = TerminalSettings::with_scripts(
+            &settings,
+            settings.profile(),
+            shell_integration::Hooks {
+                bash: Some(hook_path()),
+                ..Default::default()
+            },
+        )
+        .starting_in(Some("/tmp"));
+
+        let removed: Vec<&std::ffi::OsStr> = resolved.command.removed_environment().collect();
+        assert!(removed.contains(&std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")));
     }
 
     #[test]

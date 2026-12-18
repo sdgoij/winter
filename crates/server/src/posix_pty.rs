@@ -188,6 +188,9 @@ impl Pty {
         if !command.inherits_environment() {
             child_command.env_clear();
         }
+        for key in command.removed_environment() {
+            child_command.env_remove(key);
+        }
         child_command.envs(command.environment());
         // The pty is the terminal the client draws for, so it names itself
         // rather than passing on whatever started this process.
@@ -425,6 +428,34 @@ mod tests {
         .expect("spawn");
 
         assert_eq!(read_to_string(&mut pty).trim(), "xterm-256color truecolor");
+        assert!(pty.wait().expect("wait").success());
+    }
+
+    #[test]
+    fn a_removed_variable_is_not_inherited() {
+        const CHILD: &str = "WINTER_PTY_REMOVED_CHILD";
+        const VARIABLE: &str = "WINTER_PTY_REMOVED_VARIABLE";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = Command::new(std::env::current_exe().expect("the test binary"));
+            command
+                .arg("a_removed_variable_is_not_inherited")
+                .arg("--nocapture")
+                .env(CHILD, "1")
+                .env(VARIABLE, "present");
+            let status = command.status().expect("rerun the test with the sentinel environment");
+            assert!(status.success(), "the sentinel run failed: {status}");
+            return;
+        }
+
+        let mut pty = Pty::spawn(
+            &PtyCommand::new(shell())
+                .args(["-c", &format!("printf '%s' \"${{{VARIABLE}-unset}}\"")])
+                .env_remove(VARIABLE),
+            PtySize::default(),
+        )
+        .expect("spawn");
+
+        assert_eq!(read_to_string(&mut pty).trim(), "unset");
         assert!(pty.wait().expect("wait").success());
     }
 

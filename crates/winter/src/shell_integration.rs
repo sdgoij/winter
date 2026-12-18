@@ -147,7 +147,7 @@ pub fn attach(command: PtyCommand, script: Option<&Path>) -> PtyCommand {
 
     let arguments: Vec<OsString> = command.arguments().map(OsStr::to_os_string).collect();
     let no_exit = arguments.iter().any(|argument| switch_is(argument, "noexit"));
-    let mut hooked = PtyCommand::new(command.program()).args(arguments);
+    let mut hooked = command.with_arguments(arguments);
     if !no_exit {
         hooked = hooked.arg("-NoExit");
     }

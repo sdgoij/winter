@@ -55,6 +55,7 @@ pub struct PtyCommand {
     args: Vec<OsString>,
     current_dir: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
+    removed_environment: Vec<OsString>,
     clear_environment: bool,
     #[cfg(unix)]
     signal_mask: Option<SignalMask>,
@@ -68,6 +69,7 @@ impl PtyCommand {
             args: Vec::new(),
             current_dir: None,
             environment: Vec::new(),
+            removed_environment: Vec::new(),
             clear_environment: false,
             #[cfg(unix)]
             signal_mask: None,
@@ -115,10 +117,30 @@ impl PtyCommand {
         self
     }
 
+    /// Removes one inherited environment variable from the client.
+    ///
+    /// Variables set with [`env`](Self::env) still take effect; the removal
+    /// only suppresses what would otherwise be inherited from this process.
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.removed_environment.push(key.into());
+        self
+    }
+
     /// Starts the client with only the variables set on this command, rather
     /// than inheriting this process's environment.
     pub fn env_clear(mut self) -> Self {
         self.clear_environment = true;
+        self
+    }
+
+    /// Replaces the arguments while keeping the program, directory,
+    /// environment and signal mask.
+    pub fn with_arguments<I, S>(mut self, arguments: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        self.args = arguments.into_iter().map(Into::into).collect();
         self
     }
 
@@ -160,6 +182,11 @@ impl PtyCommand {
             .map(|(key, value)| (key.as_os_str(), value.as_os_str()))
     }
 
+    /// Returns the inherited variables removed from this command.
+    pub fn removed_environment(&self) -> impl Iterator<Item = &OsStr> {
+        self.removed_environment.iter().map(OsString::as_os_str)
+    }
+
     /// Whether the client inherits this process's environment.
     pub fn inherits_environment(&self) -> bool {
         !self.clear_environment
@@ -168,6 +195,11 @@ impl PtyCommand {
     /// Whether any variable was set on this command.
     pub fn has_environment(&self) -> bool {
         !self.environment.is_empty()
+    }
+
+    /// Whether any inherited variable was removed from this command.
+    pub fn has_removed_environment(&self) -> bool {
+        !self.removed_environment.is_empty()
     }
 }
 
@@ -199,6 +231,40 @@ mod tests {
         );
         assert!(command.inherits_environment());
         assert!(command.has_environment());
+    }
+
+    #[test]
+    fn a_command_can_remove_an_inherited_variable() {
+        let command = PtyCommand::new("sh").env_remove("RUSTUP_TOOLCHAIN");
+
+        assert_eq!(
+            command.removed_environment().collect::<Vec<_>>(),
+            vec![OsStr::new("RUSTUP_TOOLCHAIN")]
+        );
+        assert!(command.inherits_environment());
+        assert!(!command.has_environment());
+        assert!(command.has_removed_environment());
+    }
+
+    #[test]
+    fn replacing_the_arguments_keeps_the_rest_of_the_command() {
+        let command = PtyCommand::new("sh")
+            .args(["-c", "old"])
+            .current_dir("/tmp")
+            .env("A", "1")
+            .env_remove("B")
+            .with_arguments(["-c", "new"]);
+
+        assert_eq!(
+            command.arguments().collect::<Vec<_>>(),
+            vec![OsStr::new("-c"), OsStr::new("new")]
+        );
+        assert_eq!(command.working_directory(), Some(std::path::Path::new("/tmp")));
+        assert_eq!(
+            command.environment().collect::<Vec<_>>(),
+            vec![(OsStr::new("A"), OsStr::new("1"))]
+        );
+        assert_eq!(command.removed_environment().collect::<Vec<_>>(), vec![OsStr::new("B")]);
     }
 
     #[test]

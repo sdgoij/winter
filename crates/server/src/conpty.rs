@@ -640,7 +640,7 @@ fn command_line(command: &PtyCommand) -> OsString {
 /// variables override it. Keys are sorted case-insensitively, as the block
 /// format requires. `None` means inherit the parent's environment unchanged.
 fn environment_block(command: &PtyCommand) -> Option<Vec<u16>> {
-    if command.inherits_environment() && !command.has_environment() {
+    if command.inherits_environment() && !command.has_environment() && !command.has_removed_environment() {
         return None;
     }
 
@@ -649,6 +649,9 @@ fn environment_block(command: &PtyCommand) -> Option<Vec<u16>> {
         for (key, value) in std::env::vars_os() {
             variables.insert(key.to_string_lossy().to_uppercase(), (key, value));
         }
+    }
+    for key in command.removed_environment() {
+        variables.remove(&key.to_string_lossy().to_uppercase());
     }
     for (key, value) in command.environment() {
         variables.insert(
@@ -1236,6 +1239,19 @@ mod tests {
     #[test]
     fn an_unmodified_command_inherits_the_environment() {
         assert!(environment_block(&PtyCommand::new("x")).is_none());
+    }
+
+    #[test]
+    fn a_removed_variable_is_left_out_of_the_environment_block() {
+        let command = PtyCommand::new("x").env_remove("PATH");
+        let block = environment_block(&command).expect("a block");
+        let text = String::from_utf16(&block).expect("utf-16");
+        let has_path = text
+            .trim_end_matches('\0')
+            .split('\0')
+            .filter_map(|entry| entry.split_once('='))
+            .any(|(key, _)| key.eq_ignore_ascii_case("PATH"));
+        assert!(!has_path, "removed PATH remained in {text:?}");
     }
 
     #[test]
