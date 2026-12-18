@@ -161,6 +161,7 @@ impl IBackend for Gl {
 struct GlBackend {
     gl: glow::Context,
     solid: Batch,
+    image: Batch,
     texture: Batch,
     atlas: Atlas,
     rasterizer: Option<Box<dyn GlyphRasterizer>>,
@@ -199,6 +200,13 @@ impl GlBackend {
             &[(0, 2, 0), (1, 4, 2)],
             false,
         )?;
+        let image = Batch::new(
+            &gl,
+            &texture_vertex_source(version.is_embedded),
+            &image_fragment_source(version.is_embedded),
+            &[(0, 2, 0), (1, 2, 2), (2, 4, 4)],
+            true,
+        )?;
         let texture = Batch::new(
             &gl,
             &texture_vertex_source(version.is_embedded),
@@ -219,6 +227,7 @@ impl GlBackend {
         Some(Self {
             gl,
             solid,
+            image,
             texture,
             atlas,
             rasterizer,
@@ -285,7 +294,7 @@ impl GlBackend {
                 self.gl.active_texture(glow::TEXTURE0);
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
             }
-            self.texture.draw(&self.gl, &image.vertices);
+            self.image.draw(&self.gl, &image.vertices);
         }
         // SAFETY: the glyph atlas lives on texture unit zero for this batch.
         unsafe {
@@ -1054,6 +1063,27 @@ fn texture_vertex_source(embedded: bool) -> String {
          out vec2 v_uv;\n\
          out vec4 v_color;\n\
          void main() { gl_Position = vec4(a_position, 0.0, 1.0); v_uv = a_uv; v_color = a_color; }\n"
+            .to_string()
+    }
+}
+
+fn image_fragment_source(embedded: bool) -> String {
+    if embedded {
+        "#version 300 es\n\
+         precision mediump float;\n\
+         in vec2 v_uv;\n\
+         in vec4 v_color;\n\
+         uniform sampler2D u_texture;\n\
+         out vec4 frag_color;\n\
+         void main() { frag_color = texture(u_texture, v_uv) * v_color; }\n"
+            .to_string()
+    } else {
+        "#version 330 core\n\
+         in vec2 v_uv;\n\
+         in vec4 v_color;\n\
+         uniform sampler2D u_texture;\n\
+         out vec4 frag_color;\n\
+         void main() { frag_color = texture(u_texture, v_uv) * v_color; }\n"
             .to_string()
     }
 }
