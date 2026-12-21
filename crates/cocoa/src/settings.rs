@@ -124,7 +124,7 @@ fn profile_tag(index: usize, field: ProfileField) -> isize {
 
 fn decode_profile_tag(tag: isize) -> Option<(usize, ProfileField)> {
     let offset = tag - TAG_PROFILE_BASE;
-    if offset < 0 || offset % PROFILE_STRIDE >= 4 {
+    if !(0..TAG_BINDING_BASE - TAG_PROFILE_BASE).contains(&offset) || offset % PROFILE_STRIDE >= 4 {
         return None;
     }
     Some((
@@ -144,7 +144,7 @@ fn binding_action_tag(index: usize) -> isize {
 /// The binding row and whether the tag is its action pop-up.
 fn decode_binding_tag(tag: isize) -> Option<(usize, bool)> {
     let offset = tag - TAG_BINDING_BASE;
-    if offset < 0 || offset % BINDING_STRIDE >= 2 {
+    if !(0..TAG_SCHEME_BASE - TAG_BINDING_BASE).contains(&offset) || offset % BINDING_STRIDE >= 2 {
         return None;
     }
     Some(((offset / BINDING_STRIDE) as usize, offset % BINDING_STRIDE == 1))
@@ -161,7 +161,7 @@ fn scheme_colour_tag(index: usize, slot: usize) -> isize {
 /// The scheme row and its field: `0` is the name, `1 + slot` a colour.
 fn decode_scheme_tag(tag: isize) -> Option<(usize, isize)> {
     let offset = tag - TAG_SCHEME_BASE;
-    if offset < 0 {
+    if !(0..TAG_THEME_BASE - TAG_SCHEME_BASE).contains(&offset) {
         return None;
     }
     Some(((offset / SCHEME_STRIDE) as usize, offset % SCHEME_STRIDE))
@@ -1354,6 +1354,12 @@ mod tests {
         assert_eq!(decode_theme_tag(theme_field_tag(0, ThemeField::Tab)), Some((0, 3)));
         assert_eq!(decode_profile_tag(TAG_PROFILE_BASE + 5), None, "field 5 is not one");
         assert_eq!(decode_profile_tag(0), None);
+        assert_eq!(decode_profile_tag(binding_keys_tag(30)), None);
+        assert_eq!(decode_profile_tag(scheme_name_tag(0)), None);
+        assert_eq!(decode_profile_tag(theme_name_tag(0)), None);
+        assert_eq!(decode_binding_tag(scheme_name_tag(0)), None);
+        assert_eq!(decode_binding_tag(theme_name_tag(0)), None);
+        assert_eq!(decode_scheme_tag(theme_name_tag(0)), None);
     }
 
     #[test]
