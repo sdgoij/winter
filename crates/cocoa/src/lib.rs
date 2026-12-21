@@ -31,8 +31,9 @@ use objc2_app_kit::{
     NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSBeep, NSBezelStyle,
     NSBitmapImageFileType, NSBitmapImageRepPropertyKey, NSButton, NSColor, NSControlTextEditingDelegate,
     NSEventModifierFlags, NSFont, NSMenu, NSMenuItem, NSScreen, NSSearchField, NSSearchFieldDelegate, NSTextAlignment,
-    NSTextField, NSTextFieldDelegate, NSTextView, NSTitlebarSeparatorStyle, NSView, NSWindow, NSWindowDelegate,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSTextField, NSTextFieldDelegate, NSTextView, NSTitlebarSeparatorStyle, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWorkspace,
 };
 use objc2_foundation::{
     NSDictionary, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString,
@@ -119,6 +120,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             NSBackingStoreType::Buffered,
             false,
         );
+        window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
         window.setTitle(&NSString::from_str(&initial_title));
         window.setTitlebarAppearsTransparent(true);
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
@@ -620,15 +622,22 @@ define_class!(
 
             // The shell raises requests rather than calling AppKit, because the
             // view holds the same shell and a callback would re-enter it.
-            let (menu, settings) = {
+            let (menu, settings, fullscreen) = {
                 let mut shell = self.ivars().shell.borrow_mut();
-                (shell.menu_requested(), shell.settings_requested())
+                (
+                    shell.menu_requested(),
+                    shell.settings_requested(),
+                    shell.fullscreen_requested(),
+                )
             };
             if menu {
                 self.show_profiles();
             }
             if settings {
                 self.open_settings_window();
+            }
+            if fullscreen {
+                self.ivars().window.toggleFullScreen(None);
             }
 
             self.sync_find();

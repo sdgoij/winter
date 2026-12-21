@@ -41,6 +41,7 @@ use winter::view::View as ViewState;
 
 use super::command_palette;
 use super::extension::{Extensions, ExtensionsTab, Found};
+use super::fullscreen;
 use super::gpu::GpuBackend;
 use super::icon;
 use super::menu::{self, MenuEntry};
@@ -486,6 +487,8 @@ pub(super) struct Shell {
     pub(super) focus: ElementRef<Border>,
     find_field: ElementRef<TextBox>,
     palette_field: ElementRef<TextBox>,
+    /// The native window and its saved fullscreen state.
+    fullscreen: fullscreen::Fullscreen,
     surface: Rc<RefCell<Option<Surface>>>,
     _observation: ElementObservation,
     timer: Option<ComponentTimer>,
@@ -869,6 +872,7 @@ impl Component for Shell {
             focus: ElementRef::<Border>::new(),
             find_field: ElementRef::<TextBox>::new(),
             palette_field: ElementRef::<TextBox>::new(),
+            fullscreen: fullscreen::Fullscreen::default(),
             surface,
             _observation: observation,
             timer,
@@ -1609,13 +1613,17 @@ impl Component for Shell {
         // The tab strip is the title bar, as in Windows Terminal: the TitleBar
         // control extends the client area and hands the system the drag region,
         // leaving room for the caption buttons on its right.
-        let title_bar = Border::new().background(row).height(TITLEBAR_HEIGHT).content(
+        let fullscreen = self.fullscreen.is_enabled();
+        let title_bar_size = custom_title_bar_height(fullscreen);
+        let title_bar_mode = custom_title_bar_mode(fullscreen);
+        let title_bar = Border::new().background(row).height(title_bar_size).content(
             // The control's template sizes itself to the 48-DIP expanded
             // height as soon as any header is set; an explicit height on
             // the control is what keeps the row short, and the template
             // centres its slots in that height (ADR 051).
             TitleBar::new()
-                .height(TITLEBAR_HEIGHT)
+                .preferred_height(title_bar_mode)
+                .height(title_bar_size)
                 .is_back_button_visible(false)
                 // Hidden, but toggling it is what makes the control re-run its
                 // drag region when the header's width changes (ADR 114).
@@ -1763,6 +1771,7 @@ impl Component for Shell {
                 }
             }
             Message::Window(handle) => {
+                self.fullscreen.attach(handle);
                 self._wheel = wheel::install(handle);
                 icon::apply(handle);
             }
@@ -3185,6 +3194,9 @@ impl Shell {
             settings::Action::OpenSettings => self.toggle_settings(),
             settings::Action::Find => self.toggle_find(),
             settings::Action::CommandPalette => self.toggle_palette(),
+            settings::Action::ToggleFullscreen => {
+                let _ = self.fullscreen.toggle();
+            }
             #[cfg(feature = "share")]
             settings::Action::SharePane => self.toggle_share(),
             #[cfg(feature = "share")]
@@ -4189,6 +4201,7 @@ fn palette_supports(action: settings::Action) -> bool {
             | Action::ScrollToBottom
             | Action::Find
             | Action::OpenSettings
+            | Action::ToggleFullscreen
     )
 }
 
@@ -4499,6 +4512,21 @@ fn pane_width(panel: f64) -> f64 {
 /// (ADR 068).
 fn grid_width(panel: f64) -> f64 {
     (panel - bar::WIDTH).max(0.0)
+}
+
+/// The custom title bar is collapsed in fullscreen, matching upstream's
+/// default title-bar visibility rule, and restored when the window exits.
+fn custom_title_bar_height(fullscreen: bool) -> f64 {
+    if fullscreen { 0.0 } else { TITLEBAR_HEIGHT }
+}
+
+/// The native title-bar mode follows the same fullscreen visibility rule.
+fn custom_title_bar_mode(fullscreen: bool) -> WindowTitleBarHeight {
+    if fullscreen {
+        WindowTitleBarHeight::Collapsed
+    } else {
+        WindowTitleBarHeight::Standard
+    }
 }
 
 /// The width the tabs may share, clear of the new-tab group and the window's
@@ -6102,6 +6130,20 @@ mod tests {
         assert_eq!(physical_size(800.0, 600.0, 1.0, 1.0), (800, 600));
         assert_eq!(physical_size(800.0, 600.0, 1.5, 1.5), (1200, 900));
         assert_eq!(physical_size(0.0, 0.0, 1.0, 1.0), (1, 1));
+    }
+
+    #[test]
+    fn fullscreen_action_is_offered() {
+        assert!(palette_supports(settings::Action::ToggleFullscreen));
+        assert!(!palette_supports(settings::Action::Unbound));
+    }
+
+    #[test]
+    fn fullscreen_collapses_and_restores_the_custom_title_bar() {
+        assert_eq!(custom_title_bar_height(true), 0.0);
+        assert_eq!(custom_title_bar_height(false), TITLEBAR_HEIGHT);
+        assert_eq!(custom_title_bar_mode(true), WindowTitleBarHeight::Collapsed);
+        assert_eq!(custom_title_bar_mode(false), WindowTitleBarHeight::Standard);
     }
 
     #[test]

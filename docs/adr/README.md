@@ -154,3 +154,5 @@ Rules:
 | [116](116-macos-settings-form.md) | The macOS settings window is a native AppKit form over `winter::config::Draft`, with WinUI's sections, one document writer and a live preview | Accepted |
 | [117](117-raw-readers-own-terminal-replies.md) | A raw character read is served before a shell's pending line read, and an in-process terminal reply wakes only a raw reader through the input APC path, so `tmplay`'s kitty probe is not split with PowerShell's PSReadLine read | Accepted |
 | [118](118-gtk-settings-panel.md) | The GTK settings window is a native panel over `winter::config::Draft` — defaults, registries, profiles, keybindings, schemes, themes and a live TOML preview — with Save, Revert and Close, matching WinUI's structured editor | Accepted |
+| [119](119-fullscreen-window-state.md) | Fullscreen is a window state with a shared `toggleFullscreen` action, F11 default binding, native shell transitions and a macOS AppKit request hook | Accepted |
+| [120](120-fullscreen-taskbar.md) | Windows fullscreen covers the taskbar with a topmost window and restores the prior z-order on exit | Accepted |

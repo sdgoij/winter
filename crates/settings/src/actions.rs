@@ -62,6 +62,8 @@ pub enum Action {
     CommandPalette,
     /// Show or hide the find bar.
     Find,
+    /// Toggle the window between fullscreen and its previous windowed state.
+    ToggleFullscreen,
     /// Share the focused pane as a tab another person can attach to.
     SharePane,
     /// Attach to a shared tab from a ticket.
@@ -102,6 +104,7 @@ impl Action {
         Self::OpenSettings,
         Self::CommandPalette,
         Self::Find,
+        Self::ToggleFullscreen,
         Self::SharePane,
         Self::AttachSession,
     ];
@@ -134,6 +137,7 @@ impl Action {
             Self::OpenSettings => "openSettings",
             Self::CommandPalette => "commandPalette",
             Self::Find => "find",
+            Self::ToggleFullscreen => "toggleFullscreen",
             Self::SharePane => "sharePane",
             Self::AttachSession => "attachSession",
             Self::Unbound => "unbound",

@@ -274,6 +274,8 @@ pub(crate) struct Shell {
     menu_requested: bool,
     /// The settings window the controller should show, or hide.
     settings_requested: bool,
+    /// The window should toggle between full screen and its previous state.
+    fullscreen_requested: bool,
     /// The find field needs the keyboard.
     find_focus: bool,
     /// The command palette's entries, filter and selection.
@@ -400,6 +402,7 @@ impl Shell {
             wheel_pixels: 0.0,
             menu_requested: false,
             settings_requested: false,
+            fullscreen_requested: false,
             find_focus: false,
             palette: Palette::default(),
             close_requested: false,
@@ -714,6 +717,10 @@ impl Shell {
 
     pub(crate) fn settings_requested(&mut self) -> bool {
         std::mem::take(&mut self.settings_requested)
+    }
+
+    pub(crate) fn fullscreen_requested(&mut self) -> bool {
+        std::mem::take(&mut self.fullscreen_requested)
     }
 
     pub(crate) fn take_find_focus(&mut self) -> bool {
@@ -1593,6 +1600,7 @@ impl Shell {
             settings::Action::ScrollDownPage => self.scroll_page(-1),
             settings::Action::ScrollToTop => self.scroll_to(false),
             settings::Action::ScrollToBottom => self.scroll_to(true),
+            settings::Action::ToggleFullscreen => self.fullscreen_requested = true,
             settings::Action::OpenSettings => self.settings_requested = true,
             settings::Action::Find => self.toggle_find(),
             settings::Action::CommandPalette => self.toggle_palette(),
@@ -3003,6 +3011,7 @@ fn palette_supports(action: settings::Action) -> bool {
             | Action::ScrollToBottom
             | Action::Find
             | Action::OpenSettings
+            | Action::ToggleFullscreen
     ) || (cfg!(feature = "share") && matches!(action, Action::SharePane | Action::AttachSession))
 }
 

@@ -57,6 +57,10 @@ pane, with a sound sink on Windows and macOS and none on Linux (ADR 033). Phase 
 test sweep, Phase 13 is not started, and Phase 14 runs the gate on three
 platforms and publishes a versioned archive per platform for a `v*` tag.
 
+Fullscreen is available through `toggleFullscreen` (F11) and the palette row on
+all three shells (ADR 119). Windows additionally covers the taskbar with a
+topmost fullscreen window and restores the previous z-order on exit (ADR 120).
+
 A status that the code has outgrown is a bug in this document. When a milestone
 changes, change its row in the same commit.
 

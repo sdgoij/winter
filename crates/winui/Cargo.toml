@@ -29,7 +29,8 @@ readout.workspace = true
 registry.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+# HiDpi supplies the DPI and DPI-adjusted frame queries used by fullscreen.
+windows-sys = { workspace = true, features = ["Win32_UI_HiDpi"] }
 # The UI framework's core (0.100) and the DirectWrite bindings' core (0.62) are
 # different crate versions. The DirectWrite `implement` macro expands to paths
 # through `windows_core`, so that name has to be 0.62; the framework's result

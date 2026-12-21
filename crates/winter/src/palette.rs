@@ -188,6 +188,7 @@ fn action_label(action: Action) -> &'static str {
         Action::OpenSettings => "Settings",
         Action::CommandPalette => "Command palette",
         Action::Find => "Find",
+        Action::ToggleFullscreen => "Toggle fullscreen",
         Action::SharePane => "Share this tab",
         Action::AttachSession => "Attach to a shared tab",
         Action::Unbound => "Unbound",
@@ -231,6 +232,19 @@ mod tests {
         assert_eq!(entries[2].label, "New tab");
         assert_eq!(entries[2].command, Command::Action(Action::NewTab));
         assert_eq!(entries[2].chord.as_deref(), Some("ctrl+shift+t"));
+    }
+
+    #[test]
+    fn the_fullscreen_row_carries_its_default_chord() {
+        let file = settings("");
+        let entries = entries(&file, |action| action == Action::ToggleFullscreen);
+        let fullscreen = entries
+            .iter()
+            .find(|entry| entry.command == Command::Action(Action::ToggleFullscreen))
+            .expect("the fullscreen row");
+
+        assert_eq!(fullscreen.label, "Toggle fullscreen");
+        assert_eq!(fullscreen.chord.as_deref(), Some("f11"));
     }
 
     #[test]

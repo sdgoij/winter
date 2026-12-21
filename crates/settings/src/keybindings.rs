@@ -253,6 +253,10 @@ pub const DEFAULT_KEYBINDINGS: &[Keybinding] = &[
         keys: chord(Key::Char('f'), true, true, false),
         action: Action::Find,
     },
+    Keybinding {
+        keys: chord(Key::Function(11), false, false, false),
+        action: Action::ToggleFullscreen,
+    },
     // Sharing a tab (ADR 094). A build without the shell's `share` feature
     // still parses both chords; the action is inert there.
     Keybinding {
@@ -483,6 +487,16 @@ mod tests {
             let text = binding.keys.to_string();
             assert_eq!(Chord::parse(&text).expect(&text), binding.keys, "{text}");
         }
+    }
+
+    #[test]
+    fn fullscreen_is_bound_to_f11_by_default() {
+        let binding = DEFAULT_KEYBINDINGS
+            .iter()
+            .find(|binding| binding.action == Action::ToggleFullscreen)
+            .expect("fullscreen binding");
+
+        assert_eq!(binding.keys, Chord::parse("f11").expect("chord"));
     }
 
     #[test]

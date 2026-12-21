@@ -29,6 +29,11 @@ composition, a bell flash, notifications and an accessibility value; the grid
 is drawn on the GPU through GTK's OpenGL context (ADR 076); there is no other
 Linux shell to fall back to (ADR 079).
 
+All three shells offer true fullscreen through F11 and the **Toggle fullscreen**
+palette action. WinUI covers the Windows taskbar with a topmost fullscreen window
+and restores its prior z-order on exit (ADRs 119, 120); GTK uses its native
+fullscreen transition, and macOS reuses AppKit.
+
 | Crate | What it is | State |
 |---|---|---|
 | [`crates/utils`](crates/utils) | Geometry, colour, containers, locks | Complete |
@@ -127,7 +132,7 @@ Keys are `0-9`, `a-z`, a single punctuation character, `tab`, `enter`, `esc`,
 arrows and `f1`–`f24`. Actions are `newTab`, `closeTab`, `nextTab`, `prevTab`,
 `splitHorizontal`, `splitVertical`, `focusLeft`/`Right`/`Up`/`Down`,
 `resizeLeft`/`Right`/`Up`/`Down`, `copy`, `paste`, `openSettings`,
-`commandPalette`, `find` and `unbound`.
+`commandPalette`, `find`, `toggleFullscreen` and `unbound`.
 
 A binding replaces a default with the same chord and adds a new chord to the
 defaults; `unbound` removes one, so the key reaches the shell. An empty list

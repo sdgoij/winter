@@ -519,6 +519,20 @@ fn activate(app: &Application) {
         attach_error: None,
     }));
 
+    {
+        // The notification can be synchronous while `command` still holds the
+        // shell borrow, so queue the same paint targets directly.
+        let titlebar = bar.clone();
+        let area = area.clone();
+        let chrome_area = chrome_area.clone();
+        let gl_area = gl_area.clone();
+        window.connect_fullscreened_notify(move |window| {
+            let fullscreen = window.is_fullscreen();
+            titlebar.set_visible(!fullscreen);
+            queue_paint_targets(gl_area.is_visible(), &gl_area, &area, &chrome_area);
+        });
+    }
+
     shell.borrow_mut().palette_view.owner = Rc::downgrade(&shell);
     #[cfg(feature = "share")]
     {
@@ -1374,6 +1388,7 @@ fn palette_supports(action: settings::Action) -> bool {
             | Action::ScrollToBottom
             | Action::Find
             | Action::OpenSettings
+            | Action::ToggleFullscreen
     )
 }
 
@@ -1560,6 +1575,14 @@ fn pane_grid(rect: PaneRect, cell: (u16, u16), scale: f32) -> (i32, i32) {
 /// extension's `app.openUrl` uses.
 fn open_url(url: &str) -> bool {
     gtk::gio::AppInfo::launch_default_for_uri(url, None::<&gtk::gio::AppLaunchContext>).is_ok()
+}
+
+fn queue_paint_targets(gpu: bool, gl_area: &gtk::GLArea, area: &DrawingArea, chrome_area: &DrawingArea) {
+    if gpu {
+        gl_area.queue_render();
+    }
+    area.queue_draw();
+    chrome_area.queue_draw();
 }
 
 /// The window, the frame it paints and the tabs behind it.
@@ -2117,6 +2140,13 @@ impl Shell {
             settings::Action::ScrollToBottom => self.scroll_to(true),
             settings::Action::Find => self.toggle_find(),
             settings::Action::OpenSettings => self.request_settings(),
+            settings::Action::ToggleFullscreen => {
+                if self.window.is_fullscreen() {
+                    self.window.unfullscreen();
+                } else {
+                    self.window.fullscreen();
+                }
+            }
             settings::Action::CommandPalette => self.toggle_commands(),
             #[cfg(feature = "share")]
             settings::Action::SharePane => self.share_requested = true,
@@ -4243,11 +4273,7 @@ impl Shell {
     /// Asks the pane to paint: the GL area when the GPU path is active, and the
     /// base widget that holds the margins and the scrollbar either way.
     fn queue_paint(&self) {
-        if self.gpu {
-            self.gl_area.queue_render();
-        }
-        self.area.queue_draw();
-        self.chrome_area.queue_draw();
+        queue_paint_targets(self.gpu, &self.gl_area, &self.area, &self.chrome_area);
     }
 
     /// Shows the active tab's title and asks both widgets to repaint.
@@ -5232,6 +5258,11 @@ mod tests {
         ] {
             assert!(palette_supports(action), "{action:?}");
         }
+    }
+
+    #[test]
+    fn the_palette_offers_fullscreen() {
+        assert!(palette_supports(settings::Action::ToggleFullscreen));
     }
 
     fn keysym(name: &str) -> gdk::Key {
