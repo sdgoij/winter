@@ -65,9 +65,9 @@ pub struct HostRoutines {
     console: Rc<RefCell<ConsoleInformation>>,
     /// The Ctrl events this routine queues for the IO loop to deliver.
     ctrl: Rc<RefCell<CtrlEvents>>,
-    /// Image sequences and the working-directory report split out of the
-    /// written text, for the paint loop to forward to the terminal (ADRs 055,
-    /// 108).
+    /// Sequences the terminal must see — images, the working-directory report
+    /// and the terminal's query requests — split out of the written text for
+    /// the paint loop to forward (ADRs 055, 108, 121).
     images: Rc<RefCell<Vec<u8>>>,
     /// The sequence scanner feeding `images`.
     passthrough: Passthrough,
@@ -2394,6 +2394,24 @@ mod tests {
 
         assert_eq!(read, 9, "the client's whole write is acknowledged");
         assert_eq!(&*images.borrow(), b"\x1bPq~~\x1b\\");
+        // Only the two ordinary characters reached the screen.
+        assert_eq!(screen.cursor_position(), Point::new(2, 0));
+        let row = screen.text_buffer().get_row_at_screen_line(0).unwrap();
+        assert_eq!(row.get_text_range(0, 10).trim(), "ab");
+    }
+
+    #[test]
+    fn terminal_queries_are_split_out_of_a_console_write() {
+        let console = Rc::new(RefCell::new(ConsoleInformation::new()));
+        let forwarded = Rc::new(RefCell::new(Vec::new()));
+        let mut host = HostRoutines::with_console_and_ctrl(console, CtrlEvents::create(), Rc::clone(&forwarded));
+        let mut screen = screen();
+        let probe = "\x1b[?1;1;0S\x1b[14t\x1b[16t\x1b[18t\x1b[c";
+
+        let read = write(&mut host, &mut screen, &format!("a{probe}b"));
+
+        assert_eq!(read, 2 + probe.len(), "the client's whole write is acknowledged");
+        assert_eq!(&*forwarded.borrow(), probe.as_bytes());
         // Only the two ordinary characters reached the screen.
         assert_eq!(screen.cursor_position(), Point::new(2, 0));
         let row = screen.text_buffer().get_row_at_screen_line(0).unwrap();

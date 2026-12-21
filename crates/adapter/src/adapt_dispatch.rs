@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::dispatch_types::*;
 use crate::kitty_graphics::KittyGraphics;
-use crate::sixel_parser::{DecodedImage, SIXEL_DEFAULT_CONFORMANCE};
+use crate::sixel_parser::{DecodedImage, MAX_COLORS, SIXEL_DEFAULT_CONFORMANCE};
 use crate::term_dispatch::{ITermDispatch, OptionalFeature};
 use crate::{FontBuffer, MacroBuffer, PageManager, SixelParser, TerminalOutput};
 use types::color_table::{
@@ -3150,6 +3150,14 @@ impl ITermDispatch for AdaptDispatch {
         }
     }
 
+    fn request_graphics_attributes(&mut self, item: VTInt, action: VTInt, _value: VTParameter) {
+        // Item 1 is the sixel colour register count and action 1 reads it; the
+        // response reports success (0) and the count the parser supports.
+        if item == 1 && action == 1 {
+            self.push_csi(&format!("?1;0;{MAX_COLORS}S"));
+        }
+    }
+
     fn set_optional_features(&mut self, features: std::collections::HashSet<OptionalFeature>) {
         self.optional_features = features;
     }
@@ -4151,6 +4159,7 @@ mod tests {
         dispatch.tertiary_device_attributes();
         dispatch.vt52_device_attributes();
         dispatch.request_terminal_parameters(ReportingPermission::Solicited);
+        dispatch.request_graphics_attributes(1, 1, VTParameter::from(0));
         dispatch.set_optional_features(std::collections::HashSet::new());
         dispatch.set_window_title("winter");
         dispatch.set_current_working_directory("file:///tmp");
@@ -5791,6 +5800,13 @@ mod tests {
             dispatch.take_responses(),
             vec!["\x1b[?61;4;6;7;14;21;22;23;24;28;32;42c".to_string()]
         );
+    }
+
+    #[test]
+    fn graphics_attributes_report_the_sixel_colour_count() {
+        let mut dispatch = AdaptDispatch::new();
+        dispatch.request_graphics_attributes(1, 1, VTParameter::from(0));
+        assert_eq!(dispatch.take_responses(), vec!["\x1b[?1;0;256S".to_string()]);
     }
 
     #[test]

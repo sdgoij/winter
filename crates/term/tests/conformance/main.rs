@@ -13,6 +13,7 @@ mod csi;
 mod dcs;
 mod escape;
 mod generate;
+mod graphics_attributes;
 mod hyperlink;
 mod kitty_graphics;
 mod kitty_keyboard;

@@ -405,6 +405,11 @@ impl<D: ITermDispatch> IStateMachineEngine for OutputStateMachineEngine<D> {
                     self.dispatch.device_status_report(status, parameters.at(1));
                 }
             }
+            b"?S" => self.dispatch.request_graphics_attributes(
+                parameters.at(0).value_or(1),
+                parameters.at(1).value_or(1),
+                parameters.at(2),
+            ),
             b"r" => self
                 .dispatch
                 .set_top_bottom_scrolling_margins(parameters.at(0).value_or(0), parameters.at(1).value_or(0)),

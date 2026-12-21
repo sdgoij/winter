@@ -542,24 +542,25 @@ impl IStateMachineEngine for InputStateMachineEngine {
                 true
             }
             b"?c" => {
-                if self.received_da1 {
-                    return false;
-                }
-
-                let mut attributes = DeviceAttributes::new();
-                let count = parameters.len();
-                if count >= 2 && parameters.at(0).value_or(0) >= 61 {
-                    for index in 1..count {
-                        let value = parameters.at(index).value_or(0);
-                        if (1..64).contains(&value) {
-                            attributes.set(value as u64);
+                if !self.received_da1 {
+                    let mut attributes = DeviceAttributes::new();
+                    let count = parameters.len();
+                    if count >= 2 && parameters.at(0).value_or(0) >= 61 {
+                        for index in 1..count {
+                            let value = parameters.at(index).value_or(0);
+                            if (1..64).contains(&value) {
+                                attributes.set(value as u64);
+                            }
                         }
                     }
-                }
 
-                self.dispatch.set_device_attributes(attributes);
-                self.received_da1 = true;
-                true
+                    self.dispatch.set_device_attributes(attributes);
+                    self.received_da1 = true;
+                }
+                // The program asked the terminal for its attributes, so the
+                // answer is input it reads. Upstream consumes a startup DA1 for
+                // VtIo; the in-process host does not ask on startup.
+                false
             }
             b"_" => {
                 // Win32 input mode is written as a control key so the host can
@@ -1103,7 +1104,7 @@ mod tests {
     }
 
     #[test]
-    fn da1_attributes_are_reported_once() {
+    fn da1_attributes_are_reported_once_and_forwarded() {
         let (capture, mut machine) = machine(false);
         machine.process_string(b"\x1b[?61;22c");
         machine.process_string(b"\x1b[?61;22c");
@@ -1111,6 +1112,24 @@ mod tests {
         let attributes = capture.attributes.borrow();
         assert_eq!(attributes.len(), 1);
         assert!(attributes[0].contains(DeviceAttributes::COLOR));
+
+        // The program that asked for the attributes reads them as input.
+        let raw = capture.raw.borrow();
+        assert_eq!(raw.len(), 2);
+        assert!(raw.iter().all(|reply| reply == "\x1b[?61;22c"));
+    }
+
+    #[test]
+    fn tmplay_probe_replies_reach_the_client_verbatim() {
+        let (capture, mut machine) = machine(true);
+        let replies = "\x1b[?1;0;256S\x1b[4;480;800t\x1b[6;20;10t\x1b[8;24;80t\
+                        \x1b[?61;4;6;7;14;21;22;23;24;28;32;42c";
+        machine.process_string(replies.as_bytes());
+
+        assert_eq!(capture.raw.borrow().join(""), replies);
+        let attributes = capture.attributes.borrow();
+        assert_eq!(attributes.len(), 1);
+        assert!(attributes[0].contains(DeviceAttributes::SIXEL));
     }
 
     #[test]

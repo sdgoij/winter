@@ -530,6 +530,11 @@ pub trait ITermDispatch: std::fmt::Debug {
         self.unhandled("request_terminal_parameters");
     }
 
+    /// XTSMGRAPHICS — Request Graphics Attributes.
+    fn request_graphics_attributes(&mut self, item: VTInt, action: VTInt, value: VTParameter) {
+        self.unhandled("request_graphics_attributes");
+    }
+
     // ─── Character Sets ─────────────────────────────────────────────
 
     /// DOCS — Designate Coding System.

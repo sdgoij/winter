@@ -1,9 +1,9 @@
 # ADR 099 — The ConPTY host leaves requests to the terminal
 
-- Status: Accepted
+- Status: Amended by ADR 121
 - Date: 2026-12-04
 - Related: `crates/host/src/console_vt.rs`, `crates/server/src/host_routines.rs`,
-  `docs/adr/095-kitty-query-replies.md`, ADR 055
+  `docs/adr/095-kitty-query-replies.md`, ADR 055, ADR 121
 
 ## Context
 
@@ -56,3 +56,4 @@ before writing anything when `gci.IsInVtIoMode()`:
 - **Forward every request through the pty and drop the host's copy.** That is a
   passthrough mode for the host's output, a much larger change; ConPTY keeps
   host-owned state (the screen buffer) and answers none of it either way.
+

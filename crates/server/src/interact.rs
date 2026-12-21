@@ -166,7 +166,11 @@ impl IInteractDispatch for ConsoleInteractDispatch {
     }
 
     fn write_string_raw(&self, string: &str) {
-        self.write_string(string);
+        // The input parser's pass-through path carries the terminal's answers
+        // to a program's queries (and, in VT input mode, sequences the parser
+        // declined). Like an APC reply, they belong to the raw reader that
+        // asked, not to a shell's pending line read.
+        self.write_reply(string);
     }
 
     fn write_reply(&self, string: &str) {
@@ -487,49 +491,59 @@ mod tests {
             }
         }
 
-        let state = state();
-        let process = ConsoleWaitQueue::create();
-        let object = ConsoleWaitQueue::create();
-        state.borrow_mut().wait_queue = Some(Rc::clone(&object));
-        let message = || {
-            let device = Rc::new(TestDevice::default());
-            let mut message = ApiMessage::new(device);
-            message.header_mut().api_number = API_NUMBER_READCONSOLE;
-            message
+        let send = |deliver: &dyn Fn(&ConsoleInteractDispatch)| -> (String, usize, usize) {
+            let state = state();
+            let process = ConsoleWaitQueue::create();
+            let object = ConsoleWaitQueue::create();
+            state.borrow_mut().wait_queue = Some(Rc::clone(&object));
+            let message = || {
+                let device = Rc::new(TestDevice::default());
+                let mut message = ApiMessage::new(device);
+                message.header_mut().api_number = API_NUMBER_READCONSOLE;
+                message
+            };
+            let line_calls = Rc::new(Cell::new(0));
+            let raw_calls = Rc::new(Cell::new(0));
+            let _line = ConsoleWaitBlock::create(
+                &process,
+                &object,
+                message(),
+                Box::new(RecordingWaiter {
+                    raw: false,
+                    calls: Rc::clone(&line_calls),
+                }),
+            );
+            let _raw = ConsoleWaitBlock::create(
+                &process,
+                &object,
+                message(),
+                Box::new(RecordingWaiter {
+                    raw: true,
+                    calls: Rc::clone(&raw_calls),
+                }),
+            );
+
+            let dispatch = ConsoleInteractDispatch::new(Rc::clone(&state));
+            deliver(&dispatch);
+
+            let input = state.borrow().input.clone().expect("input");
+            let text: String = input
+                .borrow_mut()
+                .read(64)
+                .iter()
+                .filter_map(|record| record.key().map(|key| key.character))
+                .collect();
+            (text, raw_calls.get(), line_calls.get())
         };
-        let line_calls = Rc::new(Cell::new(0));
-        let raw_calls = Rc::new(Cell::new(0));
-        let _line = ConsoleWaitBlock::create(
-            &process,
-            &object,
-            message(),
-            Box::new(RecordingWaiter {
-                raw: false,
-                calls: Rc::clone(&line_calls),
-            }),
-        );
-        let _raw = ConsoleWaitBlock::create(
-            &process,
-            &object,
-            message(),
-            Box::new(RecordingWaiter {
-                raw: true,
-                calls: Rc::clone(&raw_calls),
-            }),
-        );
 
-        let dispatch = ConsoleInteractDispatch::new(Rc::clone(&state));
-        dispatch.write_reply("\x1b_Gi=31;OK\x1b\\");
-
-        let input = state.borrow().input.clone().expect("input");
-        let text: String = input
-            .borrow_mut()
-            .read(64)
-            .iter()
-            .filter_map(|record| record.key().map(|key| key.character))
-            .collect();
+        let (text, raw_calls, line_calls) = send(&|dispatch| dispatch.write_reply("\x1b_Gi=31;OK\x1b\\"));
         assert_eq!(text, "\x1b_Gi=31;OK\x1b\\");
-        assert_eq!(raw_calls.get(), 1, "the raw reader wakes for the reply");
-        assert_eq!(line_calls.get(), 0, "the shell's line read is left waiting");
+        assert_eq!(raw_calls, 1, "the raw reader wakes for the reply");
+        assert_eq!(line_calls, 0, "the shell's line read is left waiting");
+
+        let (text, raw_calls, line_calls) = send(&|dispatch| dispatch.write_string_raw("\x1b[?1;0;256S"));
+        assert_eq!(text, "\x1b[?1;0;256S");
+        assert_eq!(raw_calls, 1, "a pass-through reply wakes the raw reader");
+        assert_eq!(line_calls, 0, "a pass-through reply leaves the line read waiting");
     }
 }

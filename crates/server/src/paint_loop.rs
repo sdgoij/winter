@@ -362,10 +362,10 @@ impl PaintSink for VtPaint {
             let _ = self.output.write_all(&frame);
         }
 
-        // Image sequences go after the frame. Kitty and sixel draw at the
-        // cursor, which the frame may have left on the last cell it touched
-        // (a frame with no new text moves nothing), so put it back where the
-        // console's cursor is before the sequence is read.
+        // Image sequences and queries go after the frame. Kitty and sixel draw
+        // at the cursor, which the frame may have left on the last cell it
+        // touched (a frame with no new text moves nothing), so put it back
+        // where the console's cursor is before the sequence is read.
         if io.images.borrow().is_empty() {
             return;
         }
@@ -378,8 +378,8 @@ impl PaintSink for VtPaint {
 }
 
 impl VtPaint {
-    /// Forwards the queued sequences (images and the working-directory report)
-    /// verbatim, draining the queue.
+    /// Forwards the queued sequences (images, queries and the working-directory
+    /// report) verbatim, draining the queue.
     fn write_forwarded(&mut self, forwarded: &std::cell::RefCell<Vec<u8>>) {
         let mut forwarded = forwarded.borrow_mut();
         if forwarded.is_empty() {

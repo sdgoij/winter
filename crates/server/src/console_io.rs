@@ -73,8 +73,9 @@ pub struct ConsoleIo<'a> {
     /// The Ctrl events the input parser and the API queued, shared with the
     /// host routines and the input dispatch.
     pub ctrl: Rc<RefCell<CtrlEvents>>,
-    /// Image sequences the host split out of the written output, waiting to be
-    /// forwarded verbatim to the terminal (ADR 055).
+    /// Sequences the terminal must see (images, queries and the working-directory
+    /// report) the host split out of the written output, waiting to be forwarded
+    /// verbatim to the terminal (ADRs 055, 121).
     pub images: Rc<RefCell<Vec<u8>>>,
     /// Responses (DSR/DA/DECRQSS) the VT parser queued for the client's input stream.
     pub replies: Arc<Mutex<Vec<String>>>,
