@@ -1,0 +1,55 @@
+# Winter mobile Gradle/KMP skeleton
+
+The layout follows the public `bonk/mobile` reference, whose URL now redirects
+to `sdgoij/kushim/mobile`: `shared` is the Kotlin Multiplatform library and
+`androidApp` is the thin application shell. The verified catalog is AGP 9.5.1,
+Kotlin 2.4.21, Compose Multiplatform 1.12.2 and Gradle 9.9.0. The reference
+catalog is at
+<https://github.com/sdgoij/kushim/blob/main/mobile/gradle/libs.versions.toml>.
+
+## Prerequisites
+
+- JDK 17.
+- Android SDK with `platforms/android-37.0`; the modules use compile SDK 37,
+  min SDK 26 and target SDK 35.
+- Android NDK r30. Set `ANDROID_NDK_HOME` to its root.
+- Set `ANDROID_HOME` to the SDK root, not its parent directory. On this host the
+  SDK root is `C:\Users\T\AppData\Local\Android\Sdk`.
+- `cargo-ndk`, with the `aarch64-linux-android` and `x86_64-linux-android` Rust
+  targets. See <https://github.com/bbqsrc/cargo-ndk>.
+- The NDK's `llvm-strip` for the strip helper. The helper selects
+  `windows-x86_64`, `darwin-x86_64` or `linux-x86_64` under
+  `toolchains/llvm/prebuilt` and requires `ANDROID_NDK_HOME`.
+
+The reference's Windows `tools/cargo-android.sh` helper stages Strawberry Perl
+for OpenSSL's Unix-path Perl requirements. That root helper is not part of this
+change; the Gradle task uses `cargo ndk` directly and does not hide a missing
+Perl/toolchain dependency. The NDK strip helper is kept in
+`mobile/scripts/strip-android.sh`.
+
+## Build
+
+From `mobile`:
+
+```sh
+./gradlew :androidApp:assembleDebug
+```
+
+To regenerate `libwinter_mobile.so` for `arm64-v8a` and `x86_64`, then strip and
+package it:
+
+```sh
+./gradlew :androidApp:assembleDebug -Pnative
+```
+
+The equivalent manual commands from the repository root are:
+
+```sh
+cargo ndk --platform 26 -t arm64-v8a -t x86_64 \
+  -o mobile/androidApp/src/main/jniLibs build --release -p winter-mobile
+sh mobile/scripts/strip-android.sh
+```
+
+Without `-Pnative`, Gradle uses the libraries already in
+`androidApp/src/main/jniLibs`. Generated Gradle/Kotlin state, module `build`
+outputs, `jniLibs` and generated binding output are ignored by `mobile/.gitignore`.
