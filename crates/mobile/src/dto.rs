@@ -1,3 +1,4 @@
+use unicode_segmentation::UnicodeSegmentation;
 use winter::grid::{MarkTick, RowSnapshot, RunSnapshot, Screen};
 use winter::term_events::TerminalEvent;
 use winter::view::Selection as WinterSelection;
@@ -69,12 +70,25 @@ pub struct Cell {
     pub row: i32,
 }
 
+/// A grapheme cluster and the screen cells its codepoints occupy.
+///
+/// `column` and `cells` use the run's screen coordinates. Winter's print path
+/// advances zero-width codepoints by one cell, so summing those widths keeps
+/// the spans aligned with the existing run instead of re-shaping its cells.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct GraphemeSpan {
+    pub text: String,
+    pub column: i32,
+    pub cells: i32,
+}
+
 /// A text run and its explicit hyperlink.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Run {
     pub column: i32,
     pub cells: i32,
     pub text: String,
+    pub graphemes: Vec<GraphemeSpan>,
     pub hyperlink: Option<String>,
     pub attribute: Attribute,
 }
@@ -228,10 +242,28 @@ fn attribute_from_winter(attribute: TextAttribute) -> Attribute {
 }
 
 fn run_from_winter(run: RunSnapshot) -> Run {
+    let mut column = run.column;
+    let graphemes = UnicodeSegmentation::graphemes(run.text.as_str(), true)
+        .map(|text| {
+            let cells = text
+                .chars()
+                .map(|ch| i32::from(types::codepoint_width(ch as u32)).max(1))
+                .sum();
+            let span = GraphemeSpan {
+                text: text.to_owned(),
+                column,
+                cells,
+            };
+            column += cells;
+            span
+        })
+        .collect();
+
     Run {
         column: run.column,
         cells: run.cells,
         text: run.text,
+        graphemes,
         hyperlink: run.hyperlink,
         attribute: attribute_from_winter(run.attribute),
     }

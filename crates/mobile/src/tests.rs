@@ -1,11 +1,36 @@
+use winter::embed::Engine;
+use winter::grid::RunSnapshot;
 use winter::term_connection::{Connection, Queue};
 
-use crate::{Cell, Color, Event, HandleError, InputEvent, Key, KeyEvent, Scroll, Selection, TerminalHandle};
+use crate::{
+    Cell, Color, Event, GraphemeSpan, HandleError, InputEvent, Key, KeyEvent, Scroll, Selection, TerminalHandle,
+};
 
 fn create(columns: i32, rows: i32) -> (TerminalHandle, Queue) {
     let queue = Queue::default();
     let handle = TerminalHandle::create(Box::new(queue.clone()), columns, rows).expect("create");
     (handle, queue)
+}
+
+fn winter_run(input: &str) -> RunSnapshot {
+    let mut engine = Engine::new(Box::new(Queue::default()), 4, 1);
+    engine.write_output(input.as_bytes());
+    let screen = engine.snapshot();
+    screen.rows[0].runs[0].clone()
+}
+
+fn assert_spans(input: &str, expected: Vec<GraphemeSpan>) {
+    let winter = winter_run(input);
+    let (handle, queue) = create(4, 1);
+    queue.feed(input.as_bytes());
+    let snapshot = handle.snapshot().expect("snapshot");
+    let run = &snapshot.rows[0].runs[0];
+
+    assert_eq!(
+        (run.column, run.cells, run.text.as_str()),
+        (winter.column, winter.cells, winter.text.as_str())
+    );
+    assert_eq!(run.graphemes, expected);
 }
 
 #[test]
@@ -125,4 +150,85 @@ fn close_is_idempotent_and_ends_the_queue() {
 
     let mut connection: Box<dyn Connection> = Box::new(queue.clone());
     assert!(connection.exited());
+}
+
+#[test]
+fn snapshot_exposes_grapheme_spans_for_cjk_and_emoji() {
+    assert_spans(
+        "中🙂",
+        vec![
+            GraphemeSpan {
+                text: "中".to_owned(),
+                column: 0,
+                cells: 2,
+            },
+            GraphemeSpan {
+                text: "🙂".to_owned(),
+                column: 2,
+                cells: 2,
+            },
+        ],
+    );
+}
+
+#[test]
+fn combining_marks_keep_winter_cell_alignment() {
+    assert_spans(
+        "e\u{0301}",
+        vec![
+            GraphemeSpan {
+                text: "e\u{0301}".to_owned(),
+                column: 0,
+                cells: 2,
+            },
+            GraphemeSpan {
+                text: " ".to_owned(),
+                column: 2,
+                cells: 1,
+            },
+            GraphemeSpan {
+                text: " ".to_owned(),
+                column: 3,
+                cells: 1,
+            },
+        ],
+    );
+}
+
+#[test]
+fn cjk_with_a_combining_mark_keeps_the_printed_cells() {
+    assert_spans(
+        "中\u{0301}",
+        vec![
+            GraphemeSpan {
+                text: "中\u{0301}".to_owned(),
+                column: 0,
+                cells: 3,
+            },
+            GraphemeSpan {
+                text: " ".to_owned(),
+                column: 3,
+                cells: 1,
+            },
+        ],
+    );
+}
+
+#[test]
+fn emoji_variation_selectors_keep_winter_cell_alignment() {
+    assert_spans(
+        "\u{1F600}\u{FE0F}",
+        vec![
+            GraphemeSpan {
+                text: "\u{1F600}\u{FE0F}".to_owned(),
+                column: 0,
+                cells: 3,
+            },
+            GraphemeSpan {
+                text: " ".to_owned(),
+                column: 3,
+                cells: 1,
+            },
+        ],
+    );
 }

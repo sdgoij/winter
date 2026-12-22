@@ -15,6 +15,9 @@ crate-type = ["rlib", "cdylib"]
 jni = { version = "0.21.1", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+# Snapshot spans use Winter's width policy and Unicode grapheme boundaries.
+types.workspace = true
+unicode-segmentation = "1"
 # A host owns the connection and paints cells itself; no pty, renderer,
 # notifications or settings file is part of this boundary.
 winter = { path = "../winter", default-features = false }
