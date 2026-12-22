@@ -77,7 +77,7 @@ impl Surface {
         let cell = settings.font.cell_size;
         let mut engine = Engine::new(connection, columns, rows);
         // The renderer paints the buffer's image bands, so this host can honour
-        // the kitty graphics protocol that a renderer-free engine declines.
+        // the kitty and sixel graphics protocols that a renderer-free engine declines.
         engine.control.set_graphics_supported(true);
 
         let shared = SharedBackend::new(SoftwareBackend::with_rasterizer(rasterizer));

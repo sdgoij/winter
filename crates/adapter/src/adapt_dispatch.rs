@@ -226,11 +226,11 @@ pub struct AdaptDispatch {
     unknown_sequences: usize,
     /// The kitty graphics protocol's images and chunk state (ADR 054).
     kitty: KittyGraphics,
-    /// Whether the host can paint the images the kitty protocol carries.
+    /// Whether the host can paint kitty and sixel images.
     ///
-    /// A renderer-free host has no way to draw a band, so it must not answer the
-    /// protocol's capability query: a client keys on that reply to decide
-    /// between images and a character-only fallback (ADR 095).
+    /// A renderer-free host has no way to draw a band, so it must not advertise
+    /// or answer the protocols' capability queries: clients key on those replies
+    /// to decide between images and a character-only fallback (ADR 095).
     graphics_supported: bool,
 }
 
@@ -456,12 +456,11 @@ impl AdaptDispatch {
         }
     }
 
-    /// Tells the adapter whether the host paints the images the kitty protocol
-    /// carries.
+    /// Tells the adapter whether the host paints kitty and sixel images.
     ///
-    /// With this off, every kitty APC is dropped, including the capability
-    /// query, so a client falls back to a character-only renderer instead of
-    /// painting into a terminal that would never show it.
+    /// With this off, kitty APCs and sixel DCS strings are dropped, including
+    /// their capability queries, so a client falls back to a character-only
+    /// renderer instead of painting into a terminal that would never show it.
     pub fn set_graphics_supported(&mut self, supported: bool) {
         self.graphics_supported = supported;
     }
@@ -2977,6 +2976,9 @@ impl ITermDispatch for AdaptDispatch {
         background_select: SixelBackground,
         background_color: VTParameter,
     ) -> Option<Box<dyn FnMut(char) -> bool + Send>> {
+        if !self.graphics_supported {
+            return None;
+        }
         let parser = std::sync::Arc::clone(&self.sixel_parser);
         let (page_width, page_height) = self.page_size();
         let display_mode = self.modes.contains(ModeFlags::SIXEL_DISPLAY);
@@ -3120,14 +3122,17 @@ impl ITermDispatch for AdaptDispatch {
     }
 
     fn device_attributes(&mut self) {
-        // DA1: VT100 with advanced video, sixel, selective erase, soft fonts,
-        // 8-bit interface, horizontal scrolling, colour, Greek/Turkish sets,
-        // rectangular operations, macros, Latin-2, and clipboard if enabled.
-        if self.optional_features.contains(&OptionalFeature::ClipboardWrite) {
-            self.push_csi("?61;4;6;7;14;21;22;23;24;28;32;42;52c");
+        // DA1: VT100 with advanced video, selective erase, soft fonts, 8-bit
+        // interface, horizontal scrolling, colour, Greek/Turkish sets, rectangular
+        // operations, macros, Latin-2, and clipboard if enabled. Sixel (feature 6)
+        // is omitted when the host cannot paint image bands.
+        let sixel = if self.graphics_supported { ";6" } else { "" };
+        let clipboard = if self.optional_features.contains(&OptionalFeature::ClipboardWrite) {
+            ";52"
         } else {
-            self.push_csi("?61;4;6;7;14;21;22;23;24;28;32;42c");
-        }
+            ""
+        };
+        self.push_csi(&format!("?61;4{sixel};7;14;21;22;23;24;28;32;42{clipboard}c"));
     }
 
     fn secondary_device_attributes(&mut self) {
@@ -3153,7 +3158,7 @@ impl ITermDispatch for AdaptDispatch {
     fn request_graphics_attributes(&mut self, item: VTInt, action: VTInt, _value: VTParameter) {
         // Item 1 is the sixel colour register count and action 1 reads it; the
         // response reports success (0) and the count the parser supports.
-        if item == 1 && action == 1 {
+        if self.graphics_supported && item == 1 && action == 1 {
             self.push_csi(&format!("?1;0;{MAX_COLORS}S"));
         }
     }
@@ -5427,6 +5432,32 @@ mod tests {
                 "\x1b[6;20;10t".to_string(),
                 "\x1b[4;480;800t".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn a_graphics_free_dispatch_does_not_advertise_or_answer_sixel() {
+        let mut dispatch = AdaptDispatch::new();
+        dispatch.set_graphics_supported(false);
+
+        dispatch.device_attributes();
+        dispatch.request_graphics_attributes(1, 1, VTParameter::default());
+
+        assert_eq!(
+            dispatch.take_responses(),
+            vec!["\x1b[?61;4;7;14;21;22;23;24;28;32;42c".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_graphics_free_dispatch_does_not_accept_sixel() {
+        let mut dispatch = AdaptDispatch::new();
+        dispatch.set_graphics_supported(false);
+
+        assert!(
+            dispatch
+                .define_sixel_image(0, SixelBackground::Transparent, VTParameter::default())
+                .is_none()
         );
     }
 

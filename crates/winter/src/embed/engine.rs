@@ -66,9 +66,10 @@ impl Engine {
     ) -> Self {
         let mut control = Control::new_with_scrollback(connection, (columns, rows), scrollback_height);
         // The snapshot carries cells, not image bands, so a host cannot paint
-        // what the kitty graphics protocol would deliver. Ignore it, including
-        // its capability query, and let the client fall back to characters
-        // (ADR 095). `Surface` turns it back on because its renderer can paint.
+        // what the kitty or sixel graphics protocols would deliver. Ignore them,
+        // including their capability queries, and let the client fall back to
+        // characters (ADR 095). `Surface` turns them back on because its renderer
+        // can paint.
         control.set_graphics_supported(false);
         Self {
             control,
@@ -1413,6 +1414,28 @@ mod tests {
         engine.select_word_at((0, 0));
 
         assert_eq!(engine.take_events(now), [TerminalEvent::SelectionsChanged]);
+    }
+
+    #[test]
+    fn an_engine_does_not_advertise_or_answer_sixel() {
+        let (mut engine, queue) = engine(40, 10);
+        queue.feed(b"\x1b[c\x1b[?1;1S");
+        assert!(engine.pump());
+
+        let written = String::from_utf8_lossy(&queue.written()).into_owned();
+        assert_eq!(
+            written, "\x1b[?61;4;7;14;21;22;23;24;28;32;42;52c",
+            "written: {written:?}"
+        );
+    }
+
+    #[test]
+    fn an_engine_does_not_accept_sixel() {
+        let (mut engine, _queue) = engine_with_output(4, 2, b"\x1bP0;0;0q#");
+        assert!(
+            engine.cursor_visible(),
+            "a renderer-free engine leaves the cursor visible when it ignores sixel"
+        );
     }
 
     #[test]

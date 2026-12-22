@@ -88,11 +88,10 @@ impl Terminal {
         self.dispatch_mut().set_optional_features(features);
     }
 
-    /// Tells the terminal whether the host paints the images the kitty graphics
-    /// protocol carries.
+    /// Tells the terminal whether the host paints kitty and sixel images.
     ///
-    /// A host with no renderer turns this off, so the protocol is ignored
-    /// entirely — including its capability query — and a client falls back to
+    /// A host with no renderer turns this off, so both protocols are ignored
+    /// entirely — including their capability queries — and a client falls back to
     /// characters (ADR 095).
     pub fn set_graphics_supported(&mut self, supported: bool) {
         self.dispatch_mut().set_graphics_supported(supported);

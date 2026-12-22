@@ -361,12 +361,11 @@ impl Control {
         self.terminal.set_alternate_scroll(enabled);
     }
 
-    /// Tells the terminal whether the host paints the images the kitty graphics
-    /// protocol carries.
+    /// Tells the terminal whether the host paints kitty and sixel images.
     ///
-    /// With this off the protocol is ignored, including its capability query, so
-    /// a client falls back to characters rather than painting into a terminal
-    /// that would never show it (ADR 095).
+    /// With this off both protocols are ignored, including their capability
+    /// queries, so a client falls back to characters rather than painting into a
+    /// terminal that would never show it (ADR 095).
     pub fn set_graphics_supported(&mut self, supported: bool) {
         self.terminal.set_graphics_supported(supported);
     }
