@@ -20,7 +20,7 @@ use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jchar, jint, jlong, jsize, jstring};
 use winter::term_connection::Connection;
 
-use crate::{Event, HandleError, InputEvent, TerminalHandle};
+use crate::{ColorTableDto, Event, HandleError, InputEvent, TerminalHandle};
 
 /// An error at the Android/JNI boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,6 +300,10 @@ fn serialization_error(error: serde_json::Error) -> JniError {
     JniError::Serialization(error.to_string())
 }
 
+fn color_table_json(color_table: &ColorTableDto) -> Result<String, JniError> {
+    serde_json::to_string(color_table).map_err(serialization_error)
+}
+
 /// Kotlin signature: `create(int columns, int rows, long connection): long`.
 /// The connection token is consumed; zero is returned after an error.
 #[unsafe(no_mangle)]
@@ -391,6 +395,21 @@ pub extern "system" fn Java_winter_mobile_Terminal_snapshot<'local>(
     })
 }
 
+/// Kotlin signature: `color_table(long handle): String`.
+/// The JSON copy contains the neutral colour table DTO; null is returned on error.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_color_table<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jstring {
+    ffi_entry(&mut env, std::ptr::null_mut(), |env| {
+        let color_table = with_handle(handle, |handle| handle.color_table())?;
+        let json = color_table_json(&color_table)?;
+        new_utf16_string(env, &json)
+    })
+}
+
 /// Kotlin signature: `events(long handle): String`.
 /// The JSON array contains neutral event DTOs; null is returned on error.
 #[unsafe(no_mangle)]
@@ -448,6 +467,22 @@ mod tests {
         let result = catch_panic(|| panic!("bound panic"));
         assert_eq!(result, Err("bound panic".to_owned()));
         assert_eq!(catch_panic(|| 7), Ok(7));
+    }
+
+    #[test]
+    fn color_table_json_serializes_the_handle_dto_and_utf16() {
+        let queue = Queue::default();
+        let handle = TerminalHandle::create(Box::new(queue.clone()), 8, 2).expect("create");
+        queue.feed(b"\x1b]4;1;rgb:ffff/0000/0000\x1b\\");
+        handle.snapshot().expect("snapshot");
+
+        let color_table = handle.color_table().expect("color table");
+        let json = color_table_json(&color_table).expect("serialize");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("parse");
+        assert_eq!(value["entries"][1]["Rgb"]["red"].as_u64(), Some(255));
+        assert_eq!(value["entries"][1]["Rgb"]["green"].as_u64(), Some(0));
+        assert_eq!(value["entries"][1]["Rgb"]["blue"].as_u64(), Some(0));
+        assert_eq!(decode_utf16(&utf16_units(&json)), json);
     }
 
     #[test]
