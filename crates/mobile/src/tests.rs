@@ -1,15 +1,28 @@
+use std::time::Instant;
+
 use winter::embed::Engine;
 use winter::grid::RunSnapshot;
 use winter::term_connection::{Connection, Queue};
 
 use crate::{
-    Cell, Color, Event, GraphemeSpan, HandleError, InputEvent, Key, KeyEvent, Scroll, Selection, TerminalHandle,
+    Cell, Color, Event, GraphemeSpan, HandleError, InputEvent, Key, KeyEvent, Modifiers, MouseButtons, MouseEvent,
+    MouseEventKind, Scroll, Selection, TerminalHandle, WheelAxis,
 };
 
 fn create(columns: i32, rows: i32) -> (TerminalHandle, Queue) {
     let queue = Queue::default();
     let handle = TerminalHandle::create(Box::new(queue.clone()), columns, rows).expect("create");
     (handle, queue)
+}
+
+fn mouse_event() -> MouseEvent {
+    MouseEvent {
+        position: Cell { column: 3, row: 1 },
+        kind: MouseEventKind::Wheel(WheelAxis::Vertical),
+        buttons: MouseButtons::default(),
+        modifiers: Modifiers::default(),
+        delta: 120,
+    }
 }
 
 fn winter_run(input: &str) -> RunSnapshot {
@@ -83,6 +96,91 @@ fn text_key_paste_and_raw_bytes_reach_the_queue_in_order() {
 
     handle.bytes(b"raw").expect("bytes");
     assert_eq!(queue.take_written(), b"raw");
+}
+
+#[test]
+fn selection_commands_copy_set_clear_and_select_all() {
+    let (handle, queue) = create(8, 2);
+    queue.feed(b"one two");
+    handle.snapshot().expect("snapshot");
+
+    let selection = Selection {
+        anchor: Cell { column: 0, row: 0 },
+        end: Cell { column: 1, row: 0 },
+        block: false,
+    };
+    handle.set_selection(Some(selection)).expect("set selection");
+    assert_eq!(handle.selection().expect("selection"), Some(selection));
+    assert!(handle.selection_text().expect("selection text").is_some());
+
+    handle.clear_selection().expect("clear selection");
+    assert_eq!(handle.selection().expect("selection"), None);
+    assert_eq!(handle.selection_text().expect("selection text"), None);
+
+    handle.select_all().expect("select all");
+    let all = handle.selection().expect("selection").expect("select all");
+    assert_eq!(all.anchor, Cell { column: 0, row: 0 });
+    assert!(handle.selection_text().expect("selection text").is_some());
+
+    handle.set_selection(None).expect("clear through set");
+    assert_eq!(handle.selection().expect("selection"), None);
+}
+
+#[test]
+fn pointer_press_drag_and_drag_scroll_update_the_engine() {
+    let (handle, queue) = create(5, 2);
+    queue.feed(b"one\r\ntwo\r\nthree");
+    let top = handle.snapshot().expect("snapshot").top;
+
+    let clicks = handle.press(Cell { column: 0, row: 0 }, Instant::now()).expect("press");
+    assert_eq!(clicks, 1);
+    let selection = handle.selection().expect("selection").expect("press selection");
+    assert_eq!(selection.anchor, Cell { column: 0, row: top });
+
+    handle.drag(Cell { column: 1, row: 0 }).expect("drag");
+    let selection = handle.selection().expect("selection").expect("drag selection");
+    assert_eq!(selection.end, Cell { column: 1, row: top });
+
+    let state = handle.drag_scroll(-1, Instant::now()).expect("drag scroll");
+    assert!(state.scroll > 0);
+}
+
+#[test]
+fn mouse_tracking_is_forwarded_only_when_the_program_tracks() {
+    let (handle, queue) = create(8, 2);
+    assert!(!handle.mouse(mouse_event()).expect("untracked mouse"));
+    assert!(queue.take_written().is_empty());
+
+    queue.feed(b"\x1b[?1000h");
+    handle.snapshot().expect("snapshot");
+    assert!(handle.mouse(mouse_event()).expect("tracked mouse"));
+    assert!(!queue.take_written().is_empty());
+}
+
+#[test]
+fn new_commands_report_closed_handles() {
+    let (handle, _queue) = create(4, 2);
+    handle.close().expect("close");
+
+    let cell = Cell { column: 0, row: 0 };
+    let selection = Selection {
+        anchor: cell,
+        end: cell,
+        block: false,
+    };
+    assert_eq!(handle.key(KeyEvent::down(Key::Enter)), Err(HandleError::Closed));
+    assert_eq!(handle.selection(), Err(HandleError::Closed));
+    assert_eq!(handle.set_selection(Some(selection)), Err(HandleError::Closed));
+    assert_eq!(handle.clear_selection(), Err(HandleError::Closed));
+    assert_eq!(handle.select_all(), Err(HandleError::Closed));
+    assert_eq!(handle.selection_text(), Err(HandleError::Closed));
+    assert_eq!(handle.scroll(Scroll::Top), Err(HandleError::Closed));
+    assert_eq!(handle.scroll_state(), Err(HandleError::Closed));
+    assert_eq!(handle.focus(true), Err(HandleError::Closed));
+    assert_eq!(handle.press(cell, Instant::now()), Err(HandleError::Closed));
+    assert_eq!(handle.drag(cell), Err(HandleError::Closed));
+    assert_eq!(handle.drag_scroll(-1, Instant::now()), Err(HandleError::Closed));
+    assert_eq!(handle.mouse(mouse_event()), Err(HandleError::Closed));
 }
 
 #[test]

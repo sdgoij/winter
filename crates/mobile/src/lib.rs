@@ -24,5 +24,7 @@ pub use dto::{
 };
 pub use error::HandleError;
 pub use handle::TerminalHandle;
-pub use input::{InputEvent, Key, KeyEvent, Modifiers};
+pub use input::{
+    InputEvent, Key, KeyEvent, Modifiers, MouseButton, MouseButtons, MouseEvent, MouseEventKind, WheelAxis,
+};
 pub use jni::{JniError, create_handle, register_connection};

@@ -64,7 +64,7 @@ pub struct Attribute {
 }
 
 /// A cell in document coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cell {
     pub column: i32,
     pub row: i32,
@@ -131,7 +131,7 @@ pub struct Cursor {
 }
 
 /// A selection in document cells, separate from the visible rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Selection {
     pub anchor: Cell,
     pub end: Cell,
@@ -171,7 +171,7 @@ pub enum Event {
 }
 
 /// A scroll destination.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Scroll {
     To(i32),
     Top,
@@ -179,7 +179,7 @@ pub enum Scroll {
 }
 
 /// The current scroll position and available history.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScrollState {
     pub scroll: i32,
     pub max: i32,

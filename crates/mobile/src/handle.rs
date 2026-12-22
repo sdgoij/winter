@@ -1,11 +1,12 @@
 use std::io;
 use std::sync::Arc;
+use std::time::Instant;
 
 use winter::term_connection::Connection;
 
-use crate::dto::{ColorTableDto, Event, Scroll, ScrollState, Selection, Snapshot};
+use crate::dto::{Cell, ColorTableDto, Event, Scroll, ScrollState, Selection, Snapshot};
 use crate::error::HandleError;
-use crate::input::InputEvent;
+use crate::input::{InputEvent, KeyEvent, MouseEvent};
 use crate::owner::{Command, Owner};
 
 /// A handle to a terminal owned by its dedicated Engine thread.
@@ -32,6 +33,11 @@ impl TerminalHandle {
     /// Sends text, paste, raw bytes, or a portable key event.
     pub fn input(&self, event: InputEvent) -> Result<(), HandleError> {
         self.owner.request(move |response| Command::Input { event, response })
+    }
+
+    /// Sends a portable hardware key event.
+    pub fn key(&self, event: KeyEvent) -> Result<(), HandleError> {
+        self.input(InputEvent::Key(event))
     }
 
     /// Pastes text through Winter's bracketed-paste filter.
@@ -68,6 +74,28 @@ impl TerminalHandle {
     /// Reads the current scroll state.
     pub fn scroll_state(&self) -> Result<ScrollState, HandleError> {
         self.owner.request(|response| Command::ScrollState { response })
+    }
+
+    /// Starts a pointer selection at a screen cell and returns the click count.
+    pub fn press(&self, cell: Cell, now: Instant) -> Result<usize, HandleError> {
+        self.owner
+            .request(move |response| Command::Press { cell, now, response })
+    }
+
+    /// Extends the current pointer selection to a screen cell.
+    pub fn drag(&self, cell: Cell) -> Result<(), HandleError> {
+        self.owner.request(move |response| Command::Drag { cell, response })
+    }
+
+    /// Moves a drag held outside the grid and returns the resulting scroll state.
+    pub fn drag_scroll(&self, outside: i32, now: Instant) -> Result<ScrollState, HandleError> {
+        self.owner
+            .request(move |response| Command::DragScroll { outside, now, response })
+    }
+
+    /// Sends a mouse event to a program that tracks the mouse.
+    pub fn mouse(&self, event: MouseEvent) -> Result<bool, HandleError> {
+        self.owner.request(move |response| Command::Mouse { event, response })
     }
 
     /// Copies the selection separately from the visible rows.

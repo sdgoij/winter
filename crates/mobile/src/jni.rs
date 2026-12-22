@@ -14,13 +14,16 @@ use std::collections::HashMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::Instant;
 
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jchar, jint, jlong, jsize, jstring};
 use winter::term_connection::Connection;
 
-use crate::{ColorTableDto, Event, HandleError, InputEvent, TerminalHandle};
+use crate::{
+    Cell, ColorTableDto, Event, HandleError, InputEvent, KeyEvent, MouseEvent, Scroll, Selection, TerminalHandle,
+};
 
 /// An error at the Android/JNI boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,6 +303,27 @@ fn serialization_error(error: serde_json::Error) -> JniError {
     JniError::Serialization(error.to_string())
 }
 
+fn parse_json<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, JniError> {
+    serde_json::from_str(json).map_err(serialization_error)
+}
+
+fn java_json_to_rust<T: serde::de::DeserializeOwned>(env: &JNIEnv, string: &JString) -> Result<T, JniError> {
+    let json = java_string_to_rust(env, string)?;
+    parse_json(&json)
+}
+
+fn json_to_utf16<T: serde::Serialize>(env: &JNIEnv, value: &T) -> Result<jstring, JniError> {
+    let json = serde_json::to_string(value).map_err(serialization_error)?;
+    new_utf16_string(env, &json)
+}
+
+fn optional_utf16_string(env: &JNIEnv, value: Option<String>) -> Result<jstring, JniError> {
+    match value {
+        Some(value) => new_utf16_string(env, &value),
+        None => Ok(std::ptr::null_mut()),
+    }
+}
+
 fn color_table_json(color_table: &ColorTableDto) -> Result<String, JniError> {
     serde_json::to_string(color_table).map_err(serialization_error)
 }
@@ -362,6 +386,200 @@ pub extern "system" fn Java_winter_mobile_Terminal_bytes<'local>(
             .convert_byte_array(&bytes)
             .map_err(|error| JniError::Jni(error.to_string()))?;
         with_handle(handle, |handle| handle.bytes(&bytes)).map(|_| 0)
+    })
+}
+
+/// Kotlin signature: `key(long handle, String event): int`.
+/// `event` is the JSON copy of a neutral key event; zero is returned on success.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_key<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    event: JString<'local>,
+) -> jint {
+    ffi_entry(&mut env, -1, |env| {
+        let event: KeyEvent = java_json_to_rust(env, &event)?;
+        with_handle(handle, |handle| handle.key(event)).map(|_| 0)
+    })
+}
+
+/// Kotlin signature: `selection(long handle): String`.
+/// The JSON copy is a selection DTO or `null`; null is returned after an error.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_selection<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jstring {
+    ffi_entry(&mut env, std::ptr::null_mut(), |env| {
+        let selection = with_handle(handle, |handle| handle.selection())?;
+        json_to_utf16(env, &selection)
+    })
+}
+
+/// Kotlin signature: `set_selection(long handle, String selection): int`.
+/// The JSON copy is a selection DTO or `null`; zero is returned on success.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_set_selection<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    selection: JString<'local>,
+) -> jint {
+    ffi_entry(&mut env, -1, |env| {
+        let selection: Option<Selection> = java_json_to_rust(env, &selection)?;
+        with_handle(handle, |handle| handle.set_selection(selection)).map(|_| 0)
+    })
+}
+
+/// Kotlin signature: `clear_selection(long handle): int`.
+/// Zero is returned on success; errors are thrown and return -1.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_clear_selection<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jint {
+    ffi_entry(&mut env, -1, |_| {
+        with_handle(handle, |handle| handle.clear_selection()).map(|_| 0)
+    })
+}
+
+/// Kotlin signature: `select_all(long handle): int`.
+/// Zero is returned on success; errors are thrown and return -1.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_select_all<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jint {
+    ffi_entry(&mut env, -1, |_| {
+        with_handle(handle, |handle| handle.select_all()).map(|_| 0)
+    })
+}
+
+/// Kotlin signature: `selection_text(long handle): String`.
+/// The selected text is returned, or Java null when there is no selection.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_selection_text<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jstring {
+    ffi_entry(&mut env, std::ptr::null_mut(), |env| {
+        let text = with_handle(handle, |handle| handle.selection_text())?;
+        optional_utf16_string(env, text)
+    })
+}
+
+/// Kotlin signature: `scroll(long handle, String target): String`.
+/// `target` is a JSON scroll DTO; the resulting state is returned as JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_scroll<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    target: JString<'local>,
+) -> jstring {
+    ffi_entry(&mut env, std::ptr::null_mut(), |env| {
+        let target: Scroll = java_json_to_rust(env, &target)?;
+        let state = with_handle(handle, |handle| handle.scroll(target))?;
+        json_to_utf16(env, &state)
+    })
+}
+
+/// Kotlin signature: `scroll_state(long handle): String`.
+/// The current scroll state is returned as a JSON copy.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_scroll_state<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jstring {
+    ffi_entry(&mut env, std::ptr::null_mut(), |env| {
+        let state = with_handle(handle, |handle| handle.scroll_state())?;
+        json_to_utf16(env, &state)
+    })
+}
+
+/// Kotlin signature: `focus(long handle, boolean focused): String`.
+/// A program's focus report is returned, or Java null when none was requested.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_focus<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    focused: jboolean,
+) -> jstring {
+    ffi_entry(&mut env, std::ptr::null_mut(), |env| {
+        let report = with_handle(handle, |handle| handle.focus(focused != 0))?;
+        optional_utf16_string(env, report)
+    })
+}
+
+/// Kotlin signature: `press(long handle, int column, int row): int`.
+/// The click count is returned; errors are thrown and return -1.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_press<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    column: jint,
+    row: jint,
+) -> jint {
+    ffi_entry(&mut env, -1, |_| {
+        let now = Instant::now();
+        let clicks = with_handle(handle, |handle| handle.press(Cell { column, row }, now))?;
+        let clicks = jint::try_from(clicks).map_err(|_| JniError::Jni("click count does not fit JNI".to_owned()))?;
+        Ok(clicks)
+    })
+}
+
+/// Kotlin signature: `drag(long handle, int column, int row): int`.
+/// Zero is returned on success; errors are thrown and return -1.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_drag<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    column: jint,
+    row: jint,
+) -> jint {
+    ffi_entry(&mut env, -1, |_| {
+        with_handle(handle, |handle| handle.drag(Cell { column, row })).map(|_| 0)
+    })
+}
+
+/// Kotlin signature: `drag_scroll(long handle, int outside): String`.
+/// The resulting scroll state is returned as a JSON copy.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_drag_scroll<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    outside: jint,
+) -> jstring {
+    ffi_entry(&mut env, std::ptr::null_mut(), |env| {
+        let now = Instant::now();
+        let state = with_handle(handle, |handle| handle.drag_scroll(outside, now))?;
+        json_to_utf16(env, &state)
+    })
+}
+
+/// Kotlin signature: `mouse(long handle, String event): boolean`.
+/// `event` is a JSON mouse DTO; the result says whether the program took it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_mouse<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    event: JString<'local>,
+) -> jboolean {
+    ffi_entry(&mut env, 0, |env| {
+        let event: MouseEvent = java_json_to_rust(env, &event)?;
+        let taken = with_handle(handle, |handle| handle.mouse(event))?;
+        Ok(if taken { 1 } else { 0 })
     })
 }
 
@@ -460,6 +678,31 @@ mod tests {
     fn unpaired_utf16_surrogates_use_the_replacement_policy() {
         let decoded = decode_utf16(&[0xd800, 0x0041]);
         assert_eq!(decoded, "\u{fffd}A");
+    }
+
+    #[test]
+    fn structured_key_json_roundtrips_and_rejects_invalid_dto() {
+        let event = KeyEvent {
+            key: crate::Key::Char('漢'),
+            pressed: true,
+            repeat: false,
+            modifiers: crate::Modifiers::default(),
+            virtual_key: 0,
+            scan_code: 0,
+            repeat_count: 1,
+            codepoint: Some('😀'),
+        };
+        let json = serde_json::to_string(&event).expect("serialize");
+        assert_eq!(decode_utf16(&utf16_units(&json)), json);
+        let decoded: KeyEvent = serde_json::from_str(&json).expect("parse");
+        assert_eq!(decoded, event);
+
+        let error = parse_json::<KeyEvent>("{}").expect_err("invalid key event");
+        let message = match error {
+            JniError::Serialization(message) => message,
+            other => panic!("unexpected error: {other}"),
+        };
+        assert!(message.contains("missing field"));
     }
 
     #[test]

@@ -10,11 +10,11 @@ use winter::input as winter_input;
 use winter::term_connection::Connection;
 
 use crate::dto::{
-    ColorTableDto, Event, Scroll, ScrollState, Selection, Snapshot, color_table_from_winter, event_from_winter,
+    Cell, ColorTableDto, Event, Scroll, ScrollState, Selection, Snapshot, color_table_from_winter, event_from_winter,
     selection_from_winter, selection_to_winter, snapshot_from_winter,
 };
 use crate::error::HandleError;
-use crate::input::{InputEvent, key_event_to_winter};
+use crate::input::{InputEvent, MouseEvent, key_event_to_winter, mouse_event_to_winter, track_key_event};
 
 pub(crate) type Response<T> = Sender<Result<T, HandleError>>;
 
@@ -92,6 +92,24 @@ pub(crate) enum Command {
     ScrollState {
         response: Response<ScrollState>,
     },
+    Press {
+        cell: Cell,
+        now: Instant,
+        response: Response<usize>,
+    },
+    Drag {
+        cell: Cell,
+        response: Response<()>,
+    },
+    DragScroll {
+        outside: i32,
+        now: Instant,
+        response: Response<ScrollState>,
+    },
+    Mouse {
+        event: MouseEvent,
+        response: Response<bool>,
+    },
     SelectionGet {
         response: Response<Option<Selection>>,
     },
@@ -145,6 +163,7 @@ impl Owner {
             .spawn(move || {
                 let mut engine = Engine::new(Box::new(shared), columns, rows);
                 let mut focused = false;
+                let mut sides = winter_input::ModifierSides::default();
                 let mut pending = None;
 
                 loop {
@@ -162,7 +181,10 @@ impl Owner {
                                 InputEvent::Text(text) => engine.key(&winter_input::Event::Text(text)),
                                 InputEvent::Paste(text) => engine.key(&winter_input::Event::Paste(text)),
                                 InputEvent::Bytes(bytes) => engine.write_bytes(&bytes),
-                                InputEvent::Key(event) => engine.key(&key_event_to_winter(event)),
+                                InputEvent::Key(event) => {
+                                    track_key_event(&mut sides, event);
+                                    engine.key(&key_event_to_winter(event));
+                                }
                             }
                             let _ = response.send(Ok(()));
                         }
@@ -200,6 +222,23 @@ impl Owner {
                         }
                         Command::ScrollState { response } => {
                             let _ = response.send(Ok(scroll_state(&mut engine)));
+                        }
+                        Command::Press { cell, now, response } => {
+                            let clicks = engine.press((cell.column, cell.row), now);
+                            let _ = response.send(Ok(clicks));
+                        }
+                        Command::Drag { cell, response } => {
+                            engine.drag((cell.column, cell.row));
+                            let _ = response.send(Ok(()));
+                        }
+                        Command::DragScroll { outside, now, response } => {
+                            engine.drag_scroll(outside, now);
+                            let _ = response.send(Ok(scroll_state(&mut engine)));
+                        }
+                        Command::Mouse { event, response } => {
+                            let event = mouse_event_to_winter(event, &sides);
+                            let taken = engine.mouse(&event);
+                            let _ = response.send(Ok(taken));
                         }
                         Command::SelectionGet { response } => {
                             let selection = engine.selection().copied().map(selection_from_winter);

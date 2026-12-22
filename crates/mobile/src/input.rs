@@ -1,5 +1,7 @@
+use crate::dto::Cell;
+
 /// A platform-neutral key identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Key {
     Unidentified,
     Char(char),
@@ -56,7 +58,7 @@ pub enum Key {
 }
 
 /// Collapsed modifier state supplied by a host toolkit.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Modifiers {
     pub shift: bool,
     pub ctrl: bool,
@@ -65,7 +67,7 @@ pub struct Modifiers {
 }
 
 /// A key event with only the information Winter's portable input needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeyEvent {
     pub key: Key,
     pub pressed: bool,
@@ -99,6 +101,49 @@ impl KeyEvent {
     }
 }
 
+/// A mouse button in the portable input vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+}
+
+/// The wheel axis used by a mouse event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WheelAxis {
+    Vertical,
+    Horizontal,
+}
+
+/// The pointer action delivered to the terminal owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MouseEventKind {
+    Move,
+    Press(MouseButton),
+    Release(MouseButton),
+    DoubleClick(MouseButton),
+    Wheel(WheelAxis),
+}
+
+/// Which mouse buttons are held during an event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MouseButtons {
+    pub left: bool,
+    pub middle: bool,
+    pub right: bool,
+}
+
+/// A mouse event in screen-cell coordinates, without Winter's packed types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MouseEvent {
+    pub position: Cell,
+    pub kind: MouseEventKind,
+    pub buttons: MouseButtons,
+    pub modifiers: Modifiers,
+    pub delta: i32,
+}
+
 /// Input delivered to the terminal owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputEvent {
@@ -106,6 +151,10 @@ pub enum InputEvent {
     Paste(String),
     Bytes(Vec<u8>),
     Key(KeyEvent),
+}
+
+pub(crate) fn track_key_event(sides: &mut winter::input::ModifierSides, event: KeyEvent) {
+    winter::input::track_modifier(sides, key_to_winter(event.key), event.pressed);
 }
 
 pub(crate) fn key_event_to_winter(event: KeyEvent) -> winter::input::Event {
@@ -127,6 +176,57 @@ fn modifiers_to_winter(modifiers: Modifiers) -> winter::input::Modifiers {
         ctrl: modifiers.ctrl,
         alt: modifiers.alt,
         command: modifiers.command,
+    }
+}
+
+pub(crate) fn mouse_event_to_winter(
+    event: MouseEvent,
+    sides: &winter::input::ModifierSides,
+) -> winter::input::MouseEvent {
+    let position = (event.position.column, event.position.row);
+    let mut winter_event = match event.kind {
+        MouseEventKind::Move => winter::input::MouseEvent::moved(position),
+        MouseEventKind::Press(button) | MouseEventKind::DoubleClick(button) => {
+            // Press and DoubleClick have the same wire encoding; Winter's
+            // public constructor exposes only Press.
+            winter::input::MouseEvent::press(position, mouse_button_to_winter(button))
+        }
+        MouseEventKind::Release(button) => winter::input::MouseEvent::release(position, mouse_button_to_winter(button)),
+        MouseEventKind::Wheel(axis) => {
+            winter::input::MouseEvent::wheel(position, wheel_axis_to_winter(axis), event.delta)
+        }
+    };
+    winter_event.buttons = mouse_buttons_to_winter(event.buttons);
+    winter_event.modifiers =
+        winter::input::key_modifiers(modifiers_to_winter(event.modifiers), sides.right_alt, sides.right_ctrl);
+    winter_event.delta = if matches!(event.kind, MouseEventKind::Wheel(_)) {
+        event.delta
+    } else {
+        0
+    };
+    winter_event
+}
+
+fn mouse_button_to_winter(button: MouseButton) -> winter::input::MouseButton {
+    match button {
+        MouseButton::Left => winter::input::MouseButton::Left,
+        MouseButton::Middle => winter::input::MouseButton::Middle,
+        MouseButton::Right => winter::input::MouseButton::Right,
+    }
+}
+
+fn mouse_buttons_to_winter(buttons: MouseButtons) -> winter::input::MouseButtons {
+    winter::input::MouseButtons {
+        left: buttons.left,
+        middle: buttons.middle,
+        right: buttons.right,
+    }
+}
+
+fn wheel_axis_to_winter(axis: WheelAxis) -> winter::input::WheelAxis {
+    match axis {
+        WheelAxis::Vertical => winter::input::WheelAxis::Vertical,
+        WheelAxis::Horizontal => winter::input::WheelAxis::Horizontal,
     }
 }
 
