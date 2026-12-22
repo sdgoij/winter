@@ -1,0 +1,23 @@
+//! The platform-neutral Rust boundary for a mobile terminal host.
+//!
+//! `TerminalHandle` owns no raw pointer and exposes no Android/JNI types. Its
+//! worker serializes commands around Winter's `Send`-only `Engine`; snapshots,
+//! selections, colours, input and events are copied into this crate's DTOs.
+//! `Queue` is useful for host tests, but is not a shipped terminal backend.
+
+mod dto;
+mod error;
+mod handle;
+mod input;
+mod owner;
+
+#[cfg(test)]
+mod tests;
+
+pub use dto::{
+    Attribute, Cell, Color, ColorAliases, ColorTableDto, Cursor, CursorShape, Event, Mark, Row, Run, Scroll,
+    ScrollState, Selection, Snapshot, UnderlineStyle,
+};
+pub use error::HandleError;
+pub use handle::TerminalHandle;
+pub use input::{InputEvent, Key, KeyEvent, Modifiers};

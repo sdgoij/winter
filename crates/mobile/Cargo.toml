@@ -1,0 +1,16 @@
+[package]
+name = "winter-mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "A platform-neutral handle and snapshot boundary for Winter mobile hosts"
+
+[dependencies]
+# A host owns the connection and paints cells itself; no pty, renderer,
+# notifications or settings file is part of this boundary.
+winter = { path = "../winter", default-features = false }
+
+[lints]
+workspace = true

@@ -225,6 +225,7 @@ Do not add call sites under an allowance.
 | `crates/icon` | The drawn icon's pixels — RGBA at any size and the Windows ICO — with no dependencies, so the binary's build script can compile it (ADRs 058, 080) |
 | `crates/extensions` | Extensions: the manifest, discovery and caps with no engine; behind the `host` feature, one Slag context per extension and the `winter` global (`docs/extensions-scope.md`) |
 | `crates/winter` | The shell-independent core: the pty session, the grid, the input rules, the control and its connection, the settings draft, the fonts list, the embedding surface and the drawn icon (ADRs 080, 082) |
+| `crates/mobile` | The platform-neutral mobile handle, copied snapshot DTOs and dedicated Engine owner thread; Android/JNI bindings remain at the host edge (ADR 123) |
 | `crates/gtk4` | The GTK 4 shell on Linux: the window, strip, find bar, settings panel and the OpenGL content path (ADRs 075, 076, 118) |
 | `crates/cocoa` | The AppKit shell on macOS, through `objc2`, with the Metal content path (ADRs 072, 073) |
 | `crates/winui` | The WinUI 3 shell on Windows, through `windows-reactor` (ADR 040) |

@@ -6140,6 +6140,13 @@ name = "winter-icon"
 version = "0.3.0"
 
 [[package]]
+name = "winter-mobile"
+version = "0.2.3"
+dependencies = [
+ "winter",
+]
+
+[[package]]
 name = "winter-node"
 version = "0.3.0"
 dependencies = [
