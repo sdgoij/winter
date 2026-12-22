@@ -19,11 +19,12 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
+use extensions::ui;
 use winter::layout::PaneId;
 use winter_share::Role;
 use winter_share::bridge::Hosting;
 
-use super::shell::Shell;
+use super::shell::{Shell, share_action_id};
 
 /// The notice's width cap, inset and height, in points.
 ///
@@ -41,11 +42,16 @@ const COPY_GROWTH: f64 = 0.35;
 const PAD: f64 = 12.0;
 const GAP: f64 = 10.0;
 const BUTTON: f64 = 24.0;
+/// The icon Users button needs beside Copy ticket.
+const USERS_WIDTH: f64 = BUTTON;
+/// Below this width the notice keeps its original Copy/Close layout.
+const USERS_MIN_WIDTH: f64 = 180.0;
 
 /// The copy and check glyphs: two overlapping squares, and a tick.
 const COPY_GLYPH: &str = "\u{29c9}";
 const CHECK_GLYPH: &str = "\u{2713}";
 const CLOSE_GLYPH: &str = "\u{2715}";
+const USERS_GLYPH: &str = "\u{1f465}";
 
 /// What the notice shows and where it goes.
 pub(crate) struct NoticeState {
@@ -103,6 +109,7 @@ fn copy_scale(elapsed: f64) -> f64 {
 #[derive(Clone, Copy)]
 enum NoticeAction {
     Copy,
+    Users,
     Close,
 }
 
@@ -130,6 +137,7 @@ define_class!(
             };
             match ivars.action {
                 NoticeAction::Copy => shell.copy_notice_ticket(),
+                NoticeAction::Users => shell.open_notice_users(),
                 NoticeAction::Close => shell.stop_notice_sharing(),
             }
         }
@@ -216,6 +224,7 @@ pub(crate) struct Notice {
     view: Retained<NoticeView>,
     label: Retained<NSTextField>,
     copy: Retained<NSButton>,
+    users: Retained<NSButton>,
     close: Retained<NSButton>,
     /// The buttons' targets, kept because AppKit's own target is unretained.
     #[allow(dead_code)]
@@ -239,12 +248,17 @@ impl Notice {
         view.addSubview(&label);
 
         let copy_target = NoticeTarget::new(Rc::clone(&shell), NoticeAction::Copy, mtm);
+        let users_target = NoticeTarget::new(Rc::clone(&shell), NoticeAction::Users, mtm);
         let close_target = NoticeTarget::new(shell, NoticeAction::Close, mtm);
 
         let copy = button(COPY_GLYPH, copy_target.as_ref(), mtm);
         copy.setToolTip(Some(&NSString::from_str("Copy ticket")));
         copy.setWantsLayer(true);
         view.addSubview(&copy);
+
+        let users = button(USERS_GLYPH, users_target.as_ref(), mtm);
+        users.setToolTip(Some(&NSString::from_str("Show connected users")));
+        view.addSubview(&users);
 
         let close = button(CLOSE_GLYPH, close_target.as_ref(), mtm);
         close.setToolTip(Some(&NSString::from_str("Stop sharing")));
@@ -255,8 +269,9 @@ impl Notice {
             view,
             label,
             copy,
+            users,
             close,
-            targets: vec![copy_target, close_target],
+            targets: vec![copy_target, users_target, close_target],
             shown: String::new(),
             confirming: false,
             visible: false,
@@ -301,9 +316,21 @@ impl Notice {
         self.view.setFrame(state.rect);
 
         let close_x = width - PAD - BUTTON;
-        let copy_x = close_x - GAP - BUTTON;
+        let users_visible = width >= USERS_MIN_WIDTH;
+        let users_x = close_x - GAP - USERS_WIDTH;
+        let copy_x = if users_visible {
+            users_x - GAP - BUTTON
+        } else {
+            close_x - GAP - BUTTON
+        };
         let button_y = (height - BUTTON) / 2.0;
-        let label_right = if state.has_ticket { copy_x - GAP } else { close_x - GAP };
+        let label_right = if state.has_ticket {
+            copy_x - GAP
+        } else if users_visible {
+            users_x - GAP
+        } else {
+            close_x - GAP
+        };
         self.label.setFrame(NSRect::new(
             NSPoint::new(PAD, (height - 18.0) / 2.0),
             NSSize::new((label_right - PAD).max(1.0), 18.0),
@@ -312,6 +339,13 @@ impl Notice {
             NSPoint::new(close_x, button_y),
             NSSize::new(BUTTON, BUTTON),
         ));
+        self.users.setHidden(!users_visible);
+        if users_visible {
+            self.users.setFrame(NSRect::new(
+                NSPoint::new(users_x, button_y),
+                NSSize::new(USERS_WIDTH, BUTTON),
+            ));
+        }
 
         let scale = elapsed.map_or(1.0, copy_scale);
         let size = BUTTON * scale;
@@ -366,6 +400,77 @@ fn border() -> Retained<NSColor> {
 
 fn text() -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(242.0 / 255.0, 242.0 / 255.0, 245.0 / 255.0, 1.0)
+}
+
+/// Builds the pane-bound Users side panel from the current roster.
+pub(crate) fn users_panel(id: PaneId, hosting: &Hosting) -> ui::Panel {
+    let mut people = Vec::new();
+    for person in &hosting.roster.people {
+        let role = match person.role {
+            Role::Host => "host",
+            Role::Driver => "can type",
+            Role::Viewer => "watching",
+        };
+        let mut children = vec![panel_label(format!("{} ({role})", person.name))];
+        if person.role != Role::Host && hosting.started && !hosting.stopped {
+            children.push(panel_stack(
+                ui::Direction::Row,
+                6,
+                vec![
+                    panel_button(id, "grant", "Allow typing", &person.endpoint),
+                    panel_button(id, "revoke", "Revoke typing", &person.endpoint),
+                ],
+            ));
+            children.push(panel_stack(
+                ui::Direction::Row,
+                6,
+                vec![
+                    panel_button(id, "kick", "Kick", &person.endpoint),
+                    panel_button(id, "ban", "Ban", &person.endpoint),
+                ],
+            ));
+        }
+        people.push(panel_stack(ui::Direction::Column, 4, children));
+    }
+    ui::Panel {
+        slot: ui::Slot::Side,
+        anchor: ui::Anchor::TopRight,
+        edge: ui::Edge::Right,
+        title: Some("Users".to_string()),
+        width: Some(360),
+        root: panel_stack(ui::Direction::Column, 8, people),
+    }
+}
+
+fn panel_label(text: String) -> ui::Node {
+    ui::Node::Label(ui::Label {
+        id: None,
+        text,
+        tone: ui::Tone::Normal,
+        weight: ui::Weight::Normal,
+        selectable: false,
+    })
+}
+
+fn panel_button(id: PaneId, operation: &str, label: &str, endpoint: &str) -> ui::Node {
+    ui::Node::Button(ui::Button {
+        id: Some(share_action_id(id, operation, endpoint)),
+        label: label.to_string(),
+        command: None,
+        tone: ui::Tone::Normal,
+    })
+}
+
+fn panel_stack(direction: ui::Direction, gap: u32, children: Vec<ui::Node>) -> ui::Node {
+    ui::Node::Stack(ui::Stack {
+        id: None,
+        direction,
+        gap,
+        padding: 0,
+        align: ui::Align::Start,
+        grow: false,
+        children,
+    })
 }
 
 /// The roster window's buttons, each of which acts on the people pop-up.
@@ -646,6 +751,7 @@ fn push_button(title: &str, mtm: MainThreadMarker) -> Retained<NSButton> {
 struct AttachTargetIvars {
     shell: Rc<RefCell<Shell>>,
     field: Retained<NSTextField>,
+    name: Retained<NSTextField>,
 }
 
 define_class!(
@@ -662,23 +768,29 @@ define_class!(
         fn activate(&self, _sender: Option<&AnyObject>) {
             let ivars = self.ivars();
             let ticket = ivars.field.stringValue().to_string();
+            let name = ivars.name.stringValue().to_string();
             if let Ok(mut shell) = ivars.shell.try_borrow_mut() {
-                shell.attach_join(&ticket);
+                shell.attach_join(&ticket, &name);
             }
         }
     }
 );
 
 impl AttachTarget {
-    fn new(shell: Rc<RefCell<Shell>>, field: Retained<NSTextField>, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(AttachTargetIvars { shell, field });
+    fn new(
+        shell: Rc<RefCell<Shell>>,
+        field: Retained<NSTextField>,
+        name: Retained<NSTextField>,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(AttachTargetIvars { shell, field, name });
         // SAFETY: NSObject's initializer on the main thread with an allocated
         // instance of this subclass.
         unsafe { msg_send![super(this), init] }
     }
 }
 
-/// The attach window: a ticket field, Join, and what the join said.
+/// The attach window: ticket and optional join-name fields, Join, and its status.
 pub(crate) struct AttachWindow {
     window: Retained<NSWindow>,
     join: Retained<NSButton>,
@@ -696,6 +808,7 @@ impl AttachWindow {
         let clipboard = arboard::Clipboard::new()
             .and_then(|mut clipboard| clipboard.get_text())
             .unwrap_or_default();
+        let default_name = winter_share::default_join_name();
         // SAFETY: every window and control is created on the main thread, which
         // AppKit requires.
         unsafe {
@@ -738,9 +851,17 @@ impl AttachWindow {
             field.setStringValue(&NSString::from_str(&clipboard));
             view.addSubview(&field);
 
+            let name = NSTextField::initWithFrame(
+                NSTextField::alloc(mtm),
+                NSRect::new(NSPoint::new(20.0, 54.0), NSSize::new(ATTACH_WIDTH - 40.0, 24.0)),
+            );
+            name.setPlaceholderString(Some(&NSString::from_str("Optional join name")));
+            name.setStringValue(&NSString::from_str(&default_name));
+            view.addSubview(&name);
+
             let join = push_button("Join", mtm);
             join.setFrame(NSRect::new(
-                NSPoint::new(ATTACH_WIDTH - 120.0, 42.0),
+                NSPoint::new(ATTACH_WIDTH - 120.0, 20.0),
                 NSSize::new(100.0, 26.0),
             ));
             view.addSubview(&join);
@@ -748,12 +869,12 @@ impl AttachWindow {
             let status = NSTextField::labelWithString(&NSString::from_str(""), mtm);
             status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
             status.setFrame(NSRect::new(
-                NSPoint::new(20.0, 46.0),
+                NSPoint::new(20.0, 20.0),
                 NSSize::new(ATTACH_WIDTH - 160.0, 18.0),
             ));
             view.addSubview(&status);
 
-            let target = AttachTarget::new(shell, field, mtm);
+            let target = AttachTarget::new(shell, field, name, mtm);
             join.setTarget(Some(&target));
             join.setAction(Some(sel!(activate:)));
 

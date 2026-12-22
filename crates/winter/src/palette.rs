@@ -5,6 +5,7 @@
 //! Every shell draws its own palette — an overlay in the GTK shell — but the
 //! list it shows and the way typing narrows it name no toolkit (ADR 038).
 
+use crate::layout::PaneId;
 use settings::{Action, Settings};
 
 /// What a palette row asks the window to do.
@@ -16,6 +17,10 @@ pub enum Command {
     Profile(String),
     /// Run an extension's command, named `<extension id>:<command id>`.
     Extension(String),
+    /// Kick the target viewer in `pane` using its authenticated endpoint.
+    ShareKick { pane: PaneId, target: String },
+    /// Ban the target viewer in `pane` using its authenticated endpoint.
+    ShareBan { pane: PaneId, target: String },
 }
 
 /// One row the palette offers.
@@ -160,6 +165,34 @@ pub fn extension_entries(commands: impl IntoIterator<Item = (String, String)>) -
         .collect()
 }
 
+/// The per-user moderation rows for a shared pane.
+///
+/// Each `(display_name, endpoint_target)` pair contributes a Kick and Ban row.
+/// The endpoint target is the authenticated identity; the display name is only
+/// the row label. These rows carry no settings chord.
+pub fn share_entries(pane: PaneId, users: impl IntoIterator<Item = (String, String)>) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for (display_name, endpoint_target) in users {
+        entries.push(Entry {
+            label: format!("Kick {display_name}"),
+            command: Command::ShareKick {
+                pane,
+                target: endpoint_target.clone(),
+            },
+            chord: None,
+        });
+        entries.push(Entry {
+            label: format!("Ban {display_name}"),
+            command: Command::ShareBan {
+                pane,
+                target: endpoint_target,
+            },
+            chord: None,
+        });
+    }
+    entries
+}
+
 /// The name the palette gives an action.
 fn action_label(action: Action) -> &'static str {
     match action {
@@ -280,6 +313,65 @@ mod tests {
             Command::Extension("com.example.x:git.status".to_string())
         );
         assert_eq!(entries[0].chord, None);
+    }
+
+    #[test]
+    fn share_rows_target_the_endpoint_on_the_active_pane() {
+        let pane = PaneId(7);
+        let entries = share_entries(
+            pane,
+            [
+                ("Alice".to_string(), "endpoint-a".to_string()),
+                ("Bob".to_string(), "endpoint-b".to_string()),
+            ],
+        );
+
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].label, "Kick Alice");
+        assert_eq!(
+            entries[0].command,
+            Command::ShareKick {
+                pane,
+                target: "endpoint-a".to_string(),
+            }
+        );
+        assert_eq!(entries[1].label, "Ban Alice");
+        assert_eq!(
+            entries[1].command,
+            Command::ShareBan {
+                pane,
+                target: "endpoint-a".to_string(),
+            }
+        );
+        assert_eq!(entries[2].label, "Kick Bob");
+        assert_eq!(
+            entries[2].command,
+            Command::ShareKick {
+                pane,
+                target: "endpoint-b".to_string(),
+            }
+        );
+        assert_eq!(entries[3].label, "Ban Bob");
+        assert_eq!(
+            entries[3].command,
+            Command::ShareBan {
+                pane,
+                target: "endpoint-b".to_string(),
+            }
+        );
+        assert!(entries.iter().all(|entry| entry.chord.is_none()));
+    }
+
+    #[test]
+    fn share_rows_keep_the_existing_label_filter() {
+        let entries = share_entries(PaneId(7), [("Alice".to_string(), "endpoint-a".to_string())]);
+        let palette = Palette {
+            filter: " kick alice ".to_string(),
+            ..Palette::default()
+        };
+        let rows = palette.rows(&entries);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Kick Alice");
     }
 
     #[test]

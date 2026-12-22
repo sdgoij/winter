@@ -29,6 +29,9 @@ pub(crate) enum Command {
     ServeKeyframe(JoinId, Vec<u8>),
     Refuse(JoinId, String),
     SetRole(String, Role),
+    SetRoleEndpoint(String, Role),
+    Kick(String),
+    Ban(String),
     Stop,
     /// Binds a new host on the tee's input queue and answers with its ticket.
     Start {
@@ -170,9 +173,25 @@ impl TeeHandle {
         let _ = self.commands.send(Command::Refuse(join, reason.to_string()));
     }
 
-    /// Grants or revokes the driver role.
+    /// Grants or revokes the driver role by display name.
     pub fn set_role(&self, name: &str, role: Role) {
         let _ = self.commands.send(Command::SetRole(name.to_string(), role));
+    }
+
+    /// Grants or revokes the driver role by authenticated endpoint key.
+    pub fn set_role_endpoint(&self, endpoint: &str, role: Role) {
+        let _ = self.commands.send(Command::SetRoleEndpoint(endpoint.to_string(), role));
+    }
+
+    /// Kicks the viewer with the authenticated endpoint key.
+    pub fn kick(&self, endpoint: &str) {
+        let _ = self.commands.send(Command::Kick(endpoint.to_string()));
+    }
+
+    /// Bans the authenticated endpoint for the current host session and kicks
+    /// its current viewer.
+    pub fn ban(&self, endpoint: &str) {
+        let _ = self.commands.send(Command::Ban(endpoint.to_string()));
     }
 
     /// Stops the current host; the wrapped connection keeps running and the
@@ -228,6 +247,15 @@ async fn run(
                     Some(Command::Refuse(id, reason)) => host.refuse_join(id, &reason),
                     Some(Command::SetRole(name, role)) => {
                         host.set_role(&name, role);
+                    }
+                    Some(Command::SetRoleEndpoint(endpoint, role)) => {
+                        host.set_role_endpoint(&endpoint, role);
+                    }
+                    Some(Command::Kick(endpoint)) => {
+                        host.kick(&endpoint);
+                    }
+                    Some(Command::Ban(endpoint)) => {
+                        host.ban(&endpoint);
                     }
                     Some(Command::Start { reply, .. }) => {
                         // The UI starts one host at a time; a start that races a
@@ -287,8 +315,14 @@ mod tests {
     }
 
     async fn attach(handle: &mut TeeHandle, keyframe: &[u8], ticket: &str) -> (Client, JoinId) {
+        attach_named(handle, keyframe, ticket, "viewer").await
+    }
+
+    async fn attach_named(handle: &mut TeeHandle, keyframe: &[u8], ticket: &str, name: &str) -> (Client, JoinId) {
         let ticket = ticket.to_string();
-        let joining = tokio::spawn(async move { Client::join_on(Reach::Direct, &ticket, "viewer").await });
+        let name = name.to_string();
+        let joining_name = name.clone();
+        let joining = tokio::spawn(async move { Client::join_on(Reach::Direct, &ticket, &joining_name).await });
         let join = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if let Some(Event::Join { id, name, .. }) = handle.try_event() {
@@ -299,7 +333,7 @@ mod tests {
         })
         .await
         .expect("a join event");
-        assert_eq!(join.1, "viewer");
+        assert_eq!(join.1, name);
         handle.serve_keyframe(join.0, keyframe);
         let client = tokio::time::timeout(Duration::from_secs(10), joining)
             .await
@@ -307,6 +341,25 @@ mod tests {
             .expect("the join task")
             .expect("the join");
         (client, join.0)
+    }
+
+    async fn wait_for_single_driver(client: &mut Client, previous: &str, current: &str) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(ClientEvent::Roster(people)) = client.next_event().await
+                    && people
+                        .iter()
+                        .any(|person| person.endpoint == previous && person.role == Role::Viewer)
+                    && people
+                        .iter()
+                        .any(|person| person.endpoint == current && person.role == Role::Driver)
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the single-driver roster");
     }
 
     #[tokio::test]
@@ -352,6 +405,58 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         panic!("the host pty never saw the typing: {:?}", program.written());
+    }
+
+    #[tokio::test]
+    async fn endpoint_driver_changes_keep_one_input_writer() {
+        let program = Queue::default();
+        let (tee, mut handle) = Tee::new(Box::new(program.clone()));
+        let mut host_control = Control::new(Box::new(tee), (20, 5));
+        program.feed(b"prompt");
+        host_control.pump();
+
+        let ticket = handle.start(Reach::Direct, "host", 20, 5).await.expect("a ticket");
+        let keyframe = host_control.rehydration();
+        let (mut first, _) = attach(&mut handle, &keyframe, &ticket).await;
+        let (mut second, _) = attach_named(&mut handle, &keyframe, &ticket, "viewer #2").await;
+        let first_endpoint = first
+            .roster()
+            .iter()
+            .find(|person| person.name == "viewer")
+            .map(|person| person.endpoint.clone())
+            .expect("the first endpoint");
+        let second_endpoint = second
+            .roster()
+            .iter()
+            .find(|person| person.name == "viewer #2")
+            .map(|person| person.endpoint.clone())
+            .expect("the second endpoint");
+
+        let first_remote = first.take_connection().expect("the first connection");
+        let mut first_viewer = Control::new(Box::new(first_remote), (20, 5));
+        first_viewer.set_answer_queries(false);
+        pump_until(&mut first_viewer, "prompt").await;
+        let second_remote = second.take_connection().expect("the second connection");
+        let mut second_viewer = Control::new(Box::new(second_remote), (20, 5));
+        second_viewer.set_answer_queries(false);
+        pump_until(&mut second_viewer, "prompt").await;
+
+        handle.set_role_endpoint(&first_endpoint, Role::Driver);
+        handle.set_role_endpoint(&second_endpoint, Role::Driver);
+        wait_for_single_driver(&mut first, &first_endpoint, &second_endpoint).await;
+        wait_for_single_driver(&mut second, &first_endpoint, &second_endpoint).await;
+
+        first_viewer.write("nope");
+        second_viewer.write("typed!");
+        for _ in 0..500 {
+            host_control.pump();
+            if program.written().starts_with(b"typed!") {
+                assert!(!program.written().starts_with(b"nope"));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        panic!("the current driver never typed: {:?}", program.written());
     }
 
     #[tokio::test]

@@ -26,6 +26,6 @@ pub use client::{Client, ClientEvent, RemoteConnection};
 pub use error::Error;
 pub use host::{Event, Host, JoinId};
 pub use node::Reach;
-pub use protocol::{PROTOCOL_VERSION, Person, Role, alpn};
+pub use protocol::{PROTOCOL_VERSION, Person, Role, alpn, default_join_name};
 pub use tee::{Tee, TeeHandle};
 pub use ticket::Ticket;

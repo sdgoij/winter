@@ -39,6 +39,32 @@ pub const MAX_VIEWERS: usize = 8;
 /// The name a nameless viewer gets.
 pub const DEFAULT_NAME: &str = "viewer";
 
+/// The default name for a join when no custom name is supplied.
+///
+/// OS user and hostname variables produce `user@host`; if either value is
+/// unavailable or empty, the viewer fallback is used. The host still sanitizes
+/// the request and applies [`unique_name`] when assigning the canonical name.
+pub fn default_join_name() -> String {
+    let user = env_value("USER").or_else(|| env_value("USERNAME"));
+    let host = env_value("HOSTNAME")
+        .or_else(|| env_value("COMPUTERNAME"))
+        .or_else(|| env_value("HOST"));
+    default_join_name_from(user, host)
+}
+
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.trim().is_empty())
+}
+
+fn default_join_name_from(user: Option<String>, host: Option<String>) -> String {
+    match (user, host) {
+        (Some(user), Some(host)) if !user.trim().is_empty() && !host.trim().is_empty() => {
+            format!("{}@{}", user.trim(), host.trim())
+        }
+        _ => DEFAULT_NAME.to_string(),
+    }
+}
+
 // The caps are the transport's contract: a change that outgrows a read buffer
 // fails the build rather than shipping.
 const _: () = {
@@ -72,7 +98,7 @@ pub struct Person {
     pub name: String,
     /// What they may do.
     pub role: Role,
-    /// The authenticated endpoint, shortened for display.
+    /// The authenticated endpoint's stable, full display key.
     #[serde(default)]
     pub endpoint: String,
 }
@@ -278,6 +304,24 @@ mod tests {
 
         let taken = vec!["bob".to_string(), "bob #2".to_string()];
         assert_eq!(unique_name("bob", &taken), "bob #3");
+    }
+
+    #[test]
+    fn the_default_join_name_uses_the_os_user_and_host() {
+        assert_eq!(
+            default_join_name_from(Some("ada".to_string()), Some("host".to_string())),
+            "ada@host"
+        );
+    }
+
+    #[test]
+    fn the_default_join_name_falls_back_when_os_values_are_missing() {
+        assert_eq!(default_join_name_from(None, Some("host".to_string())), DEFAULT_NAME);
+        assert_eq!(default_join_name_from(Some("ada".to_string()), None), DEFAULT_NAME);
+        assert_eq!(
+            default_join_name_from(Some(" ".to_string()), Some("host".to_string())),
+            DEFAULT_NAME
+        );
     }
 
     #[test]

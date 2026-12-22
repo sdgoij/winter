@@ -29,6 +29,8 @@ use super::{Control, Pane, PaneRect, Shell, Tab, Tabs, fonts, remote_cells, rend
 /// the ticket and a roster row without scrolling.
 const SHARE_WIDTH: i32 = 520;
 const SHARE_HEIGHT: i32 = 320;
+/// The connected-user side panel's width in logical pixels.
+const USERS_WIDTH: i32 = 280;
 /// The inset between a pane's edge and its share notice, in logical pixels.
 const NOTICE_MARGIN: i32 = 12;
 /// How long the copy button shows its check, in milliseconds.
@@ -46,6 +48,8 @@ pub(crate) struct ShareNotice {
     icons: gtk::Stack,
     /// Puts the ticket on the clipboard.
     copy: gtk::Button,
+    /// Opens the connected-user side panel for this pane.
+    users: gtk::Button,
     /// Ends the session.
     close: gtk::Button,
     /// The pane the notice describes, while it is visible.
@@ -65,6 +69,19 @@ impl ShareNotice {
                 && let Ok(mut shell) = shell.try_borrow_mut()
             {
                 shell.copy_notice_ticket();
+            }
+        });
+        let users_owner = owner.clone();
+        self.users.connect_clicked(move |_| {
+            let Some(shell) = users_owner.upgrade() else {
+                return;
+            };
+            let pane = {
+                let borrowed = shell.borrow();
+                borrowed.share_notice.pane
+            };
+            if let Some(pane) = pane {
+                toggle_users(&shell, pane);
             }
         });
         self.close.connect_clicked(move |_| {
@@ -102,6 +119,11 @@ pub(crate) fn notice_view(overlay: &gtk::Overlay) -> ShareNotice {
     copy.set_tooltip_text(Some("Copy ticket"));
     copy.set_focus_on_click(false);
 
+    let users = gtk::Button::from_icon_name("system-users-symbolic");
+    users.add_css_class("flat");
+    users.set_tooltip_text(Some("Show connected users"));
+    users.set_focus_on_click(false);
+
     let close = gtk::Button::from_icon_name("window-close-symbolic");
     close.add_css_class("flat");
     close.set_tooltip_text(Some("Stop sharing"));
@@ -115,6 +137,7 @@ pub(crate) fn notice_view(overlay: &gtk::Overlay) -> ShareNotice {
     card.set_margin_bottom(NOTICE_MARGIN);
     card.append(&label);
     card.append(&copy);
+    card.append(&users);
     card.append(&close);
     card.set_visible(false);
     overlay.add_overlay(&card);
@@ -124,6 +147,7 @@ pub(crate) fn notice_view(overlay: &gtk::Overlay) -> ShareNotice {
         label,
         icons,
         copy,
+        users,
         close,
         pane: None,
         copied_at: None,
@@ -195,6 +219,19 @@ pub(crate) struct AttachWindow {
     pub(crate) status: gtk::Label,
 }
 
+/// The connected-user side panel, bound to one pane's host session.
+pub(crate) struct UsersPanel {
+    /// The scroller added to the window's right dock.
+    widget: gtk::Widget,
+    /// The pane this panel describes, even after the focus moves elsewhere.
+    pub(crate) pane: PaneId,
+    owner: Weak<RefCell<Shell>>,
+    roster: gtk::Box,
+    status: gtk::Label,
+    /// What the rows currently show, so a frame only rebuilds on change.
+    shown: String,
+}
+
 /// What the share window shows, copied out of the pane so no borrow is held
 /// while the widgets are updated.
 struct Snapshot {
@@ -220,6 +257,46 @@ impl Snapshot {
             people: hosting.map(|hosting| hosting.roster.people.clone()).unwrap_or_default(),
         }
     }
+}
+
+fn snapshot_status(snapshot: &Snapshot) -> String {
+    if let Some(error) = &snapshot.error {
+        error.clone()
+    } else if !snapshot.hosting {
+        if snapshot.remote {
+            "This tab is someone else's session, so there is nothing on this side to share.".to_string()
+        } else {
+            "This pane cannot be shared in this session.".to_string()
+        }
+    } else if snapshot.stopped {
+        "Sharing has ended. The shell kept running; the Share action starts a new session \
+         for this pane."
+            .to_string()
+    } else if !snapshot.started {
+        "Starting\u{2026}".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn roster_signature(snapshot: &Snapshot) -> String {
+    let mut signature = String::new();
+    signature.push_str(&snapshot.hosting.to_string());
+    signature.push('|');
+    signature.push_str(&snapshot.remote.to_string());
+    signature.push('|');
+    signature.push_str(&snapshot.started.to_string());
+    signature.push('|');
+    signature.push_str(&snapshot.stopped.to_string());
+    for person in &snapshot.people {
+        signature.push('|');
+        signature.push_str(&person.name);
+        signature.push(':');
+        signature.push_str(role_name(person.role));
+        signature.push(':');
+        signature.push_str(&person.endpoint);
+    }
+    signature
 }
 
 /// Shows the share window for the focused pane, starting its host if needed.
@@ -414,6 +491,15 @@ fn build_attach_window(shell: &Rc<RefCell<Shell>>, parent: &ApplicationWindow) -
     hint.set_xalign(0.0);
     root.append(&hint);
 
+    let name_label = gtk::Label::new(Some("Join name (optional)"));
+    name_label.set_xalign(0.0);
+    root.append(&name_label);
+    let join_name = gtk::Entry::new();
+    join_name.set_placeholder_text(Some("Join name"));
+    join_name.set_text(&winter_share::default_join_name());
+    join_name.set_hexpand(true);
+    root.append(&join_name);
+
     let entry = gtk::Entry::new();
     entry.set_placeholder_text(Some("Paste a ticket"));
     entry.set_hexpand(true);
@@ -443,11 +529,12 @@ fn build_attach_window(shell: &Rc<RefCell<Shell>>, parent: &ApplicationWindow) -
     {
         let owner = Rc::downgrade(shell);
         let field = entry.clone();
+        let name_field = join_name.clone();
         join.connect_clicked(move |_| {
             if let Some(shell) = owner.upgrade()
                 && let Ok(mut shell) = shell.try_borrow_mut()
             {
-                shell.attach_join(&field.text());
+                shell.attach_join(&field.text(), &name_field.text());
             }
         });
     }
@@ -494,28 +581,175 @@ fn build_attach_window(shell: &Rc<RefCell<Shell>>, parent: &ApplicationWindow) -
     AttachWindow { window, join, status }
 }
 
+fn build_users_panel(shell: &Rc<RefCell<Shell>>, pane: PaneId) -> UsersPanel {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    card.add_css_class("card");
+    card.add_css_class("winter-palette");
+    card.set_hexpand(true);
+    card.set_margin_top(12);
+    card.set_margin_bottom(12);
+    card.set_margin_start(12);
+    card.set_margin_end(12);
+
+    let heading = gtk::Label::new(Some("Connected users"));
+    heading.add_css_class("heading");
+    heading.set_xalign(0.0);
+    card.append(&heading);
+
+    let roster = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    card.append(&roster);
+
+    let status = gtk::Label::new(None);
+    status.set_wrap(true);
+    status.set_xalign(0.0);
+    card.append(&status);
+
+    let close = gtk::Button::with_label("Close");
+    close.set_halign(gtk::Align::End);
+    {
+        let owner = Rc::downgrade(shell);
+        close.connect_clicked(move |_| {
+            if let Some(shell) = owner.upgrade()
+                && let Ok(mut shell) = shell.try_borrow_mut()
+            {
+                shell.close_share_users();
+            }
+        });
+    }
+    card.append(&close);
+
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .propagate_natural_width(true)
+        .max_content_width(USERS_WIDTH)
+        .child(&card)
+        .build();
+    scroller.set_width_request(USERS_WIDTH);
+    scroller.set_hexpand(false);
+    scroller.set_vexpand(true);
+
+    UsersPanel {
+        widget: scroller.upcast(),
+        pane,
+        owner: Rc::downgrade(shell),
+        roster,
+        status,
+        shown: String::new(),
+    }
+}
+
+/// Opens the user panel for `pane`, or closes it when the same button is used
+/// again. A different pane replaces the old panel rather than retargeting it.
+pub(crate) fn toggle_users(shell: &Rc<RefCell<Shell>>, pane: PaneId) {
+    let existing = {
+        let borrowed = shell.borrow();
+        borrowed.share_users.as_ref().map(|panel| panel.pane)
+    };
+    if existing == Some(pane) {
+        shell.borrow_mut().close_share_users();
+        return;
+    }
+    shell.borrow_mut().close_share_users();
+
+    let panel = build_users_panel(shell, pane);
+    let mut borrowed = shell.borrow_mut();
+    borrowed.side_right.append(&panel.widget);
+    borrowed.side_right.set_visible(true);
+    borrowed.share_users = Some(panel);
+    borrowed.refresh_users();
+}
+
+impl UsersPanel {
+    fn refresh(&mut self, snapshot: &Snapshot) {
+        let state = snapshot_status(snapshot);
+        if self.status.text().as_str() != state {
+            self.status.set_text(&state);
+        }
+
+        let signature = roster_signature(snapshot);
+        if signature == self.shown {
+            return;
+        }
+        self.shown = signature;
+        while let Some(child) = self.roster.first_child() {
+            self.roster.remove(&child);
+        }
+
+        for person in &snapshot.people {
+            let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            row.set_hexpand(true);
+            let label = gtk::Label::new(Some(&format!("{}  ({})", person.name, role_name(person.role))));
+            label.set_xalign(0.0);
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            row.append(&label);
+
+            if person.role != Role::Host && snapshot.started && !snapshot.stopped {
+                let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let role = if person.role == Role::Driver {
+                    Role::Viewer
+                } else {
+                    Role::Driver
+                };
+                let role_button = gtk::Button::with_label(if role == Role::Driver {
+                    "Allow typing"
+                } else {
+                    "Revoke typing"
+                });
+                role_button.add_css_class("flat");
+                let owner = self.owner.clone();
+                let pane = self.pane;
+                let endpoint = person.endpoint.clone();
+                role_button.connect_clicked(move |_| {
+                    if let Some(shell) = owner.upgrade()
+                        && let Ok(mut shell) = shell.try_borrow_mut()
+                    {
+                        shell.share_role(pane, &endpoint, role);
+                    }
+                });
+                actions.append(&role_button);
+
+                let kick = gtk::Button::with_label("Kick");
+                kick.add_css_class("flat");
+                let owner = self.owner.clone();
+                let pane = self.pane;
+                let endpoint = person.endpoint.clone();
+                kick.connect_clicked(move |_| {
+                    if let Some(shell) = owner.upgrade()
+                        && let Ok(mut shell) = shell.try_borrow_mut()
+                    {
+                        shell.share_kick(pane, &endpoint);
+                    }
+                });
+                actions.append(&kick);
+
+                let ban = gtk::Button::with_label("Ban");
+                ban.add_css_class("flat");
+                let owner = self.owner.clone();
+                let pane = self.pane;
+                let endpoint = person.endpoint.clone();
+                ban.connect_clicked(move |_| {
+                    if let Some(shell) = owner.upgrade()
+                        && let Ok(mut shell) = shell.try_borrow_mut()
+                    {
+                        shell.share_ban(pane, &endpoint);
+                    }
+                });
+                actions.append(&ban);
+                row.append(&actions);
+            }
+            self.roster.append(&row);
+        }
+    }
+}
+
 impl ShareWindow {
     /// Updates the widgets from a snapshot, rebuilding the roster only when it
     /// changed.
     fn refresh(&mut self, snapshot: &Snapshot) {
         let mut dirty = false;
-        let state = if let Some(error) = &snapshot.error {
-            error.clone()
-        } else if !snapshot.hosting {
-            if snapshot.remote {
-                "This tab is someone else's session, so there is nothing on this side to share.".to_string()
-            } else {
-                "This pane cannot be shared in this session.".to_string()
-            }
-        } else if snapshot.stopped {
-            "Sharing has ended. The shell kept running; the Share action starts a new session \
-             for this pane."
-                .to_string()
-        } else if !snapshot.started {
-            "Starting\u{2026}".to_string()
-        } else {
-            String::new()
-        };
+        let state = snapshot_status(snapshot);
         if self.status.text() != state {
             self.status.set_text(&state);
             dirty = true;
@@ -547,14 +781,7 @@ impl ShareWindow {
             dirty = true;
         }
 
-        let mut signature = String::new();
-        for person in &snapshot.people {
-            signature.push_str(&person.name);
-            signature.push(':');
-            signature.push_str(role_name(person.role));
-            signature.push('|');
-        }
-        signature.push_str(if snapshot.stopped { "stopped" } else { "live" });
+        let signature = roster_signature(snapshot);
         if signature == self.shown {
             if dirty {
                 self.grow();
@@ -587,12 +814,12 @@ impl ShareWindow {
                 });
                 let owner = self.owner.clone();
                 let pane = self.pane;
-                let name = person.name.clone();
+                let endpoint = person.endpoint.clone();
                 button.connect_clicked(move |_| {
                     if let Some(shell) = owner.upgrade()
                         && let Ok(mut shell) = shell.try_borrow_mut()
                     {
-                        shell.share_role(pane, &name, role);
+                        shell.share_role(pane, &endpoint, role);
                     }
                 });
                 row.append(&button);
@@ -684,8 +911,8 @@ impl Shell {
         display.clipboard().set_text(&ticket);
     }
 
-    /// Grants or revokes one viewer's driver role.
-    pub(crate) fn share_role(&mut self, id: PaneId, name: &str, role: Role) {
+    /// Grants or revokes one viewer's driver role by its authenticated endpoint.
+    pub(crate) fn share_role(&mut self, id: PaneId, endpoint: &str, role: Role) {
         for index in 0..self.tabs.len() {
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
@@ -694,10 +921,42 @@ impl Shell {
                 continue;
             };
             if let Some(hosting) = pane.hosting.as_mut() {
-                hosting.roster.set_role(name, role);
+                hosting.roster.set_role_endpoint(endpoint, role);
             }
             if let Some(tee) = pane.tee.as_ref() {
-                tee.set_role(name, role);
+                tee.set_role_endpoint(endpoint, role);
+            }
+            return;
+        }
+    }
+
+    /// Kicks one viewer by its authenticated endpoint key.
+    pub(crate) fn share_kick(&mut self, id: PaneId, endpoint: &str) {
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            let Some(pane) = tab.pane_mut(id) else {
+                continue;
+            };
+            if let Some(tee) = pane.tee.as_ref() {
+                tee.kick(endpoint);
+            }
+            return;
+        }
+    }
+
+    /// Bans one viewer's endpoint for the current host session.
+    pub(crate) fn share_ban(&mut self, id: PaneId, endpoint: &str) {
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            let Some(pane) = tab.pane_mut(id) else {
+                continue;
+            };
+            if let Some(tee) = pane.tee.as_ref() {
+                tee.ban(endpoint);
             }
             return;
         }
@@ -723,7 +982,7 @@ impl Shell {
     }
 
     /// Dials a ticket in the background; the outcome arrives on the tick.
-    pub(crate) fn attach_join(&mut self, ticket: &str) {
+    pub(crate) fn attach_join(&mut self, ticket: &str, name: &str) {
         if self.attaching {
             return;
         }
@@ -738,7 +997,7 @@ impl Shell {
         };
         self.attaching = true;
         self.attach_error = None;
-        sharing.attach(ticket, "viewer");
+        sharing.attach(ticket, name.trim());
     }
 
     /// Drains host and attachment news, and serves keyframes at a boundary.
@@ -783,11 +1042,24 @@ impl Shell {
                 };
                 while let Some(event) = tee.try_event() {
                     match event {
-                        winter_share::Event::Join { id, name, .. } => {
-                            hosting.roster.joined(&name);
+                        winter_share::Event::Join { id, name, endpoint, .. } => {
+                            hosting.roster.joined_with_endpoint(&name, &endpoint);
                             pane.pending_joins.push(id);
                         }
-                        winter_share::Event::Left { name } => hosting.roster.left(&name),
+                        winter_share::Event::Left { name } => {
+                            let endpoint = hosting
+                                .roster
+                                .people
+                                .iter()
+                                .find(|person| person.name == name && person.role != Role::Host)
+                                .map(|person| person.endpoint.clone());
+                            match endpoint {
+                                Some(endpoint) if !endpoint.is_empty() => {
+                                    hosting.roster.left_endpoint(&endpoint);
+                                }
+                                _ => hosting.roster.left(&name),
+                            }
+                        }
                         winter_share::Event::Failed(reason) => hosting.error = Some(reason),
                     }
                 }
@@ -885,6 +1157,62 @@ impl Shell {
         self.focus_active();
     }
 
+    /// Closes the connected-user panel and hides its dock if no other panel
+    /// remains there.
+    pub(crate) fn close_share_users(&mut self) {
+        if let Some(panel) = self.share_users.take() {
+            self.side_right.remove(&panel.widget);
+        }
+        self.side_right.set_visible(self.side_right.first_child().is_some());
+    }
+
+    /// Refreshes the connected-user panel, or closes it when its pane or
+    /// session ends.
+    pub(crate) fn refresh_users(&mut self) {
+        let Some(pane) = self.share_users.as_ref().map(|panel| panel.pane) else {
+            return;
+        };
+        let snapshot = pane_in(&self.tabs, pane).map(Snapshot::of);
+        match snapshot {
+            Some(snapshot) if snapshot.hosting && !snapshot.stopped => {
+                if let Some(panel) = self.share_users.as_mut() {
+                    panel.refresh(&snapshot);
+                }
+            }
+            _ => self.close_share_users(),
+        }
+    }
+
+    /// The shared pane the notice and palette describe: the focused host, or
+    /// the tab's first host when focus is elsewhere.
+    pub(crate) fn active_shared_pane(&self) -> Option<&Pane> {
+        let tab = self.tabs.active()?;
+        tab.focused_pane()
+            .filter(|pane| notice_visible(pane))
+            .or_else(|| tab.panes.iter().find(|pane| notice_visible(pane)))
+    }
+
+    /// Rebuilds an open palette when the active shared pane's roster changes.
+    pub(crate) fn refresh_palette_share(&mut self) {
+        let signature = self
+            .active_shared_pane()
+            .map(|pane| {
+                let snapshot = Snapshot::of(pane);
+                let mut signature = pane.id.0.to_string();
+                signature.push('|');
+                signature.push_str(&roster_signature(&snapshot));
+                signature
+            })
+            .unwrap_or_default();
+        if signature == self.share_palette_signature {
+            return;
+        }
+        self.share_palette_signature = signature;
+        if self.commands.open {
+            self.rebuild_commands();
+        }
+    }
+
     /// Refreshes the open share window, or closes it when its pane is gone.
     pub(crate) fn refresh_share(&mut self) {
         let Some(pane) = self.share_window.as_ref().map(|window| window.pane) else {
@@ -958,11 +1286,7 @@ impl Shell {
     /// The pane the notice describes: the focused pane when it is the host,
     /// else the tab's first host.
     fn notice_state(&self) -> Option<(PaneId, String, bool)> {
-        let tab = self.tabs.active()?;
-        let pane = tab
-            .focused_pane()
-            .filter(|pane| notice_visible(pane))
-            .or_else(|| tab.panes.iter().find(|pane| notice_visible(pane)))?;
+        let pane = self.active_shared_pane()?;
         let hosting = pane.hosting.as_ref()?;
         Some((pane.id, notice_text(hosting), hosting.ticket.is_some()))
     }

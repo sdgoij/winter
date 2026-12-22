@@ -115,6 +115,9 @@ const SHARE_NOTICE_WIDTH: f64 = 240.0;
 const SHARE_NOTICE_MARGIN: f64 = 12.0;
 #[cfg(feature = "share")]
 const SHARE_NOTICE_HEIGHT: f64 = 42.0;
+/// The docked Users panel's width, in DIPs.
+#[cfg(feature = "share")]
+const SHARE_USERS_WIDTH: u32 = 360;
 /// How long the copy button shows its confirmation, in milliseconds.
 #[cfg(feature = "share")]
 const SHARE_COPIED_MILLIS: f64 = 900.0;
@@ -165,6 +168,8 @@ const CLOSE_GLYPH: &str = "\u{e711}";
 const COPY_GLYPH: &str = "\u{e8c8}";
 #[cfg(feature = "share")]
 const CHECK_GLYPH: &str = "\u{e73e}";
+#[cfg(feature = "share")]
+const USERS_GLYPH: &str = "\u{e716}";
 /// The drop-down's own glyphs: a gear for `Settings`, a puzzle piece for
 /// `Extensions` and a question mark for `About`, `U+E713`, `U+E8B9` and
 /// `U+E897` in the same two faces.
@@ -422,6 +427,9 @@ pub(super) struct Shell {
     /// Whether the share panel is showing.
     #[cfg(feature = "share")]
     share_open: bool,
+    /// The pane whose roster is shown in the docked Users panel.
+    #[cfg(feature = "share")]
+    share_users: Option<PaneId>,
     /// Whether a press belongs to a pane's share notice, so the terminal behind
     /// it does not also see the press or its release.
     #[cfg(feature = "share")]
@@ -435,6 +443,9 @@ pub(super) struct Shell {
     /// The ticket field's text, so the Join button reads what was typed.
     #[cfg(feature = "share")]
     attach_text: Rc<RefCell<String>>,
+    /// The display-name field's text, so Join sends the entered name.
+    #[cfg(feature = "share")]
+    attach_name: Rc<RefCell<String>>,
     /// A line under the attach field: connecting, or why it failed.
     #[cfg(feature = "share")]
     attach_status: Option<String>,
@@ -698,12 +709,28 @@ pub(super) enum Message {
     /// Puts the session ticket on the clipboard.
     #[cfg(feature = "share")]
     ShareCopy,
-    /// Grants a viewer the driver role.
+    /// Grants a viewer the driver role in the focused pane, by endpoint.
     #[cfg(feature = "share")]
     ShareGrant(String),
-    /// Takes the driver role away from a viewer.
+    /// Takes the driver role away from a viewer in the focused pane.
     #[cfg(feature = "share")]
     ShareRevoke(String),
+    /// Grants or revokes typing for a viewer on a named pane, by endpoint.
+    #[cfg(feature = "share")]
+    ShareGrantPane(PaneId, String),
+    #[cfg(feature = "share")]
+    ShareRevokePane(PaneId, String),
+    /// Kicks or bans a viewer on a named pane, by endpoint.
+    #[cfg(feature = "share")]
+    ShareKickPane(PaneId, String),
+    #[cfg(feature = "share")]
+    ShareBanPane(PaneId, String),
+    /// Opens or toggles the Users side panel for a named pane.
+    #[cfg(feature = "share")]
+    ShareUsers(PaneId),
+    /// Closes the Users side panel.
+    #[cfg(feature = "share")]
+    ShareUsersClose,
     /// Ends the shared session; the pane keeps running.
     #[cfg(feature = "share")]
     ShareStop,
@@ -838,6 +865,8 @@ impl Component for Shell {
             #[cfg(feature = "share")]
             share_open: false,
             #[cfg(feature = "share")]
+            share_users: None,
+            #[cfg(feature = "share")]
             notice_press: false,
             #[cfg(feature = "share")]
             share_copied: None,
@@ -845,6 +874,8 @@ impl Component for Shell {
             attach_open: false,
             #[cfg(feature = "share")]
             attach_text: Rc::new(RefCell::new(String::new())),
+            #[cfg(feature = "share")]
+            attach_name: Rc::new(RefCell::new(winter_share::default_join_name())),
             #[cfg(feature = "share")]
             attach_status: None,
             #[cfg(feature = "share")]
@@ -1370,6 +1401,19 @@ impl Component for Shell {
                 }
             }
         }
+        #[cfg(feature = "share")]
+        if let Some(id) = self.share_users {
+            let hosting = self
+                .tabs
+                .active()
+                .and_then(|tab| tab.pane(id))
+                .and_then(|pane| pane.hosting.as_ref())
+                .filter(|hosting| share_notice_visible(hosting));
+            if let Some(hosting) = hosting {
+                right_width = right_width.max(SHARE_USERS_WIDTH);
+                right_side.push(users_panel(id, hosting, &dialog).into());
+            }
+        }
         // The palette is declared last: a later child paints on top, and a
         // panel opened after the palette must not cover the card it is typing
         // into. The side docks are separate columns, so they cannot overlap it.
@@ -1710,6 +1754,7 @@ impl Component for Shell {
                 if self.attach_open {
                     return root.content_dialog(attach_panel(
                         &self.attach_text,
+                        &self.attach_name,
                         self.attach_status.as_deref(),
                         self.attaching,
                         &dialog,
@@ -1851,6 +1896,28 @@ impl Component for Shell {
             Message::ShareGrant(name) => self.share_role(&name, Role::Driver),
             #[cfg(feature = "share")]
             Message::ShareRevoke(name) => self.share_role(&name, Role::Viewer),
+            #[cfg(feature = "share")]
+            Message::ShareGrantPane(id, endpoint) => self.share_role_at(id, &endpoint, Role::Driver),
+            #[cfg(feature = "share")]
+            Message::ShareRevokePane(id, endpoint) => self.share_role_at(id, &endpoint, Role::Viewer),
+            #[cfg(feature = "share")]
+            Message::ShareKickPane(id, endpoint) => self.share_kick(id, &endpoint),
+            #[cfg(feature = "share")]
+            Message::ShareBanPane(id, endpoint) => self.share_ban(id, &endpoint),
+            #[cfg(feature = "share")]
+            Message::ShareUsers(id) => {
+                if self.share_users == Some(id) {
+                    self.share_users = None;
+                    let _ = self.focus.request_focus();
+                } else {
+                    self.share_users = Some(id);
+                }
+            }
+            #[cfg(feature = "share")]
+            Message::ShareUsersClose => {
+                self.share_users = None;
+                let _ = self.focus.request_focus();
+            }
             #[cfg(feature = "share")]
             Message::ShareStop => self.stop_sharing(),
             #[cfg(feature = "share")]
@@ -2550,6 +2617,12 @@ impl Shell {
             }
             palette::Command::Profile(name) => self.open_profile_tab(&name),
             palette::Command::Extension(key) => self.run_extension(&key),
+            #[cfg(feature = "share")]
+            palette::Command::ShareKick { pane, target } => self.share_kick(pane, &target),
+            #[cfg(feature = "share")]
+            palette::Command::ShareBan { pane, target } => self.share_ban(pane, &target),
+            #[cfg(not(feature = "share"))]
+            palette::Command::ShareKick { .. } | palette::Command::ShareBan { .. } => {}
         }
     }
 
@@ -2565,6 +2638,12 @@ impl Shell {
                     .into_iter()
                     .map(|command| (command.key, command.label)),
             ));
+        }
+        #[cfg(feature = "share")]
+        if let Some(pane) = self.tabs.active().and_then(|tab| tab.focused_pane())
+            && let Some(hosting) = pane.hosting.as_ref().filter(|hosting| !hosting.stopped)
+        {
+            entries.extend(palette::share_entries(pane.id, share_palette_users(hosting)));
         }
         self.commands.rows(&entries).into_iter().cloned().collect()
     }
@@ -3317,17 +3396,71 @@ impl Shell {
         }
     }
 
-    /// Grants or revokes one viewer's driver role.
+    /// Grants or revokes one viewer's driver role in the focused pane.
     #[cfg(feature = "share")]
-    fn share_role(&mut self, name: &str, role: Role) {
-        let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.focused_pane_mut()) else {
+    fn share_role(&mut self, endpoint: &str, role: Role) {
+        let Some(id) = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.focused_pane())
+            .map(|pane| pane.id)
+        else {
             return;
         };
-        if let Some(hosting) = pane.hosting.as_mut() {
-            hosting.roster.set_role(name, role);
+        self.share_role_at(id, endpoint, role);
+    }
+
+    /// Applies one endpoint-targeted role change to a named pane.
+    #[cfg(feature = "share")]
+    fn share_role_at(&mut self, id: PaneId, endpoint: &str, role: Role) {
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            let Some(pane) = tab.pane_mut(id) else {
+                continue;
+            };
+            if let Some(hosting) = pane.hosting.as_mut() {
+                hosting.roster.set_role_endpoint(endpoint, role);
+            }
+            if let Some(tee) = pane.tee.as_ref() {
+                tee.set_role_endpoint(endpoint, role);
+            }
+            return;
         }
-        if let Some(tee) = pane.tee.as_ref() {
-            tee.set_role(name, role);
+    }
+
+    /// Kicks the viewer with this endpoint from a named pane.
+    #[cfg(feature = "share")]
+    fn share_kick(&mut self, id: PaneId, endpoint: &str) {
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            let Some(pane) = tab.pane_mut(id) else {
+                continue;
+            };
+            if let Some(tee) = pane.tee.as_ref() {
+                tee.kick(endpoint);
+            }
+            return;
+        }
+    }
+
+    /// Bans the viewer with this endpoint from a named pane's current host.
+    #[cfg(feature = "share")]
+    fn share_ban(&mut self, id: PaneId, endpoint: &str) {
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            let Some(pane) = tab.pane_mut(id) else {
+                continue;
+            };
+            if let Some(tee) = pane.tee.as_ref() {
+                tee.ban(endpoint);
+            }
+            return;
         }
     }
 
@@ -3351,6 +3484,9 @@ impl Shell {
         let Some(pane) = self.tabs.active_mut().and_then(|tab| tab.pane_mut(id)) else {
             return;
         };
+        if self.share_users == Some(id) {
+            self.share_users = None;
+        }
         if let Some(tee) = pane.tee.as_ref() {
             tee.stop();
         }
@@ -3366,6 +3502,7 @@ impl Shell {
             .and_then(|mut clipboard| clipboard.get_text())
             .unwrap_or_default();
         *self.attach_text.borrow_mut() = from_clipboard.trim().to_string();
+        *self.attach_name.borrow_mut() = winter_share::default_join_name();
         self.attach_status = None;
         self.attaching = false;
         self.attach_open = true;
@@ -3388,7 +3525,13 @@ impl Shell {
         };
         self.attaching = true;
         self.attach_status = Some("Connecting\u{2026}".to_string());
-        sharing.attach(ticket, "viewer");
+        let entered = self.attach_name.borrow().clone();
+        let name = if entered.trim().is_empty() {
+            winter_share::default_join_name()
+        } else {
+            entered
+        };
+        sharing.attach(ticket, &name);
     }
 
     /// Drains host and attachment news, and serves keyframes at a boundary.
@@ -3432,11 +3575,27 @@ impl Shell {
                 };
                 while let Some(event) = tee.try_event() {
                     match event {
-                        winter_share::Event::Join { id, name, .. } => {
-                            hosting.roster.joined(&name);
+                        winter_share::Event::Join { id, name, endpoint, .. } => {
+                            hosting.roster.joined_with_endpoint(&name, &endpoint);
                             pane.pending_joins.push(id);
                         }
-                        winter_share::Event::Left { name } => hosting.roster.left(&name),
+                        winter_share::Event::Left { name } => {
+                            let endpoint = hosting
+                                .roster
+                                .people
+                                .iter()
+                                .find(|person| {
+                                    person.name.as_str() == name.as_str()
+                                        && person.role != Role::Host
+                                        && !person.endpoint.is_empty()
+                                })
+                                .map(|person| person.endpoint.clone());
+                            if let Some(endpoint) = endpoint {
+                                hosting.roster.left_endpoint(&endpoint);
+                            } else {
+                                hosting.roster.left(&name);
+                            }
+                        }
                         winter_share::Event::Failed(reason) => hosting.error = Some(reason),
                     }
                 }
@@ -3449,6 +3608,15 @@ impl Shell {
                     }
                 }
             }
+        }
+        if self.share_users.is_some_and(|id| {
+            !self
+                .tabs
+                .active()
+                .and_then(|tab| tab.pane(id))
+                .is_some_and(|pane| pane.hosting.as_ref().is_some_and(share_notice_visible))
+        }) {
+            self.share_users = None;
         }
     }
 
@@ -5194,6 +5362,18 @@ fn share_notice_visible(hosting: &sharing_ui::Hosting) -> bool {
     !hosting.stopped
 }
 
+/// The viewer display names and authenticated endpoint targets for palette rows.
+#[cfg(feature = "share")]
+fn share_palette_users(hosting: &sharing_ui::Hosting) -> Vec<(String, String)> {
+    hosting
+        .roster
+        .people
+        .iter()
+        .filter(|person| person.role != Role::Host && !person.endpoint.is_empty())
+        .map(|person| (person.name.clone(), person.endpoint.clone()))
+        .collect()
+}
+
 /// The area a share notice covers, for hit-testing.
 ///
 /// It mirrors the card's bottom-right anchor and margin, with a little height
@@ -5270,6 +5450,7 @@ fn share_notice(
             .into(),
     ];
 
+    let mut buttons: Vec<View> = Vec::new();
     if has_ticket {
         let copy = sender.clone();
         let elapsed = copied.map(|at| at.elapsed().as_secs_f64());
@@ -5292,7 +5473,7 @@ fn share_notice(
                 1.0,
             ),
         };
-        columns.push(
+        buttons.push(
             Border::new()
                 .width(24.0)
                 .height(24.0)
@@ -5316,10 +5497,34 @@ fn share_notice(
                         let _ = copy.send(Message::ShareCopyTicket(id));
                     }
                 })
-                .grid_column(1)
                 .into(),
         );
     }
+
+    let users = sender.clone();
+    buttons.push(
+        Border::new()
+            .width(24.0)
+            .height(24.0)
+            .background(Color::transparent())
+            .corner_radius(CornerRadius::uniform(4.0))
+            .vertical_alignment(VerticalAlignment::Center)
+            .content(
+                TextBlock::new()
+                    .text(USERS_GLYPH)
+                    .font_family(SYMBOL_FONT)
+                    .font_size(12.0)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .vertical_alignment(VerticalAlignment::Center),
+            )
+            .on_pointer_pressed(move |info: PointerEventInfo| {
+                if info.is_left_button_pressed {
+                    let _ = users.send(Message::ShareUsers(id));
+                }
+            })
+            .into(),
+    );
+    columns.push(Border::new().content(dialog_row(buttons)).grid_column(1).into());
 
     let close = sender.clone();
     columns.push(
@@ -5375,6 +5580,100 @@ fn share_notice(
         .canvas_top(rect.y)
         .children(vec![card.into()])
         .into()
+}
+
+/// The docked roster for one shared pane (ADR 122).
+#[cfg(feature = "share")]
+fn users_panel(id: PaneId, hosting: &sharing_ui::Hosting, sender: &LocalSender<Message>) -> Border {
+    let mut rows: Vec<View> = Vec::new();
+    for person in &hosting.roster.people {
+        let role = match person.role {
+            Role::Host => "host",
+            Role::Driver => "can type",
+            Role::Viewer => "watching",
+        };
+        let mut row: Vec<View> = vec![TextBlock::new().text(format!("{}  ({role})", person.name)).into()];
+        let mut buttons: Vec<View> = Vec::new();
+        if person.role != Role::Host && !hosting.stopped && !person.endpoint.is_empty() {
+            let endpoint = person.endpoint.clone();
+            if person.role == Role::Driver {
+                let revoke = sender.clone();
+                let role_target = endpoint.clone();
+                buttons.push(
+                    Button::new()
+                        .content("Revoke typing")
+                        .on_click(move || {
+                            let _ = revoke.send(Message::ShareRevokePane(id, role_target.clone()));
+                        })
+                        .into(),
+                );
+            } else {
+                let grant = sender.clone();
+                let role_target = endpoint.clone();
+                buttons.push(
+                    Button::new()
+                        .content("Allow typing")
+                        .on_click(move || {
+                            let _ = grant.send(Message::ShareGrantPane(id, role_target.clone()));
+                        })
+                        .into(),
+                );
+            }
+            let kick = sender.clone();
+            let kick_target = endpoint.clone();
+            buttons.push(
+                Button::new()
+                    .content("Kick")
+                    .on_click(move || {
+                        let _ = kick.send(Message::ShareKickPane(id, kick_target.clone()));
+                    })
+                    .into(),
+            );
+            let ban = sender.clone();
+            let ban_target = endpoint.clone();
+            buttons.push(
+                Button::new()
+                    .content("Ban")
+                    .on_click(move || {
+                        let _ = ban.send(Message::ShareBanPane(id, ban_target.clone()));
+                    })
+                    .into(),
+            );
+        }
+        if !buttons.is_empty() {
+            row.push(dialog_row(buttons).into());
+        }
+        rows.push(
+            StackPanel::new()
+                .orientation(Orientation::Vertical)
+                .spacing(4.0)
+                .children(row)
+                .into(),
+        );
+    }
+
+    let close = sender.clone();
+    let children: Vec<View> = vec![
+        TextBlock::new()
+            .text("Users")
+            .font_size(15.0)
+            .font_weight(FontWeight::BOLD)
+            .into(),
+        StackPanel::new().spacing(8.0).children(rows).into(),
+        dialog_row(vec![
+            Button::new()
+                .content("Close")
+                .on_click(move || {
+                    let _ = close.send(Message::ShareUsersClose);
+                })
+                .into(),
+        ])
+        .into(),
+    ];
+    Border::new()
+        .background(Color::rgb(30, 30, 33))
+        .padding(Thickness::uniform(12.0))
+        .content(StackPanel::new().spacing(10.0).children(children))
 }
 
 /// The share panel: the ticket, who is attached, and who may type.
@@ -5459,15 +5758,15 @@ fn share_panel(hosting: Option<&sharing_ui::Hosting>, remote: bool, sender: &Loc
                     Role::Viewer => "watching",
                 };
                 let mut row: Vec<View> = vec![TextBlock::new().text(format!("{}  ({role})", person.name)).into()];
-                if person.role != Role::Host && !hosting.stopped {
-                    let name = person.name.clone();
+                if person.role != Role::Host && !hosting.stopped && !person.endpoint.is_empty() {
+                    let endpoint = person.endpoint.clone();
                     if person.role == Role::Driver {
                         let revoke = sender.clone();
                         row.push(
                             Button::new()
                                 .content("Revoke typing")
                                 .on_click(move || {
-                                    let _ = revoke.send(Message::ShareRevoke(name.clone()));
+                                    let _ = revoke.send(Message::ShareRevoke(endpoint.clone()));
                                 })
                                 .into(),
                         );
@@ -5477,7 +5776,7 @@ fn share_panel(hosting: Option<&sharing_ui::Hosting>, remote: bool, sender: &Loc
                             Button::new()
                                 .content("Allow typing")
                                 .on_click(move || {
-                                    let _ = grant.send(Message::ShareGrant(name.clone()));
+                                    let _ = grant.send(Message::ShareGrant(endpoint.clone()));
                                 })
                                 .into(),
                         );
@@ -5517,10 +5816,11 @@ fn share_panel(hosting: Option<&sharing_ui::Hosting>, remote: bool, sender: &Loc
         })
 }
 
-/// The attach dialog: a ticket field, a Join button and what the join said.
+/// The attach dialog: ticket and display-name fields, a Join button and status.
 #[cfg(feature = "share")]
 fn attach_panel(
     text: &Rc<RefCell<String>>,
+    name: &Rc<RefCell<String>>,
     status: Option<&str>,
     attaching: bool,
     sender: &LocalSender<Message>,
@@ -5530,6 +5830,16 @@ fn attach_panel(
         TextBox::new()
             .text(text.borrow().as_str())
             .placeholder_text("Paste a ticket")
+            .accepts_return(false)
+            .on_text_changed(move |value: Rc<str>| {
+                *edited.borrow_mut() = value.to_string();
+            })
+    };
+    let name_field = {
+        let edited = Rc::clone(name);
+        TextBox::new()
+            .text(name.borrow().as_str())
+            .placeholder_text("Display name (optional)")
             .accepts_return(false)
             .on_text_changed(move |value: Rc<str>| {
                 *edited.borrow_mut() = value.to_string();
@@ -5545,6 +5855,7 @@ fn attach_panel(
             .text_wrapping(TextWrapping::Wrap)
             .into(),
         field.into(),
+        name_field.into(),
     ];
     if let Some(status) = status {
         children.push(TextBlock::new().text(status).text_wrapping(TextWrapping::Wrap).into());
@@ -6157,6 +6468,32 @@ mod tests {
         );
         // The palette never offers itself.
         assert!(!palette_supports(settings::Action::CommandPalette));
+    }
+
+    #[cfg(feature = "share")]
+    #[test]
+    fn share_palette_rows_keep_viewer_endpoint_targets() {
+        let mut hosting = sharing_ui::Hosting::starting();
+        hosting.roster.joined_with_endpoint("alice", "endpoint-a");
+        hosting.roster.joined_with_endpoint("bob", "endpoint-b");
+
+        let entries = palette::share_entries(PaneId(7), share_palette_users(&hosting));
+        assert_eq!(entries.len(), 4);
+        assert_eq!(
+            entries[0].command,
+            palette::Command::ShareKick {
+                pane: PaneId(7),
+                target: "endpoint-a".to_string(),
+            }
+        );
+        assert_eq!(
+            entries[1].command,
+            palette::Command::ShareBan {
+                pane: PaneId(7),
+                target: "endpoint-a".to_string(),
+            }
+        );
+        assert!(entries.iter().all(|entry| entry.chord.is_none()));
     }
 
     #[cfg(feature = "share")]

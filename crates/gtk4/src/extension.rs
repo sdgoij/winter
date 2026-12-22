@@ -352,8 +352,7 @@ impl Shell {
                 extensions::ui::Slot::Side => self.side_box(panel.edge).remove(&panel.widget),
             }
         }
-        self.side_left.set_visible(false);
-        self.side_right.set_visible(false);
+        self.hide_empty_sides();
     }
 
     /// Removes the panel `id` from wherever it was added, if it is open.

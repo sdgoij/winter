@@ -157,3 +157,4 @@ Rules:
 | [119](119-fullscreen-window-state.md) | Fullscreen is a window state with a shared `toggleFullscreen` action, F11 default binding, native shell transitions and a macOS AppKit request hook | Accepted |
 | [120](120-fullscreen-taskbar.md) | Windows fullscreen covers the taskbar with a topmost window and restores the prior z-order on exit | Accepted |
 | [121](121-host-forwards-terminal-queries.md) | The in-process host forwards terminal-directed CSI queries to the connected terminal in stream order; DA1 is passed back to the program and XTSMGRAPHICS reports the sixel palette size | Accepted |
+| [122](122-share-roster-moderation.md) | Shared sessions use canonical participant names, endpoint-based kick/ban moderation, a pane-bound users panel, per-user palette commands and the existing single-driver write permission | Accepted |

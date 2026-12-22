@@ -5,10 +5,11 @@
 //! continues with the live tail. The caller owns the `Control` and produces the
 //! keyframe at a parser boundary (ADR 094).
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use iroh::EndpointId;
 use iroh::endpoint::{Connection, Endpoint, SendStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -26,6 +27,8 @@ pub enum Event {
         id: JoinId,
         /// The canonical name the host assigned.
         name: String,
+        /// The authenticated endpoint's stable, full display key.
+        endpoint: String,
         /// The sequence the keyframe must describe.
         at_seq: u64,
     },
@@ -42,8 +45,9 @@ pub struct JoinId(u64);
 struct Viewer {
     id: u64,
     name: String,
-    endpoint: String,
+    endpoint: EndpointId,
     role: Role,
+    connection: Connection,
     control: mpsc::UnboundedSender<ServerMessage>,
     output: mpsc::UnboundedSender<Vec<u8>>,
     /// Whether the keyframe has been served; before that, output is buffered.
@@ -58,6 +62,8 @@ struct State {
     cols: u16,
     rows: u16,
     viewers: Vec<Viewer>,
+    /// Endpoint identities refused for this host session only.
+    bans: HashSet<EndpointId>,
     next_id: u64,
     seq: u64,
     /// Bytes a driver sent, for the tee to flush into the pty on the frame loop.
@@ -99,7 +105,7 @@ impl State {
         people.extend(self.viewers.iter().map(|viewer| Person {
             name: viewer.name.clone(),
             role: viewer.role,
-            endpoint: viewer.endpoint.clone(),
+            endpoint: viewer.endpoint.to_string(),
         }));
         people
     }
@@ -118,6 +124,7 @@ pub struct Host {
     ticket: Ticket,
     state: Arc<Mutex<State>>,
     events: mpsc::UnboundedReceiver<Event>,
+    event_sender: mpsc::UnboundedSender<Event>,
     accept: JoinHandle<()>,
 }
 
@@ -140,7 +147,7 @@ impl Host {
         let host = Person {
             name: protocol::sanitize_name(name),
             role: Role::Host,
-            endpoint: endpoint.id().fmt_short().to_string(),
+            endpoint: endpoint.id().to_string(),
         };
         let state = Arc::new(Mutex::new(State {
             host,
@@ -148,19 +155,21 @@ impl Host {
             cols: columns.max(1),
             rows: rows.max(1),
             viewers: Vec::new(),
+            bans: HashSet::new(),
             next_id: 1,
             seq: 0,
             input,
         }));
 
         let (sender, events) = mpsc::unbounded_channel();
-        let accept = tokio::spawn(accept_loop(endpoint.clone(), state.clone(), sender));
+        let accept = tokio::spawn(accept_loop(endpoint.clone(), state.clone(), sender.clone()));
 
         Ok(Host {
             endpoint,
             ticket,
             state,
             events,
+            event_sender: sender,
             accept,
         })
     }
@@ -265,12 +274,87 @@ impl Host {
         }
     }
 
+    /// Kicks the viewer with the authenticated endpoint key.
+    ///
+    /// The viewer receives `Bye`; a dedicated task lets the peer read it before
+    /// closing the connection, and the connection handler aborts the other tasks.
+    pub fn kick(&self, endpoint: &str) -> bool {
+        let Ok(endpoint) = endpoint.parse::<EndpointId>() else {
+            return false;
+        };
+        self.kick_id(endpoint)
+    }
+
+    /// Bans the authenticated endpoint for this host session and kicks its
+    /// current viewer, if one is attached.
+    pub fn ban(&self, endpoint: &str) -> bool {
+        let Ok(endpoint) = endpoint.parse::<EndpointId>() else {
+            return false;
+        };
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .bans
+            .insert(endpoint);
+        self.kick_id(endpoint);
+        true
+    }
+
+    fn kick_id(&self, endpoint: EndpointId) -> bool {
+        let viewer = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(index) = state.viewers.iter().position(|viewer| viewer.endpoint == endpoint) else {
+                return false;
+            };
+            let viewer = state.viewers.remove(index);
+            let roster = state.roster();
+            for other in &state.viewers {
+                let _ = other.control.send(ServerMessage::Roster { people: roster.clone() });
+            }
+            viewer
+        };
+        let _ = self.event_sender.send(Event::Left {
+            name: viewer.name.clone(),
+        });
+        let connection = viewer.connection.clone();
+        tokio::spawn(async move {
+            let _ = send_control(
+                &connection,
+                &ServerMessage::Bye {
+                    reason: "kicked by the host".to_string(),
+                },
+            )
+            .await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), connection.closed()).await;
+            connection.close(0u8.into(), b"kicked by the host");
+        });
+        true
+    }
+
     /// Grants or revokes the driver role, returning whether `name` is attached.
     ///
     /// At most one viewer drives; granting it takes the role from whoever held
     /// it. A viewer is read-only until this is called.
     pub fn set_role(&self, name: &str, role: Role) -> bool {
+        self.set_role_matching(|viewer| viewer.name == name, role)
+    }
+
+    /// Grants or revokes the driver role for the authenticated endpoint key.
+    pub fn set_role_endpoint(&self, endpoint: &str, role: Role) -> bool {
+        let Ok(endpoint) = endpoint.parse::<EndpointId>() else {
+            return false;
+        };
+        self.set_role_matching(|viewer| viewer.endpoint == endpoint, role)
+    }
+
+    fn set_role_matching(&self, matches: impl Fn(&Viewer) -> bool, role: Role) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if role == Role::Host {
+            return false;
+        }
+        let Some(index) = state.viewers.iter().position(matches) else {
+            return false;
+        };
         if role == Role::Driver {
             for viewer in &mut state.viewers {
                 if viewer.role == Role::Driver {
@@ -278,10 +362,7 @@ impl Host {
                 }
             }
         }
-        let Some(viewer) = state.viewers.iter_mut().find(|viewer| viewer.name == name) else {
-            return false;
-        };
-        viewer.role = role;
+        state.viewers[index].role = role;
         let roster = state.roster();
         for viewer in &state.viewers {
             let _ = viewer.control.send(ServerMessage::Roster { people: roster.clone() });
@@ -291,6 +372,11 @@ impl Host {
 
     /// Stops accepting and closes every connection.
     pub async fn close(self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .bans
+            .clear();
         self.accept.abort();
         self.endpoint.close().await;
     }
@@ -301,6 +387,7 @@ struct Registration {
     name: String,
     seq: u64,
     welcome: ServerMessage,
+    endpoint: String,
     control: mpsc::UnboundedReceiver<ServerMessage>,
     output: mpsc::UnboundedReceiver<Vec<u8>>,
 }
@@ -358,17 +445,21 @@ async fn handle(connection: Connection, state: Arc<Mutex<State>>, events: mpsc::
     let _ = events.send(Event::Join {
         id: JoinId(registration.id),
         name: registration.name.clone(),
+        endpoint: registration.endpoint.clone(),
         at_seq: registration.seq,
     });
 
-    tokio::spawn(control_writer(connection.clone(), registration.control));
-    tokio::spawn(input_reader(connection.clone(), registration.id, state.clone()));
-    let output_task = tokio::spawn(output_writer(output, registration.output));
+    let control_task = tokio::spawn(control_writer(connection.clone(), registration.control));
+    let input_task = tokio::spawn(input_reader(connection.clone(), registration.id, state.clone()));
+    let mut output_task = tokio::spawn(output_writer(output, registration.output));
 
     tokio::select! {
         _ = connection.closed() => {}
-        _ = output_task => {}
+        _ = &mut output_task => {}
     }
+    control_task.abort();
+    input_task.abort();
+    output_task.abort();
 
     remove(&state, registration.id, &events);
 }
@@ -388,8 +479,13 @@ fn register(
         return Err("the session is full".to_string());
     }
 
+    let endpoint = connection.remote_id();
+    if state.bans.contains(&endpoint) {
+        return Err("this endpoint is banned for this host session".to_string());
+    }
+
     let assigned = protocol::unique_name(desired, &state.taken_names());
-    let endpoint = connection.remote_id().fmt_short().to_string();
+    let endpoint_key = endpoint.to_string();
     let (control_tx, control_rx) = mpsc::unbounded_channel();
     let (output_tx, output_rx) = mpsc::unbounded_channel();
     let id = state.next_id;
@@ -401,6 +497,7 @@ fn register(
         name: assigned.clone(),
         endpoint,
         role: Role::Viewer,
+        connection: connection.clone(),
         control: control_tx,
         output: output_tx,
         ready: false,
@@ -429,6 +526,7 @@ fn register(
         name: assigned,
         seq,
         welcome,
+        endpoint: endpoint_key,
         control: control_rx,
         output: output_rx,
     })
@@ -555,9 +653,14 @@ mod tests {
     }
 
     async fn attach(host: &mut Host, keyframe: &[u8], name: &str) -> Client {
+        let endpoint = crate::node::bind(Reach::Direct).await.expect("an endpoint");
+        attach_on_endpoint(host, keyframe, endpoint, name).await
+    }
+
+    async fn attach_on_endpoint(host: &mut Host, keyframe: &[u8], endpoint: Endpoint, name: &str) -> Client {
         let name = name.to_string();
         let ticket = host.ticket();
-        let joining = tokio::spawn(async move { Client::join_on(Reach::Direct, &ticket, &name).await });
+        let joining = tokio::spawn(async move { Client::join_on_endpoint(endpoint, &ticket, &name).await });
         let event = tokio::time::timeout(Duration::from_secs(10), host.next_event())
             .await
             .expect("a join event")
@@ -730,5 +833,80 @@ mod tests {
             .await
             .expect("a left event");
         assert!(matches!(event, Some(Event::Left { name }) if name == "viewer"));
+    }
+
+    #[tokio::test]
+    async fn a_kick_sends_bye_and_removes_the_viewer() {
+        let mut host = Host::start_on(Reach::Direct, "host", 20, 5).await.expect("a host");
+        let queue = Queue::default();
+        let mut host_control = Control::new(Box::new(queue.clone()), (20, 5));
+        let keyframe = host_control.rehydration();
+        let mut client = attach(&mut host, &keyframe, "viewer").await;
+        let endpoint = client
+            .roster()
+            .iter()
+            .find(|person| person.name == "viewer")
+            .map(|person| person.endpoint.clone())
+            .expect("the viewer endpoint");
+
+        assert!(host.kick(&endpoint));
+        assert_eq!(host.roster().len(), 1);
+        let event = tokio::time::timeout(Duration::from_secs(10), host.next_event())
+            .await
+            .expect("a left event");
+        assert!(matches!(event, Some(Event::Left { name }) if name == "viewer"));
+
+        let events = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut events = Vec::new();
+            while let Some(event) = client.next_event().await {
+                events.push(event);
+            }
+            events
+        })
+        .await
+        .expect("the kicked client to disconnect");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ClientEvent::Notice(text) if text == "kicked by the host")),
+            "events: {events:?}"
+        );
+        assert!(events.iter().any(|event| matches!(event, ClientEvent::Disconnected)));
+        client.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_ban_refuses_the_same_endpoint_and_a_new_host_allows_it() {
+        let mut host = Host::start_on(Reach::Direct, "host", 20, 5).await.expect("a host");
+        let endpoint = crate::node::bind(Reach::Direct).await.expect("an endpoint");
+        let queue = Queue::default();
+        let mut host_control = Control::new(Box::new(queue.clone()), (20, 5));
+        let keyframe = host_control.rehydration();
+        let client = attach_on_endpoint(&mut host, &keyframe, endpoint.clone(), "viewer").await;
+        let endpoint_key = client
+            .roster()
+            .iter()
+            .find(|person| person.name == "viewer")
+            .map(|person| person.endpoint.clone())
+            .expect("the viewer endpoint");
+
+        assert!(host.ban(&endpoint_key));
+        let refusal = Client::join_on_endpoint(endpoint.clone(), &host.ticket(), "viewer").await;
+        assert!(matches!(
+            refusal,
+            Err(Error::Refused(message)) if message == "this endpoint is banned for this host session"
+        ));
+
+        host.close().await;
+        let mut restarted = Host::start_on(Reach::Direct, "host", 20, 5)
+            .await
+            .expect("a restarted host");
+        let queue = Queue::default();
+        let mut host_control = Control::new(Box::new(queue.clone()), (20, 5));
+        let keyframe = host_control.rehydration();
+        let rejoined = attach_on_endpoint(&mut restarted, &keyframe, endpoint.clone(), "viewer").await;
+        assert_eq!(rejoined.name(), "viewer");
+        rejoined.close().await;
+        restarted.close().await;
     }
 }

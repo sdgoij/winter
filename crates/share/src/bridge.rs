@@ -54,13 +54,18 @@ impl Roster {
 
     /// Adds a viewer, unless the name is already in the roster.
     pub fn joined(&mut self, name: &str) {
+        self.joined_with_endpoint(name, "");
+    }
+
+    /// Adds a viewer with its authenticated endpoint key.
+    pub fn joined_with_endpoint(&mut self, name: &str, endpoint: &str) {
         if self.people.iter().any(|person| person.name == name) {
             return;
         }
         self.people.push(Person {
             name: name.to_string(),
             role: Role::Viewer,
-            endpoint: String::new(),
+            endpoint: endpoint.to_string(),
         });
     }
 
@@ -68,6 +73,12 @@ impl Roster {
     pub fn left(&mut self, name: &str) {
         self.people
             .retain(|person| person.name != name || person.role == Role::Host);
+    }
+
+    /// Removes the viewer with the authenticated endpoint key.
+    pub fn left_endpoint(&mut self, endpoint: &str) {
+        self.people
+            .retain(|person| person.endpoint != endpoint || person.role == Role::Host);
     }
 
     /// Sets `name`'s role. Granting the driver takes it from whoever held it.
@@ -85,6 +96,19 @@ impl Roster {
                 person.role = Role::Viewer;
             }
         }
+    }
+
+    /// Sets the role of the viewer with the authenticated endpoint key.
+    pub fn set_role_endpoint(&mut self, endpoint: &str, role: Role) {
+        let Some(name) = self
+            .people
+            .iter()
+            .find(|person| person.endpoint == endpoint && person.role != Role::Host)
+            .map(|person| person.name.clone())
+        else {
+            return;
+        };
+        self.set_role(&name, role);
     }
 
     /// The viewer who may type, if any.
@@ -349,5 +373,21 @@ mod tests {
         assert_eq!(roster.people[0].role, Role::Host);
         roster.set_role("bob", Role::Viewer);
         assert!(roster.driver().is_none());
+    }
+
+    #[test]
+    fn endpoint_targets_remove_and_choose_the_same_single_driver() {
+        let mut roster = Roster::new("host");
+        roster.joined_with_endpoint("ada", "endpoint-a");
+        roster.joined_with_endpoint("bob", "endpoint-b");
+
+        roster.set_role_endpoint("endpoint-a", Role::Driver);
+        roster.set_role_endpoint("endpoint-b", Role::Driver);
+        assert_eq!(roster.driver(), Some("bob"));
+        assert_eq!(roster.people[1].role, Role::Viewer);
+
+        roster.left_endpoint("endpoint-b");
+        assert!(!roster.people.iter().any(|person| person.endpoint == "endpoint-b"));
+        assert_eq!(roster.people[0].role, Role::Host);
     }
 }

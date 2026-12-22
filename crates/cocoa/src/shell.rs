@@ -198,6 +198,23 @@ pub(crate) struct OpenPanel {
     pub(crate) assets: ui::Assets,
 }
 
+#[cfg(feature = "share")]
+pub(crate) const SHARE_USERS_PANEL_ID: &str = "winter-share:users";
+
+#[cfg(feature = "share")]
+#[derive(Clone, Copy)]
+pub(crate) enum ShareOperation {
+    Grant,
+    Revoke,
+    Kick,
+    Ban,
+}
+
+#[cfg(feature = "share")]
+pub(crate) fn share_action_id(pane: PaneId, operation: &str, endpoint: &str) -> String {
+    format!("share:{operation}:{}:{}", pane.0, endpoint)
+}
+
 /// The shell's state.
 pub(crate) struct Shell {
     pub(crate) tabs: Tabs<Tab>,
@@ -295,6 +312,9 @@ pub(crate) struct Shell {
     /// The sharing runtime and the attachments it reports.
     #[cfg(feature = "share")]
     pub(crate) sharing: Option<sharing_ui::Sharing>,
+    /// The pane whose Users side panel is open.
+    #[cfg(feature = "share")]
+    pub(crate) users_pane: Option<PaneId>,
     /// The controller should open the roster window for the shared pane.
     #[cfg(feature = "share")]
     pub(crate) share_window_requested: bool,
@@ -413,6 +433,8 @@ impl Shell {
             registry: None,
             #[cfg(feature = "share")]
             sharing: sharing_ui::Sharing::new(),
+            #[cfg(feature = "share")]
+            users_pane: None,
             #[cfg(feature = "share")]
             share_window_requested: false,
             #[cfg(feature = "share")]
@@ -641,16 +663,73 @@ impl Shell {
         true
     }
 
-    /// Drops every panel, for an engine rebuild that invalidates them (ADR 090).
+    /// Drops every extension panel, for an engine rebuild that invalidates them
+    /// (ADR 090). The share panel is independent of the extension engine.
     pub(crate) fn close_all_panels(&mut self) {
-        if self.panels.is_empty() {
+        #[cfg(feature = "share")]
+        let users = self.panels.remove(SHARE_USERS_PANEL_ID);
+        let removed = !self.panels.is_empty();
+        if !removed {
+            #[cfg(feature = "share")]
+            if let Some(users) = users {
+                self.panels.insert(SHARE_USERS_PANEL_ID.to_string(), users);
+            }
             return;
         }
         let side = self.panels.values().any(|open| open.panel.slot == ui::Slot::Side);
         self.panels.clear();
+        #[cfg(feature = "share")]
+        if let Some(users) = users {
+            self.panels.insert(SHARE_USERS_PANEL_ID.to_string(), users);
+        }
         self.panels_revision = self.panels_revision.wrapping_add(1);
         if side {
             self.refit_panes();
+        }
+    }
+
+    /// Opens the roster side panel bound to `id`.
+    #[cfg(feature = "share")]
+    pub(crate) fn open_users_panel(&mut self, id: PaneId) {
+        let panel = {
+            let hosting = pane_in(&self.tabs, id)
+                .and_then(|pane| pane.hosting.as_ref())
+                .filter(|hosting| !hosting.stopped);
+            hosting.map(|hosting| super::share::users_panel(id, hosting))
+        };
+        let Some(panel) = panel else {
+            return;
+        };
+        self.users_pane = Some(id);
+        self.show_panel(SHARE_USERS_PANEL_ID, panel, ui::Assets::new());
+    }
+
+    /// Closes the roster side panel.
+    #[cfg(feature = "share")]
+    pub(crate) fn close_users_panel(&mut self) {
+        self.users_pane = None;
+        self.close_panel(SHARE_USERS_PANEL_ID);
+    }
+
+    /// Rebuilds the open Users panel when its roster or session state changed.
+    #[cfg(feature = "share")]
+    fn sync_users_panel(&mut self) {
+        let Some(id) = self.users_pane else {
+            return;
+        };
+        let panel = {
+            let hosting = pane_in(&self.tabs, id)
+                .and_then(|pane| pane.hosting.as_ref())
+                .filter(|hosting| !hosting.stopped);
+            hosting.map(|hosting| super::share::users_panel(id, hosting))
+        };
+        if let Some(panel) = panel {
+            let current = self.panels.get(SHARE_USERS_PANEL_ID).map(|open| &open.panel);
+            if current != Some(&panel) {
+                self.show_panel(SHARE_USERS_PANEL_ID, panel, ui::Assets::new());
+            }
+        } else {
+            self.close_users_panel();
         }
     }
 
@@ -990,6 +1069,7 @@ impl Shell {
         {
             self.pump_share();
             self.refresh_notice();
+            self.sync_users_panel();
         }
 
         if title_changed || self.title_dirty {
@@ -1704,9 +1784,28 @@ impl Shell {
         }
     }
 
-    /// Grants or revokes one viewer's driver role.
+    /// Grants or revokes one viewer's driver role. The roster window still has
+    /// display names, so resolve its selected person to the authenticated key.
     #[cfg(feature = "share")]
     pub(crate) fn share_role(&mut self, id: PaneId, name: &str, role: Role) {
+        let endpoint = pane_in(&self.tabs, id)
+            .and_then(|pane| pane.hosting.as_ref())
+            .and_then(|hosting| {
+                hosting
+                    .roster
+                    .people
+                    .iter()
+                    .find(|person| person.name == name && person.role != Role::Host)
+                    .map(|person| person.endpoint.clone())
+            });
+        if let Some(endpoint) = endpoint {
+            self.share_role_endpoint(id, &endpoint, role);
+        }
+    }
+
+    /// Grants or revokes the driver role by authenticated endpoint key.
+    #[cfg(feature = "share")]
+    pub(crate) fn share_role_endpoint(&mut self, id: PaneId, endpoint: &str, role: Role) {
         for index in 0..self.tabs.len() {
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
@@ -1715,10 +1814,41 @@ impl Shell {
                 continue;
             };
             if let Some(hosting) = pane.hosting.as_mut() {
-                hosting.roster.set_role(name, role);
+                hosting.roster.set_role_endpoint(endpoint, role);
             }
             if let Some(tee) = pane.tee.as_ref() {
-                tee.set_role(name, role);
+                tee.set_role_endpoint(endpoint, role);
+            }
+            return;
+        }
+    }
+
+    /// Runs one moderation operation for the pane's authenticated viewer.
+    #[cfg(feature = "share")]
+    pub(crate) fn share_operation(&mut self, id: PaneId, operation: ShareOperation, endpoint: &str) {
+        match operation {
+            ShareOperation::Grant => self.share_role_endpoint(id, endpoint, Role::Driver),
+            ShareOperation::Revoke => self.share_role_endpoint(id, endpoint, Role::Viewer),
+            ShareOperation::Kick => self.share_moderation(id, endpoint, false),
+            ShareOperation::Ban => self.share_moderation(id, endpoint, true),
+        }
+    }
+
+    #[cfg(feature = "share")]
+    fn share_moderation(&mut self, id: PaneId, endpoint: &str, ban: bool) {
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            let Some(pane) = tab.pane_mut(id) else {
+                continue;
+            };
+            if let Some(tee) = pane.tee.as_ref() {
+                if ban {
+                    tee.ban(endpoint);
+                } else {
+                    tee.kick(endpoint);
+                }
             }
             return;
         }
@@ -1726,7 +1856,7 @@ impl Shell {
 
     /// Dials a ticket in the background; the outcome arrives on the tick.
     #[cfg(feature = "share")]
-    pub(crate) fn attach_join(&mut self, ticket: &str) {
+    pub(crate) fn attach_join(&mut self, ticket: &str, name: &str) {
         if self.attaching {
             return;
         }
@@ -1742,7 +1872,12 @@ impl Shell {
         self.attaching = true;
         self.attach_error = None;
         self.attach_done = false;
-        sharing.attach(ticket, "viewer");
+        let name = if name.trim().is_empty() {
+            winter_share::default_join_name()
+        } else {
+            name.to_string()
+        };
+        sharing.attach(ticket, &name);
     }
 
     /// Drains host and attachment news, and serves keyframes at a boundary.
@@ -1786,11 +1921,24 @@ impl Shell {
                 };
                 while let Some(event) = tee.try_event() {
                     match event {
-                        winter_share::Event::Join { id, name, .. } => {
-                            hosting.roster.joined(&name);
+                        winter_share::Event::Join { id, name, endpoint, .. } => {
+                            hosting.roster.joined_with_endpoint(&name, &endpoint);
                             pane.pending_joins.push(id);
                         }
-                        winter_share::Event::Left { name } => hosting.roster.left(&name),
+                        winter_share::Event::Left { name } => {
+                            let endpoint = hosting
+                                .roster
+                                .people
+                                .iter()
+                                .find(|person| person.name.as_str() == name.as_str() && person.role != Role::Host)
+                                .map(|person| person.endpoint.clone())
+                                .filter(|endpoint| !endpoint.is_empty());
+                            if let Some(endpoint) = endpoint {
+                                hosting.roster.left_endpoint(&endpoint);
+                            } else {
+                                hosting.roster.left(&name);
+                            }
+                        }
                         winter_share::Event::Failed(reason) => hosting.error = Some(reason),
                     }
                 }
@@ -1942,6 +2090,19 @@ impl Shell {
             .is_some_and(|hosting| hosting.ticket.is_some());
         if has_ticket {
             self.copy_ticket(id);
+        }
+    }
+
+    /// Opens or closes the Users panel for the noticed pane.
+    #[cfg(feature = "share")]
+    pub(crate) fn open_notice_users(&mut self) {
+        let Some(id) = self.notice_pane else {
+            return;
+        };
+        if self.users_pane == Some(id) {
+            self.close_users_panel();
+        } else {
+            self.open_users_panel(id);
         }
     }
 
@@ -2127,6 +2288,21 @@ impl Shell {
                     .map(|command| (command.key, command.label)),
             ));
         }
+        #[cfg(feature = "share")]
+        let shared = self.tabs.active().and_then(|tab| tab.focused_pane()).and_then(|pane| {
+            let hosting = pane.hosting.as_ref()?;
+            (hosting.started && !hosting.stopped).then_some((pane.id, hosting))
+        });
+        #[cfg(feature = "share")]
+        if let Some((id, hosting)) = shared {
+            let users = hosting
+                .roster
+                .people
+                .iter()
+                .filter(|person| person.role != Role::Host)
+                .map(|person| (person.name.clone(), person.endpoint.clone()));
+            entries.extend(palette::share_entries(id, users));
+        }
         self.palette.rows(&entries).into_iter().cloned().collect()
     }
 
@@ -2201,6 +2377,16 @@ impl Shell {
             }
             palette::Command::Profile(name) => self.open_profile(&name),
             palette::Command::Extension(key) => self.run_extension(&key),
+            #[cfg(feature = "share")]
+            palette::Command::ShareKick { pane, target } => {
+                self.share_operation(pane, ShareOperation::Kick, &target);
+            }
+            #[cfg(feature = "share")]
+            palette::Command::ShareBan { pane, target } => {
+                self.share_operation(pane, ShareOperation::Ban, &target);
+            }
+            #[cfg(not(feature = "share"))]
+            palette::Command::ShareKick { .. } | palette::Command::ShareBan { .. } => {}
         }
     }
 

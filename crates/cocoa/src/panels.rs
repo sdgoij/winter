@@ -30,7 +30,14 @@ use objc2_foundation::{
 
 use extensions::ui;
 
+#[cfg(feature = "share")]
+use winter::layout::PaneId;
+
 use super::chrome;
+#[cfg(feature = "share")]
+use super::shell::SHARE_USERS_PANEL_ID;
+#[cfg(feature = "share")]
+use super::shell::ShareOperation;
 use super::shell::Shell;
 
 /// The card's padding, in points.
@@ -101,8 +108,37 @@ enum Action {
     List { id: String, value: String },
     /// An extension command, run the way a palette row runs it.
     Command(String),
+    /// A share-panel operation targeting one authenticated viewer.
+    #[cfg(feature = "share")]
+    Share {
+        pane: PaneId,
+        operation: ShareOperation,
+        target: String,
+    },
     /// A link: open the URL the tree names.
     Url(String),
+}
+
+#[cfg(feature = "share")]
+fn share_action(id: &str) -> Option<Action> {
+    let mut parts = id.splitn(4, ':');
+    if parts.next() != Some("share") {
+        return None;
+    }
+    let operation = match parts.next()? {
+        "grant" => ShareOperation::Grant,
+        "revoke" => ShareOperation::Revoke,
+        "kick" => ShareOperation::Kick,
+        "ban" => ShareOperation::Ban,
+        _ => return None,
+    };
+    let pane = PaneId(parts.next()?.parse().ok()?);
+    let target = parts.next()?.to_string();
+    Some(Action::Share {
+        pane,
+        operation,
+        target,
+    })
 }
 
 /// The target every control in a card shares, so one class handles them all.
@@ -172,6 +208,18 @@ define_class!(
                 },
                 Action::Command(key) => {
                     ivars.shell.borrow_mut().run_extension(key);
+                    return;
+                }
+                #[cfg(feature = "share")]
+                Action::Share {
+                    pane,
+                    operation,
+                    target,
+                } => {
+                    ivars
+                        .shell
+                        .borrow_mut()
+                        .share_operation(*pane, *operation, target);
                     return;
                 }
                 Action::Url(url) => {
@@ -447,6 +495,30 @@ impl Build<'_> {
         target
     }
 
+    fn button_action(&self, button: &ui::Button) -> Action {
+        #[cfg(feature = "share")]
+        if self.panel == SHARE_USERS_PANEL_ID
+            && let Some(action) = button.id.as_deref().and_then(share_action)
+        {
+            return action;
+        }
+        match (&button.command, &button.id) {
+            (Some(command), _) => Action::Command(format!("{}:{}", self.extension, command)),
+            (None, Some(id)) => Action::Event {
+                kind: ui::EventKind::Invoke,
+                id: id.clone(),
+                value: None,
+            },
+            // Validation refuses a button with neither; the empty id is
+            // the defensive answer.
+            (None, None) => Action::Event {
+                kind: ui::EventKind::Invoke,
+                id: String::new(),
+                value: None,
+            },
+        }
+    }
+
     fn node(&mut self, node: &ui::Node, available: f64) -> Item {
         match node {
             ui::Node::Stack(stack) => {
@@ -495,21 +567,7 @@ impl Build<'_> {
                 if button.tone != ui::Tone::Normal {
                     view.setContentTintColor(Some(&color(self.colors.tone(button.tone))));
                 }
-                let action = match (&button.command, &button.id) {
-                    (Some(command), _) => Action::Command(format!("{}:{}", self.extension, command)),
-                    (None, Some(id)) => Action::Event {
-                        kind: ui::EventKind::Invoke,
-                        id: id.clone(),
-                        value: None,
-                    },
-                    // Validation refuses a button with neither; the empty id is
-                    // the defensive answer.
-                    (None, None) => Action::Event {
-                        kind: ui::EventKind::Invoke,
-                        id: String::new(),
-                        value: None,
-                    },
-                };
+                let action = self.button_action(button);
                 let target = self.target(action);
                 // SAFETY: the target is retained by the card for as long as the
                 // control, and `activate:` is the method `ActionTarget` defines.
@@ -1008,5 +1066,23 @@ mod tests {
         assert_eq!(first.size, NSSize::new(280.0, 300.0));
         assert_eq!(second.origin, NSPoint::new(0.0, 334.0));
         assert_eq!(second.size, NSSize::new(280.0, 300.0));
+    }
+
+    #[cfg(feature = "share")]
+    #[test]
+    fn share_actions_keep_the_full_endpoint_target() {
+        let action = share_action("share:kick:7:endpoint:with:colon").expect("share action");
+        match action {
+            Action::Share {
+                pane,
+                operation,
+                target,
+            } => {
+                assert_eq!(pane, PaneId(7));
+                assert!(matches!(operation, ShareOperation::Kick));
+                assert_eq!(target, "endpoint:with:colon");
+            }
+            _ => panic!("expected a share action"),
+        }
     }
 }

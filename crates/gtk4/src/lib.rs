@@ -508,6 +508,10 @@ fn activate(app: &Application) {
         #[cfg(feature = "share")]
         share_window: None,
         #[cfg(feature = "share")]
+        share_users: None,
+        #[cfg(feature = "share")]
+        share_palette_signature: String::new(),
+        #[cfg(feature = "share")]
         attach_window: None,
         #[cfg(feature = "share")]
         share_requested: false,
@@ -1725,6 +1729,12 @@ struct Shell {
     /// The open share window, bound to the pane it was opened for.
     #[cfg(feature = "share")]
     share_window: Option<share::ShareWindow>,
+    /// The connected-user side panel, bound to its pane.
+    #[cfg(feature = "share")]
+    share_users: Option<share::UsersPanel>,
+    /// The roster signature last used for the palette's per-user rows.
+    #[cfg(feature = "share")]
+    share_palette_signature: String,
     /// The open attach window.
     #[cfg(feature = "share")]
     attach_window: Option<share::AttachWindow>,
@@ -1835,6 +1845,8 @@ impl Shell {
         {
             self.pump_share();
             self.refresh_share();
+            self.refresh_users();
+            self.refresh_palette_share();
             self.refresh_attach();
             self.refresh_notice();
         }
@@ -2222,6 +2234,20 @@ impl Shell {
                     .map(|command| (command.key, command.label)),
             ));
         }
+        #[cfg(feature = "share")]
+        if let Some(pane) = self.active_shared_pane()
+            && let Some(hosting) = pane.hosting.as_ref()
+        {
+            entries.extend(palette::share_entries(
+                pane.id,
+                hosting
+                    .roster
+                    .people
+                    .iter()
+                    .filter(|person| person.role != winter_share::Role::Host && !person.endpoint.is_empty())
+                    .map(|person| (person.name.clone(), person.endpoint.clone())),
+            ));
+        }
         self.commands.rows(&entries).into_iter().cloned().collect()
     }
 
@@ -2310,6 +2336,14 @@ impl Shell {
             }
             palette::Command::Profile(name) => self.open_profile(Some(&name)),
             palette::Command::Extension(key) => self.run_extension(&key),
+            #[cfg(feature = "share")]
+            palette::Command::ShareKick { pane, target } => self.share_kick(pane, &target),
+            #[cfg(feature = "share")]
+            palette::Command::ShareBan { pane, target } => self.share_ban(pane, &target),
+            #[cfg(not(feature = "share"))]
+            palette::Command::ShareKick { .. } => {}
+            #[cfg(not(feature = "share"))]
+            palette::Command::ShareBan { .. } => {}
         }
     }
 

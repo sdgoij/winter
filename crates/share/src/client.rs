@@ -47,6 +47,19 @@ impl Client {
     pub async fn join_on(reach: Reach, ticket: &str, name: &str) -> Result<Client, Error> {
         let ticket = Ticket::decode(ticket)?;
         let endpoint = crate::node::bind(reach).await?;
+        Self::join_with_endpoint(endpoint, ticket, name).await
+    }
+
+    /// Dials `ticket` using an already bound endpoint.
+    ///
+    /// Keeping the same endpoint lets a banned identity attempt to rejoin and
+    /// verifies that the host refuses it for the current session.
+    pub async fn join_on_endpoint(endpoint: Endpoint, ticket: &str, name: &str) -> Result<Client, Error> {
+        let ticket = Ticket::decode(ticket)?;
+        Self::join_with_endpoint(endpoint, ticket, name).await
+    }
+
+    async fn join_with_endpoint(endpoint: Endpoint, ticket: Ticket, name: &str) -> Result<Client, Error> {
         let connection = endpoint
             .connect(ticket.endpoint(), &protocol::alpn())
             .await
@@ -100,7 +113,7 @@ impl Client {
         tokio::spawn(read_control(
             connection.clone(),
             events,
-            canonical.clone(),
+            endpoint.id().to_string(),
             Arc::clone(&writable),
         ));
         tokio::spawn(write_input(connection, input_rx));
@@ -231,7 +244,7 @@ async fn read_output(
 async fn read_control(
     connection: IrohConnection,
     events: mpsc::UnboundedSender<ClientEvent>,
-    name: String,
+    endpoint: String,
     writable: Arc<AtomicBool>,
 ) {
     loop {
@@ -243,7 +256,7 @@ async fn read_control(
             Ok(ServerMessage::Roster { people }) => {
                 let driver = people
                     .iter()
-                    .any(|person| person.name == name && person.role == Role::Driver);
+                    .any(|person| person.endpoint == endpoint && person.role == Role::Driver);
                 writable.store(driver, Ordering::Relaxed);
                 if events.send(ClientEvent::Roster(people)).is_err() {
                     break;
@@ -258,6 +271,7 @@ async fn read_control(
                 writable.store(false, Ordering::Relaxed);
                 let _ = events.send(ClientEvent::Notice(reason));
                 let _ = events.send(ClientEvent::Disconnected);
+                connection.close(0u8.into(), b"bye");
                 break;
             }
             Ok(ServerMessage::Error { message }) => {
