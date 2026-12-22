@@ -172,8 +172,9 @@ tests pass.
   primitives; `server`'s two pty backends carry a module-level
   `#[allow(unsafe_code)]` with a `SAFETY:` note per call (ADR 016);
   `winter`'s `sound` sink does the same for `Beep` (ADR 033); `napi`'s crate
-  root declares one for the FFI glue `napi-derive` generates (ADR 084); the
-  `winui`
+  root declares one for the FFI glue `napi-derive` generates (ADR 084);
+  `crates/mobile`'s JNI module declares one for the Android FFI boundary with
+  `SAFETY:` notes per call (ADR 123); the `winui`
   shell's `surface`, `gpu`, `font`, `wheel`, `icon`, `profile_icon` and
   `shell_exec` modules do for Direct2D and DirectWrite, the wheel hook, the
   window icon, a program's icon and an extension's URL (ADRs 041, 047, 058, 063,

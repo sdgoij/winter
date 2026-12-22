@@ -6,7 +6,7 @@ use winter::{
 };
 
 /// A colour without Winter's packed representation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum Color {
     Default,
     Index16(u8),
@@ -15,7 +15,7 @@ pub enum Color {
 }
 
 /// The table slots for the host's colour aliases.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ColorAliases {
     pub default_foreground: usize,
     pub default_background: usize,
@@ -24,14 +24,14 @@ pub struct ColorAliases {
 }
 
 /// A copied colour table, including unset slots and alias targets.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ColorTableDto {
     pub entries: Vec<Option<Color>>,
     pub aliases: ColorAliases,
 }
 
 /// An underline style without Winter's bit representation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum UnderlineStyle {
     NoUnderline,
     SinglyUnderlined,
@@ -42,7 +42,7 @@ pub enum UnderlineStyle {
 }
 
 /// The visual attributes shared by every cell in a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Attribute {
     pub foreground: Color,
     pub background: Color,
@@ -63,14 +63,14 @@ pub struct Attribute {
 }
 
 /// A cell in document coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Cell {
     pub column: i32,
     pub row: i32,
 }
 
 /// A text run and its explicit hyperlink.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Run {
     pub column: i32,
     pub cells: i32,
@@ -80,7 +80,7 @@ pub struct Run {
 }
 
 /// One visible row, with its document row for selection projection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Row {
     pub document_row: i32,
     pub runs: Vec<Run>,
@@ -88,14 +88,14 @@ pub struct Row {
 }
 
 /// A prompt mark used by the host's scrollbar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Mark {
     pub row: i32,
     pub error: bool,
 }
 
 /// The cursor shape without Winter's raw representation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum CursorShape {
     Legacy,
     VerticalBar,
@@ -106,7 +106,7 @@ pub enum CursorShape {
 }
 
 /// Cursor state at the snapshot's scroll position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Cursor {
     pub column: i32,
     pub row: i32,
@@ -117,7 +117,7 @@ pub struct Cursor {
 }
 
 /// A selection in document cells, separate from the visible rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Selection {
     pub anchor: Cell,
     pub end: Cell,
@@ -128,7 +128,7 @@ pub struct Selection {
 ///
 /// `top` and every row's `document_row` are document coordinates. A selection
 /// uses the same coordinates; subtract `top` to project it onto screen rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Snapshot {
     pub width: i32,
     pub height: i32,
@@ -144,7 +144,7 @@ pub struct Snapshot {
 }
 
 /// A terminal event without Winter's event type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum Event {
     Bell,
     Notification { title: String, body: String },
@@ -157,7 +157,7 @@ pub enum Event {
 }
 
 /// A scroll destination.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum Scroll {
     To(i32),
     Top,
@@ -165,7 +165,7 @@ pub enum Scroll {
 }
 
 /// The current scroll position and available history.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ScrollState {
     pub scroll: i32,
     pub max: i32,

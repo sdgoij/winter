@@ -11,6 +11,10 @@ mod handle;
 mod input;
 mod owner;
 
+// Android JNI glue has its own named exemption; this is not the Node addon's.
+#[allow(unsafe_code)]
+mod jni;
+
 #[cfg(test)]
 mod tests;
 
@@ -21,3 +25,4 @@ pub use dto::{
 pub use error::HandleError;
 pub use handle::TerminalHandle;
 pub use input::{InputEvent, Key, KeyEvent, Modifiers};
+pub use jni::{JniError, create_handle, register_connection};
