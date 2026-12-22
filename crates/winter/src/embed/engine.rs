@@ -9,9 +9,11 @@
 //! a shell measures a face because it draws glyphs, while an editor panel
 //! already has a text stack and only needs the cells.
 
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use term::input::MouseEvent;
+use types::color_table::ColorTable;
 
 use crate::grid;
 use crate::input;
@@ -208,6 +210,14 @@ impl Engine {
     /// The grid size in cells.
     pub fn size(&self) -> (i32, i32) {
         self.size
+    }
+
+    /// The palette hosts use to resolve terminal colours.
+    ///
+    /// This is the terminal's shared table: host changes and OSC updates are
+    /// visible through every handle.
+    pub fn color_table(&self) -> Arc<Mutex<ColorTable>> {
+        self.control.color_table()
     }
 
     /// The visible screen, history and cursor, at the current scroll.
@@ -767,6 +777,8 @@ mod tests {
     use std::time::Instant;
 
     use crate::term_connection::Queue;
+    use types::color_table::ColorAlias;
+    use types::text_color::TextColor;
 
     use super::*;
 
@@ -787,6 +799,44 @@ mod tests {
     fn an_engine_can_cross_threads() {
         fn assert_send<T: Send>() {}
         assert_send::<Engine>();
+    }
+
+    #[test]
+    fn a_host_can_read_the_current_engine_palette() {
+        let (engine, _queue) = engine(4, 2);
+        let palette = engine.color_table();
+        {
+            let mut table = palette.lock().expect("lock");
+            let index = table.alias_index(ColorAlias::DefaultBackground);
+            table.set(index, TextColor::from_colorref(0x0000_00FF));
+        }
+
+        let current = engine.color_table();
+        let table = current.lock().expect("lock");
+        let index = table.alias_index(ColorAlias::DefaultBackground);
+        assert_eq!(table.get(index), Some(TextColor::rgb(255, 0, 0)));
+    }
+
+    #[test]
+    fn osc_color_updates_remain_visible_through_the_engine_palette() {
+        let (mut engine, queue) = engine(4, 2);
+        let palette = engine.color_table();
+        queue
+            .feed(b"\x1b]4;1;rgb:ffff/0000/0000\x1b\\\x1b]10;rgb:0000/ffff/0000\x1b\\\x1b]11;rgb:0000/0000/ffff\x1b\\");
+        assert!(engine.pump());
+
+        let table = palette.lock().expect("lock");
+        assert_eq!(table.get(1), Some(TextColor::rgb(255, 0, 0)));
+        let foreground = table.alias_index(ColorAlias::DefaultForeground);
+        let background = table.alias_index(ColorAlias::DefaultBackground);
+        assert_eq!(table.get(foreground), Some(TextColor::rgb(0, 255, 0)));
+        assert_eq!(table.get(background), Some(TextColor::rgb(0, 0, 255)));
+        assert_eq!(TextColor::new().get_color(&table, foreground, false), 0x0000_FF00);
+        assert_eq!(TextColor::index256(1).get_color(&table, foreground, false), 0x0000_00FF);
+        assert_eq!(
+            TextColor::rgb(1, 2, 3).get_color(&table, foreground, false),
+            0x0003_0201
+        );
     }
 
     #[test]
