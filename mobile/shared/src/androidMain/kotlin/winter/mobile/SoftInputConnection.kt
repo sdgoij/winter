@@ -7,7 +7,22 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.widget.TextView
 
-class SoftInputConnection(handle: Long, targetView: View) : BaseInputConnection(targetView, true) {
+interface TerminalInputBackend {
+    fun input(handle: Long, text: String): Int
+    fun dispatchKey(handle: Long, event: KeyEvent): Int
+}
+
+object TerminalNativeInputBackend : TerminalInputBackend {
+    override fun input(handle: Long, text: String): Int = Terminal.input(handle, text)
+
+    override fun dispatchKey(handle: Long, event: KeyEvent): Int = Terminal.dispatchKey(handle, event)
+}
+
+class SoftInputConnection(
+    handle: Long,
+    targetView: View,
+    private val backend: TerminalInputBackend = TerminalNativeInputBackend,
+) : BaseInputConnection(targetView, true) {
     private val handle = handle
 
     init {
@@ -16,7 +31,7 @@ class SoftInputConnection(handle: Long, targetView: View) : BaseInputConnection(
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         if (text == null) return false
-        return Terminal.input(handle, text.toString()) == 0
+        return backend.input(handle, text.toString()) == 0
     }
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
@@ -28,7 +43,7 @@ class SoftInputConnection(handle: Long, targetView: View) : BaseInputConnection(
     }
 
     override fun sendKeyEvent(event: KeyEvent?): Boolean {
-        return event != null && Terminal.dispatchKey(handle, event) == 0
+        return event != null && backend.dispatchKey(handle, event) == 0
     }
 
     override fun performEditorAction(action: Int): Boolean {
