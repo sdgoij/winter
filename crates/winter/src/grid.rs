@@ -23,6 +23,23 @@ pub struct RunSnapshot {
     pub hyperlink: Option<String>,
 }
 
+/// An owned image band in a visible row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageBandSnapshot {
+    /// Pixels per cell column and per cell row.
+    pub cell_size: (i32, i32),
+    /// The first covered cell column.
+    pub column_begin: i32,
+    /// One past the last covered cell column.
+    pub column_end: i32,
+    /// Pixels per row of the buffer.
+    pub pixel_width: i32,
+    /// Row-major pixels, `0xAARRGGBB`; zero is transparent.
+    pub pixels: Vec<u32>,
+    /// The revision this band was last marked with.
+    pub revision: u64,
+}
+
 /// One screen row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowSnapshot {
@@ -30,6 +47,8 @@ pub struct RowSnapshot {
     pub runs: Vec<RunSnapshot>,
     /// Whether the row continues on the next one.
     pub wrapped: bool,
+    /// The row's image band, if it has pixels to draw.
+    pub image: Option<ImageBandSnapshot>,
 }
 
 /// A shell-integration mark the scrollbar draws.
@@ -92,6 +111,7 @@ pub fn snapshot_at(buffer: &TextBuffer, scroll: i32) -> Screen {
                 || RowSnapshot {
                     runs: Vec::new(),
                     wrapped: false,
+                    image: None,
                 },
                 |line| row_snapshot(buffer, line, width),
             )
@@ -167,9 +187,22 @@ fn row_snapshot(buffer: &TextBuffer, line: &Row, width: i32) -> RowSnapshot {
         })
         .collect();
 
+    let image = line
+        .image_slice()
+        .filter(|image| !image.is_empty())
+        .map(|image| ImageBandSnapshot {
+            cell_size: image.cell_size(),
+            column_begin: image.column_begin(),
+            column_end: image.column_end(),
+            pixel_width: image.pixel_width(),
+            pixels: image.pixels().to_vec(),
+            revision: image.revision(),
+        });
+
     RowSnapshot {
         runs,
         wrapped: line.is_wrap(),
+        image,
     }
 }
 
@@ -195,6 +228,40 @@ mod tests {
         let row = &screen.rows[0];
         assert!(row.wrapped);
         assert_eq!(row.runs[0].hyperlink.as_deref(), Some("https://example.com"));
+    }
+
+    #[test]
+    fn a_snapshot_copies_an_image_band_and_preserves_text_runs() {
+        let mut buffer = TextBuffer::with_dimensions(4, 1, 0);
+        buffer.write_string("hi");
+        let mut image = buffer::ImageSlice::new((2, 1));
+        image.mutable_pixels(0, 2).copy_from_slice(&[1, 2, 3, 4]);
+        let source = image.clone();
+        {
+            let row = buffer.get_row_at_screen_line_mut(0).expect("row");
+            row.set_image_slice(Some(image));
+        }
+
+        let screen = snapshot(&buffer);
+        let band = screen.rows[0].image.as_ref().expect("image band");
+        assert_eq!(band.cell_size, source.cell_size());
+        assert_eq!(band.column_begin, source.column_begin());
+        assert_eq!(band.column_end, source.column_end());
+        assert_eq!(band.pixel_width, source.pixel_width());
+        assert_eq!(band.pixels.as_slice(), source.pixels());
+        assert_eq!(band.revision, source.revision());
+        assert_eq!(screen.rows[0].runs[0].text, "hi  ");
+    }
+
+    #[test]
+    fn an_empty_image_band_is_omitted_from_the_snapshot() {
+        let mut buffer = TextBuffer::with_dimensions(4, 1, 0);
+        {
+            let row = buffer.get_row_at_screen_line_mut(0).expect("row");
+            row.set_image_slice(Some(buffer::ImageSlice::new((1, 1))));
+        }
+
+        assert!(snapshot(&buffer).rows[0].image.is_none());
     }
 
     #[test]

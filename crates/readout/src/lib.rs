@@ -100,14 +100,17 @@ mod tests {
                 RowSnapshot {
                     runs: vec![run("one")],
                     wrapped: true,
+                    image: None,
                 },
                 RowSnapshot {
                     runs: vec![run("two")],
                     wrapped: false,
+                    image: None,
                 },
                 RowSnapshot {
                     runs: vec![run("three")],
                     wrapped: false,
+                    image: None,
                 },
             ],
             ..Screen::default()
