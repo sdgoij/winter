@@ -5,6 +5,9 @@
 //! pointer. The host-side [`register_connection`] function supplies the
 //! connection token; the `android-pty` feature adds a PTY-backed export.
 //!
+//! JNI escapes underscores in native method names as `_1`; export identifiers
+//! use that escaped form so Kotlin lookup resolves.
+//!
 //! `unsafe` is confined to this module's JNI edge. Every raw call has a
 //! `SAFETY:` note, and every exported entry point goes through [`ffi_entry`]
 //! so a Rust panic becomes a Java error instead of crossing the FFI boundary.
@@ -348,7 +351,7 @@ pub extern "system" fn Java_winter_mobile_Terminal_create<'local>(
 /// Zero is returned after an error.
 #[cfg(feature = "android-pty")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_winter_mobile_Terminal_create_pty<'local>(
+pub extern "system" fn Java_winter_mobile_Terminal_create_1pty<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     program: JString<'local>,
@@ -447,7 +450,7 @@ pub extern "system" fn Java_winter_mobile_Terminal_selection<'local>(
 /// Kotlin signature: `set_selection(long handle, String selection): int`.
 /// The JSON copy is a selection DTO or `null`; zero is returned on success.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_winter_mobile_Terminal_set_selection<'local>(
+pub extern "system" fn Java_winter_mobile_Terminal_set_1selection<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -462,7 +465,7 @@ pub extern "system" fn Java_winter_mobile_Terminal_set_selection<'local>(
 /// Kotlin signature: `clear_selection(long handle): int`.
 /// Zero is returned on success; errors are thrown and return -1.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_winter_mobile_Terminal_clear_selection<'local>(
+pub extern "system" fn Java_winter_mobile_Terminal_clear_1selection<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -475,7 +478,7 @@ pub extern "system" fn Java_winter_mobile_Terminal_clear_selection<'local>(
 /// Kotlin signature: `select_all(long handle): int`.
 /// Zero is returned on success; errors are thrown and return -1.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_winter_mobile_Terminal_select_all<'local>(
+pub extern "system" fn Java_winter_mobile_Terminal_select_1all<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -488,7 +491,7 @@ pub extern "system" fn Java_winter_mobile_Terminal_select_all<'local>(
 /// Kotlin signature: `selection_text(long handle): String`.
 /// The selected text is returned, or Java null when there is no selection.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_winter_mobile_Terminal_selection_text<'local>(
+pub extern "system" fn Java_winter_mobile_Terminal_selection_1text<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -518,7 +521,7 @@ pub extern "system" fn Java_winter_mobile_Terminal_scroll<'local>(
 /// Kotlin signature: `scroll_state(long handle): String`.
 /// The current scroll state is returned as a JSON copy.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_winter_mobile_Terminal_scroll_state<'local>(
+pub extern "system" fn Java_winter_mobile_Terminal_scroll_1state<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -580,7 +583,7 @@ pub extern "system" fn Java_winter_mobile_Terminal_drag<'local>(
 /// Kotlin signature: `drag_scroll(long handle, int outside): String`.
 /// The resulting scroll state is returned as a JSON copy.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_winter_mobile_Terminal_drag_scroll<'local>(
+pub extern "system" fn Java_winter_mobile_Terminal_drag_1scroll<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -642,7 +645,7 @@ pub extern "system" fn Java_winter_mobile_Terminal_snapshot<'local>(
 /// Kotlin signature: `color_table(long handle): String`.
 /// The JSON copy contains the neutral colour table DTO; null is returned on error.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_winter_mobile_Terminal_color_table<'local>(
+pub extern "system" fn Java_winter_mobile_Terminal_color_1table<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
