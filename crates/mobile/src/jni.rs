@@ -3,7 +3,7 @@
 //! Kotlin sees integer connection/terminal tokens, Java strings and byte arrays,
 //! and JSON copies of the neutral DTOs. It never sees a Winter type or a raw
 //! pointer. The host-side [`register_connection`] function supplies the
-//! connection token; no Android PTY backend is implemented here.
+//! connection token; the `android-pty` feature adds a PTY-backed export.
 //!
 //! `unsafe` is confined to this module's JNI edge. Every raw call has a
 //! `SAFETY:` note, and every exported entry point goes through [`ffi_entry`]
@@ -19,6 +19,8 @@ use std::time::Instant;
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jchar, jint, jlong, jsize, jstring};
+#[cfg(feature = "android-pty")]
+use winter::session::{PtyCommand, PtySize, Session};
 use winter::term_connection::Connection;
 
 use crate::{
@@ -339,6 +341,30 @@ pub extern "system" fn Java_winter_mobile_Terminal_create<'local>(
     connection: jlong,
 ) -> jlong {
     ffi_entry(&mut env, 0, |_| create_from_connection(connection, columns, rows))
+}
+
+/// Kotlin signature: `create_pty(String program, int columns, int rows): long`.
+/// The host supplies the executable; no shell path or arguments are added.
+/// Zero is returned after an error.
+#[cfg(feature = "android-pty")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_winter_mobile_Terminal_create_pty<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    program: JString<'local>,
+    columns: jint,
+    rows: jint,
+) -> jlong {
+    ffi_entry(&mut env, 0, |env| {
+        let program = java_string_to_rust(env, &program)?;
+        let command = PtyCommand::new(program);
+        let size = PtySize::new(
+            columns.clamp(1, i32::from(u16::MAX)) as u16,
+            rows.clamp(1, i32::from(u16::MAX)) as u16,
+        );
+        let session = Session::spawn(&command, size).map_err(|error| JniError::Io(error.to_string()))?;
+        create_handle(Box::new(session), columns, rows)
+    })
 }
 
 /// Kotlin signature: `input(long handle, String text): int`.
