@@ -23,6 +23,31 @@ an Android PTY spike, not a host-fed `Queue` disguised as a shell.
   Compose Multiplatform, `cargo-ndk`, NDK and helper requirements. Do not treat
   those settings as verified from this repository.
 
+## Implementation status at `279ad23`
+
+The current history contains the following implemented chunks. These notes
+describe source/compile-scope work only; they do not establish Android runtime
+success.
+
+- Neutral Rust/JNI boundary: `42c4fab`, `e0743ed`, `0242552`.
+- KMP/Compose skeleton and renderer: `0ef7f13`, `4b3787c`, `40ccea5`, `1d433b7`.
+- Input/touch/lifecycle: `825d004`, `ea3f737`, `3a018b6`, `d735d83`, `ef2a5ca`,
+  `778235c`.
+- Image-band snapshots and Compose rendering: `19e197e`, `456c1ea`, `ea47814`.
+- Android packaging/CI: `9c346c3`.
+- Opt-in Android PTY compile entry point: `4d12313`, `d8f86bf`, `49e0589`.
+- Activity/session wiring: `1860a53`, `279ad23`.
+
+### Remaining Android validation
+
+No Android device is attached. The following device/emulator checks remain
+unresolved:
+
+- JNI loading.
+- IME/touch input and touch-to-cell behavior.
+- PTY spawn, output, resize, exit and close.
+- Rotation without respawning the terminal session.
+
 ## Milestones
 
 ### 1. Embedding readiness and ADR decisions
