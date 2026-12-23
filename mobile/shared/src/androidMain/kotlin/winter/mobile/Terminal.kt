@@ -14,5 +14,17 @@ class Terminal private constructor() {
 
         @JvmStatic
         external fun input(handle: Long, text: String): Int
+
+        @JvmStatic
+        external fun press(handle: Long, column: Int, row: Int): Int
+
+        @JvmStatic
+        external fun drag(handle: Long, column: Int, row: Int): Int
+
+        @JvmStatic
+        external fun drag_scroll(handle: Long, outside: Int): String?
+
+        @JvmStatic
+        external fun mouse(handle: Long, event: String): Boolean
     }
 }
