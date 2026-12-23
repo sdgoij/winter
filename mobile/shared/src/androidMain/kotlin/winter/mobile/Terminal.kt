@@ -26,5 +26,8 @@ class Terminal private constructor() {
 
         @JvmStatic
         external fun mouse(handle: Long, event: String): Boolean
+
+        @JvmStatic
+        external fun close(handle: Long): String?
     }
 }
