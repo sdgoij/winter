@@ -65,11 +65,9 @@ impl Engine {
         scrollback_height: i32,
     ) -> Self {
         let mut control = Control::new_with_scrollback(connection, (columns, rows), scrollback_height);
-        // The snapshot carries cells, not image bands, so a host cannot paint
-        // what the kitty or sixel graphics protocols would deliver. Ignore them,
-        // including their capability queries, and let the client fall back to
-        // characters (ADR 095). `Surface` turns them back on because its renderer
-        // can paint.
+        // By default, a renderer-free engine declines kitty and sixel graphics,
+        // including their capability queries, so clients fall back to characters.
+        // Hosts whose snapshots carry image bands can opt in below.
         control.set_graphics_supported(false);
         Self {
             control,
@@ -79,6 +77,14 @@ impl Engine {
             gesture: None,
             vi_cursor: None,
         }
+    }
+
+    /// Enables kitty and sixel graphics for a host that can paint image bands.
+    ///
+    /// The default remains graphics-free so hosts without image-band snapshots
+    /// keep the character fallback. This opt-in includes capability queries.
+    pub fn enable_graphics(&mut self) {
+        self.control.set_graphics_supported(true);
     }
 
     /// Moves whatever the connection has produced into the terminal.
@@ -789,6 +795,12 @@ mod tests {
         (engine, queue)
     }
 
+    fn engine_with_graphics(columns: i32, rows: i32) -> (Engine, Queue) {
+        let (mut engine, queue) = engine(columns, rows);
+        engine.enable_graphics();
+        (engine, queue)
+    }
+
     fn engine_with_output(columns: i32, rows: i32, output: &[u8]) -> (Engine, Queue) {
         let (mut engine, queue) = engine(columns, rows);
         queue.feed(output);
@@ -1417,6 +1429,38 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_with_graphics_advertises_and_answers_sixel() {
+        let (mut engine, queue) = engine_with_graphics(40, 10);
+        queue.feed(b"\x1b[c\x1b[?1;1S");
+        assert!(engine.pump());
+
+        let written = String::from_utf8_lossy(&queue.written()).into_owned();
+        assert!(written.contains("\x1b[?61;4;6;"), "written: {written:?}");
+        assert!(written.contains("\x1b[?1;0;256S"), "written: {written:?}");
+    }
+
+    #[test]
+    fn an_engine_with_graphics_accepts_sixel_and_exposes_an_image_band() {
+        let (mut engine, queue) = engine_with_graphics(4, 2);
+        queue.feed(b"\x1bP0;0;0q#1;2;0;100;0~\x1b\\");
+        assert!(engine.pump());
+
+        let screen = engine.snapshot();
+        assert!(screen.rows[0].image.is_some(), "the sixel image reaches the snapshot");
+    }
+
+    #[test]
+    fn an_engine_with_graphics_answers_the_kitty_support_query() {
+        let (mut engine, queue) = engine_with_graphics(40, 10);
+        queue.feed(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
+        assert!(engine.pump());
+
+        let written = String::from_utf8_lossy(&queue.written()).into_owned();
+        assert!(written.contains("\x1b_Gi=31;OK\x1b\\"), "written: {written:?}");
+        assert!(written.contains("\x1b[?61;4;6;"), "written: {written:?}");
+    }
+
+    #[test]
     fn an_engine_does_not_advertise_or_answer_sixel() {
         let (mut engine, queue) = engine(40, 10);
         queue.feed(b"\x1b[c\x1b[?1;1S");
@@ -1440,10 +1484,9 @@ mod tests {
 
     #[test]
     fn an_engine_does_not_answer_the_kitty_support_query() {
-        // The snapshot carries cells, not image bands, so an engine cannot paint
-        // what the protocol delivers. A client keys on the support reply before
-        // the device attributes, so the query must go unanswered and it must fall
-        // back to characters (ADR 095).
+        // The default remains graphics-free for hosts without image bands. A
+        // client keys on the support reply before the device attributes, so the
+        // query must go unanswered and it must fall back to characters.
         let (mut engine, queue) = engine(40, 10);
         queue.feed(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
         assert!(engine.pump());

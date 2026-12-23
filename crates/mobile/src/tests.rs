@@ -59,6 +59,16 @@ fn creation_starts_a_grid_and_the_handle_can_cross_threads() {
 }
 
 #[test]
+fn mobile_owner_answers_graphics_queries_because_it_has_image_bands() {
+    let (handle, queue) = create(40, 10);
+    queue.feed(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
+    handle.snapshot().expect("snapshot");
+
+    let written = String::from_utf8_lossy(&queue.written()).into_owned();
+    assert!(written.contains("\x1b_Gi=31;OK\x1b\\"), "written: {written:?}");
+}
+
+#[test]
 fn snapshot_pumps_output_and_copies_selection_separately() {
     let (handle, queue) = create(4, 2);
     queue.feed(b"hi");

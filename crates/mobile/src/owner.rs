@@ -162,6 +162,7 @@ impl Owner {
             .name("winter-mobile-engine".to_owned())
             .spawn(move || {
                 let mut engine = Engine::new(Box::new(shared), columns, rows);
+                engine.enable_graphics();
                 let mut focused = false;
                 let mut sides = winter_input::ModifierSides::default();
                 let mut pending = None;
