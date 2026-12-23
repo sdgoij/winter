@@ -17,6 +17,9 @@ class Terminal private constructor() {
         external fun create(columns: Int, rows: Int, connection: Long): Long
 
         @JvmStatic
+        external fun create_pty(program: String, columns: Int, rows: Int): Long
+
+        @JvmStatic
         external fun input(handle: Long, text: String): Int
 
         @JvmStatic

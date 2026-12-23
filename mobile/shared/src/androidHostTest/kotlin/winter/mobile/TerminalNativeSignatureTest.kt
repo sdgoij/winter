@@ -82,6 +82,15 @@ class TerminalNativeSignatureTest {
         assertSignature("close", listOf(java.lang.Long.TYPE), String::class.java)
     }
 
+    @Test
+    fun createPtyMatchesRustJvmSignature() {
+        assertSignature(
+            "create_pty",
+            listOf(String::class.java, java.lang.Integer.TYPE, java.lang.Integer.TYPE),
+            java.lang.Long.TYPE,
+        )
+    }
+
     private fun assertSignature(
         name: String,
         parameters: List<Class<*>>,
