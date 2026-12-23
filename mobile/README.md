@@ -15,8 +15,8 @@ catalog is at
 - Android NDK r30. Set `ANDROID_NDK_HOME` to its root.
 - Set `ANDROID_HOME` to the SDK root, not its parent directory. On this host the
   SDK root is `C:\Users\T\AppData\Local\Android\Sdk`.
-- `cargo-ndk`, with the `aarch64-linux-android` and `x86_64-linux-android` Rust
-  targets. See <https://github.com/bbqsrc/cargo-ndk>.
+- `cargo-ndk` 4.1.2, with the `aarch64-linux-android` and
+  `x86_64-linux-android` Rust targets. See <https://github.com/bbqsrc/cargo-ndk>.
 - The NDK's `llvm-strip` for the strip helper. The helper selects
   `windows-x86_64`, `darwin-x86_64` or `linux-x86_64` under
   `toolchains/llvm/prebuilt` and requires `ANDROID_NDK_HOME`.
@@ -35,8 +35,8 @@ From `mobile`:
 ./gradlew :androidApp:assembleDebug
 ```
 
-To regenerate `libwinter_mobile.so` for `arm64-v8a` and `x86_64`, then strip and
-package it:
+To regenerate `libwinter_mobile.so` for `arm64-v8a` and `x86_64` with the opt-in
+`android-pty` feature, then strip and package it:
 
 ```sh
 ./gradlew :androidApp:assembleDebug -Pnative
@@ -46,10 +46,30 @@ The equivalent manual commands from the repository root are:
 
 ```sh
 cargo ndk --platform 26 -t arm64-v8a -t x86_64 \
-  -o mobile/androidApp/src/main/jniLibs build --release -p winter-mobile
+  -o mobile/androidApp/src/main/jniLibs \
+  build --release -p winter-mobile --features android-pty
 sh mobile/scripts/strip-android.sh
+cd mobile && ./gradlew :androidApp:assembleDebug
 ```
 
 Without `-Pnative`, Gradle uses the libraries already in
-`androidApp/src/main/jniLibs`. Generated Gradle/Kotlin state, module `build`
-outputs, `jniLibs` and generated binding output are ignored by `mobile/.gitignore`.
+`androidApp/src/main/jniLibs`.
+
+## CI and generated artifacts
+
+The Android CI job uses the hosted runner's SDK (`ANDROID_HOME`) and selects its
+NDK r30 through `ANDROID_NDK_LATEST_HOME` before running the strip helper. It
+runs the same `cargo ndk`, strip, and `assembleDebug` sequence above. It only
+checks compilation and APK packaging; it does not start an emulator or device.
+
+Generated Gradle/Kotlin state, module `build` outputs, `jniLibs` and generated
+binding output are ignored by `mobile/.gitignore`. The generated `.so` files and
+APK are build outputs, not tracked source; do not edit them as part of this
+packaging change.
+
+## Remaining device validation
+
+No Android device or emulator is attached for this validation. The remaining checks
+are JNI library loading, IME/touch input, and PTY spawn, output, resize, exit and
+close on a real device or emulator. Compilation and packaging do not establish
+runtime PTY support.

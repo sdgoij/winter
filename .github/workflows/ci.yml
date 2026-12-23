@@ -78,6 +78,39 @@ jobs:
           rustup target add "$target"
           cargo check -p app --features share --target "$target"
 
+  # Android packaging is a compile/package gate only. The hosted runner already
+  # provides the SDK and NDK r30; no emulator or device test is started here.
+  android:
+    name: Android packaging
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "tem"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+      - name: Add the Android Rust targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Select the Android NDK r30
+        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - name: Build the Android PTY libraries
+        run: |
+          cargo ndk --platform 26 -t arm64-v8a -t x86_64 \
+            -o mobile/androidApp/src/main/jniLibs \
+            build --release -p winter-mobile --features android-pty
+      - name: Strip the Android libraries
+        run: sh mobile/scripts/strip-android.sh
+      - name: Assemble the debug APK
+        working-directory: mobile
+        run: ./gradlew :androidApp:assembleDebug
+
   # The gate leaves out the `#[ignore]`d cases: they read the host's fonts and
   # are slow, which is the wrong trade for every contributor's `just gate`.
   # They still have to pass somewhere, so they get a job of their own, in the

@@ -20,6 +20,7 @@ val cargoNdk = tasks.register<Exec>("cargoNdk") {
             "-t", "arm64-v8a", "-t", "x86_64",
             "-o", "mobile/androidApp/src/main/jniLibs",
             "build", "--release", "-p", "winter-mobile",
+            "--features", "android-pty",
         ),
     )
 }
