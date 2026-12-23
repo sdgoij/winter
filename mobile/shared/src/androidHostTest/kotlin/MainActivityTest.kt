@@ -2,7 +2,9 @@ package com.github.sdgoij.winter
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class MainActivityTest {
     @Test
@@ -44,5 +46,13 @@ class MainActivityTest {
 
         assertEquals(TerminalSessionRequest("host-program", 80, 24), validation.request)
         assertNull(validation.errorMessage)
+    }
+
+    @Test
+    fun onlyMappedKeysAreTerminalKeys() {
+        // Android KEYCODE_BACK, KEYCODE_SPACE, and KEYCODE_A respectively.
+        assertFalse(isTerminalKey(keyCode = 4, unicodeChar = 0))
+        assertTrue(isTerminalKey(keyCode = 62, unicodeChar = 0))
+        assertTrue(isTerminalKey(keyCode = 29, unicodeChar = 'a'.code))
     }
 }

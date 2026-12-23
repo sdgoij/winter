@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 fun App(
     controller: TerminalController? = null,
     errorMessage: String? = null,
+    touchInputFactory: ((CellMetrics, GridDimensions) -> TerminalTouchInput?)? = null,
 ) {
     MaterialTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
@@ -19,7 +20,7 @@ fun App(
                 Text(errorMessage, modifier = Modifier.fillMaxSize())
             } else {
                 val terminalController = controller ?: remember { fixtureTerminalController() }
-                TerminalRenderer(terminalController, Modifier.fillMaxSize())
+                TerminalRenderer(terminalController, Modifier.fillMaxSize(), touchInputFactory)
             }
         }
     }

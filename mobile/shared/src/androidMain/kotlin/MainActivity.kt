@@ -1,10 +1,16 @@
 package com.github.sdgoij.winter
 
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.ViewModel
+import winter.mobile.TerminalInputView
 import winter.mobile.TerminalNativeSessionBackend
 import winter.mobile.TerminalSession
 import winter.mobile.TerminalSessionBackend
@@ -49,6 +55,7 @@ internal fun validateTerminalIntent(
 
 class MainActivity : ComponentActivity() {
     private val sessionViewModel: TerminalSessionViewModel by viewModels()
+    private var terminalSession: TerminalSession? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,7 +76,39 @@ class MainActivity : ComponentActivity() {
             request.columns,
             request.rows,
         )
-        setContent { App(controller = session.controller) }
+        terminalSession = session
+        setContent {
+            Box(modifier = Modifier.fillMaxSize()) {
+                App(
+                    controller = session.controller,
+                    touchInputFactory = { cell, grid -> session.touchInputAdapter(cell, grid) },
+                )
+                AndroidView(
+                    factory = { context ->
+                        TerminalInputView(context, session).apply {
+                            setOnTouchListener { view, _ ->
+                                view.requestFocus()
+                                false
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    onReset = { view -> view.requestFocus() },
+                )
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val session = terminalSession
+        if (
+            session != null &&
+            (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) &&
+            isTerminalKey(event.keyCode, event.unicodeChar)
+        ) {
+            return session.dispatchKey(event)
+        }
+        return super.dispatchKeyEvent(event)
     }
 }
 

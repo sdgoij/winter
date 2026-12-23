@@ -3,6 +3,7 @@ package com.github.sdgoij.winter
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -12,6 +13,13 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PaintingStyle
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -19,7 +27,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
+
+interface TerminalTouchInput {
+    fun press(x: Float, y: Float): Int
+    fun drag(x: Float, y: Float): Int
+    fun release(x: Float, y: Float): Int
+}
 
 data class CellMetrics(
     val width: Float,
@@ -145,15 +161,28 @@ internal fun selectionRectForRow(
 fun TerminalRenderer(
     controller: TerminalController,
     modifier: Modifier = Modifier,
+    touchInputFactory: ((CellMetrics, GridDimensions) -> TerminalTouchInput?)? = null,
 ) {
     val state = controller.state.value
     val textMeasurer = rememberTextMeasurer(cacheSize = 64)
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val cell = remember(textMeasurer, density, layoutDirection) {
+        measureCell(density, layoutDirection, textMeasurer)
+    }
+    val touchModifier = touchInputFactory?.let { factory ->
+        Modifier.pointerInput(cell, factory) {
+            interceptOutOfBoundsChildEvents = true
+            awaitPointerEventScope {
+                handleTouchInput(cell, factory)
+            }
+        }
+    } ?: Modifier
 
     Box(
-        modifier = modifier
+        modifier = modifier.then(touchModifier)
             .fillMaxSize()
             .drawBehind {
-                val cell = measureCell(textMeasurer)
                 val grid = deriveGrid(size.width, size.height, cell)
                 controller.resize(grid.columns, grid.rows)
                 drawTerminal(state, cell, textMeasurer)
@@ -161,19 +190,52 @@ fun TerminalRenderer(
     )
 }
 
-private fun DrawScope.measureCell(textMeasurer: TextMeasurer): CellMetrics {
+private fun measureCell(
+    density: Density,
+    layoutDirection: LayoutDirection,
+    textMeasurer: TextMeasurer,
+): CellMetrics {
     val layout = textMeasurer.measure(
         text = "M",
         style = terminalTextStyle(ComposeColor.White),
         softWrap = false,
         constraints = Constraints(maxWidth = 1000),
-        density = this,
+        density = density,
         layoutDirection = layoutDirection,
     )
     return CellMetrics(
         width = layout.size.width.toFloat().coerceAtLeast(1f),
         height = layout.size.height.toFloat().coerceAtLeast(1f),
     )
+}
+
+private suspend fun AwaitPointerEventScope.handleTouchInput(
+    cell: CellMetrics,
+    factory: (CellMetrics, GridDimensions) -> TerminalTouchInput?,
+) {
+    var tracking = false
+    while (true) {
+        val event = awaitPointerEvent()
+        val grid = deriveGrid(size.width.toFloat(), size.height.toFloat(), cell)
+        val input = factory(cell, grid) ?: return
+        for (change in event.changes) {
+            val x = change.position.x
+            val y = change.position.y
+            when {
+                change.changedToDown() -> {
+                    input.press(x, y)
+                    tracking = true
+                }
+
+                change.changedToUp() -> {
+                    if (tracking) input.release(x, y)
+                    tracking = false
+                }
+
+                change.positionChanged() && tracking -> input.drag(x, y)
+            }
+        }
+    }
 }
 
 private fun terminalTextStyle(color: ComposeColor): TextStyle = TextStyle(
@@ -369,6 +431,7 @@ private fun DrawScope.drawCursor(
             fillRect(color, left, bottom - 3f, right, bottom - 2f)
             fillRect(color, left, bottom - 1f, right, bottom)
         }
+
         CursorShape.EmptyBox -> strokeRect(color, left, top, right, bottom)
         CursorShape.Legacy, CursorShape.FullBox -> {
             fillRect(color, left, top, right, bottom, alpha = 0.35f)

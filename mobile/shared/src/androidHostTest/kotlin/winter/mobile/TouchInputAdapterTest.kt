@@ -62,6 +62,19 @@ class TouchInputAdapterTest {
     }
 
     @Test
+    fun releaseTracksMouseWithoutStartingHostSelection() {
+        backend.mouseTaken = true
+
+        val result = adapter.release(x = 15f, y = 25f)
+
+        assertEquals(0, result)
+        assertEquals(MouseEventKind.Release(MouseButton.Left), backend.lastMouse?.kind)
+        assertEquals(false, backend.lastMouse?.buttons?.left)
+        assertNull(backend.lastPress)
+        assertNull(backend.lastDrag)
+    }
+
+    @Test
     fun mouseDtoUsesTheRustVariantShapes() {
         val event = MouseEvent(
             position = Cell(column = 3, row = 1),

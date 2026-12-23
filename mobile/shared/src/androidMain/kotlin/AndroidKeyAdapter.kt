@@ -27,7 +27,8 @@ fun androidKeyEventJson(
     command: Boolean,
     repeatCount: Int,
 ): String {
-    val codepoint = unicodeChar
+    val isSpace = keyCode == KeyEvent.KEYCODE_SPACE
+    val codepoint = if (isSpace) ' '.code else unicodeChar
     val key = specialKeyJson(keyCode) ?: if (codepoint > 0) {
         JsonObject(mapOf("Char" to JsonPrimitive(unicodeString(codepoint))))
     } else {
@@ -42,7 +43,7 @@ fun androidKeyEventJson(
             "command" to JsonPrimitive(command),
         ),
     )
-    val codepointJson = if (key is JsonObject && codepoint > 0) {
+    val codepointJson = if (codepoint > 0 && (key is JsonObject || isSpace)) {
         JsonPrimitive(unicodeString(codepoint))
     } else {
         JsonNull
@@ -61,6 +62,9 @@ fun androidKeyEventJson(
         ),
     ).toString()
 }
+
+internal fun isTerminalKey(keyCode: Int, unicodeChar: Int): Boolean =
+    specialKeyJson(keyCode) != null || unicodeChar > 0
 
 private fun specialKeyJson(keyCode: Int): JsonElement? {
     val name = when (keyCode) {

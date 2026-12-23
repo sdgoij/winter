@@ -108,6 +108,9 @@ class TerminalSession(
         controller.resize(columns, rows)
     }
 
+    fun dispatchKey(event: KeyEvent): Boolean =
+        backend.dispatchKey(handle, event) == 0
+
     fun refresh() {
         refreshState()
         backend.events(handle)?.let { processEvents(it) }

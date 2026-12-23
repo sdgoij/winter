@@ -3,6 +3,7 @@ package winter.mobile
 import com.github.sdgoij.winter.Cell
 import com.github.sdgoij.winter.CellMetrics
 import com.github.sdgoij.winter.GridDimensions
+import com.github.sdgoij.winter.TerminalTouchInput
 import com.github.sdgoij.winter.mapTouchToCell
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -125,8 +126,8 @@ class TouchInputAdapter(
     private val cell: CellMetrics,
     private val grid: GridDimensions,
     private val backend: TouchTerminalBackend = TerminalTouchBackend,
-) {
-    fun press(x: Float, y: Float): Int {
+) : TerminalTouchInput {
+    override fun press(x: Float, y: Float): Int {
         val mapping = mapTouchToCell(x, y, cell, grid)
         val target = mapping.cell ?: return -1
         val event = MouseEvent(
@@ -138,7 +139,7 @@ class TouchInputAdapter(
         return backend.press(handle, target)
     }
 
-    fun drag(x: Float, y: Float): Int {
+    override fun drag(x: Float, y: Float): Int {
         val mapping = mapTouchToCell(x, y, cell, grid)
         if (mapping.verticalDragSign != 0) {
             backend.dragScroll(handle, mapping.verticalDragSign)
@@ -153,5 +154,16 @@ class TouchInputAdapter(
         )
         if (backend.mouse(handle, event)) return 0
         return backend.drag(handle, target)
+    }
+
+    override fun release(x: Float, y: Float): Int {
+        val mapping = mapTouchToCell(x, y, cell, grid)
+        val target = mapping.cell ?: return -1
+        val event = MouseEvent(
+            position = target,
+            kind = MouseEventKind.Release(MouseButton.Left),
+        )
+        backend.mouse(handle, event)
+        return 0
     }
 }
