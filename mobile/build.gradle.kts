@@ -1,4 +1,6 @@
+import java.io.File
 import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.TaskProvider
 
 plugins {
     alias(libs.plugins.android.application) apply false
@@ -10,9 +12,9 @@ plugins {
 
 // Native libraries are packaging inputs, not terminal logic. Without -Pnative,
 // Gradle uses the libraries already in androidApp/src/main/jniLibs.
-val repoRoot = rootProject.projectDir.parentFile
+val repoRoot: File = rootProject.projectDir.parentFile
 
-val cargoNdk = tasks.register<Exec>("cargoNdk") {
+val cargoNdk: TaskProvider<Exec> = tasks.register<Exec>("cargoNdk") {
     workingDir = repoRoot
     commandLine(
         listOf("cargo", "ndk") + listOf(
@@ -25,7 +27,7 @@ val cargoNdk = tasks.register<Exec>("cargoNdk") {
     )
 }
 
-val stripNdk = tasks.register<Exec>("stripNdk") {
+val stripNdk: TaskProvider<Exec> = tasks.register<Exec>("stripNdk") {
     dependsOn(cargoNdk)
     workingDir = repoRoot
     commandLine("sh", "mobile/scripts/strip-android.sh")
