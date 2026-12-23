@@ -115,4 +115,60 @@ class TerminalDtoTest {
         assertEquals(2, table.aliases.frame_foreground)
         assertEquals(1, table.aliases.frame_background)
     }
+
+    @Test
+    fun snapshotJsonParsesOptionalImageBand() {
+        val snapshot = parseSnapshot(
+            """
+            {
+              "width": 4,
+              "height": 2,
+              "top": 0,
+              "document_height": 2,
+              "rows": [
+                {
+                  "document_row": 0,
+                  "runs": [],
+                  "wrapped": false,
+                  "image": {
+                    "cell_size": [2, 1],
+                    "column_begin": 1,
+                    "column_end": 3,
+                    "pixel_width": 4,
+                    "pixels": [4294967295, 0, 255, 16711680],
+                    "revision": 9
+                  }
+                },
+                {
+                  "document_row": 1,
+                  "runs": [],
+                  "wrapped": false,
+                  "image": null
+                }
+              ],
+              "marks": [],
+              "cursor": {
+                "column": 0,
+                "row": 0,
+                "visible": false,
+                "shape": "Legacy",
+                "shape_explicit": false,
+                "blinking": false
+              },
+              "focused": false,
+              "selection": null,
+              "selected_text": null
+            }
+            """,
+        )
+
+        val band = snapshot.rows[0].image
+        assertEquals(2 to 1, band?.cell_size)
+        assertEquals(1, band?.column_begin)
+        assertEquals(3, band?.column_end)
+        assertEquals(4, band?.pixel_width)
+        assertEquals(listOf(-1, 0, 255, 16711680), band?.pixels)
+        assertEquals(9L, band?.revision)
+        assertNull(snapshot.rows[1].image)
+    }
 }

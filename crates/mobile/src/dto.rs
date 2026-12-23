@@ -70,6 +70,17 @@ pub struct Cell {
     pub row: i32,
 }
 
+/// A copied image band in a visible row.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ImageBand {
+    pub cell_size: (i32, i32),
+    pub column_begin: i32,
+    pub column_end: i32,
+    pub pixel_width: i32,
+    pub pixels: Vec<u32>,
+    pub revision: u64,
+}
+
 /// A grapheme cluster and the screen cells its codepoints occupy.
 ///
 /// `column` and `cells` use the run's screen coordinates. Winter's print path
@@ -99,6 +110,7 @@ pub struct Row {
     pub document_row: i32,
     pub runs: Vec<Run>,
     pub wrapped: bool,
+    pub image: Option<ImageBand>,
 }
 
 /// A prompt mark used by the host's scrollbar.
@@ -274,6 +286,14 @@ fn row_from_winter(row: RowSnapshot, document_row: i32) -> Row {
         document_row,
         runs: row.runs.into_iter().map(run_from_winter).collect(),
         wrapped: row.wrapped,
+        image: row.image.map(|image| ImageBand {
+            cell_size: image.cell_size,
+            column_begin: image.column_begin,
+            column_end: image.column_end,
+            pixel_width: image.pixel_width,
+            pixels: image.pixels,
+            revision: image.revision,
+        }),
     }
 }
 

@@ -59,6 +59,15 @@ data class Cell(
     val row: Int = 0,
 )
 
+data class ImageBand(
+    val cell_size: Pair<Int, Int>,
+    val column_begin: Int,
+    val column_end: Int,
+    val pixel_width: Int,
+    val pixels: List<Int>,
+    val revision: Long,
+)
+
 data class GraphemeSpan(
     val text: String,
     val column: Int,
@@ -78,6 +87,7 @@ data class Row(
     val document_row: Int,
     val runs: List<Run> = emptyList(),
     val wrapped: Boolean = false,
+    val image: ImageBand? = null,
 )
 
 data class Mark(
@@ -164,10 +174,26 @@ private fun parseColorAliases(element: JsonElement): ColorAliases {
 
 private fun parseRow(element: JsonElement): Row {
     val jsonObject = element.requireObject("row")
+    val image = jsonObject["image"]
     return Row(
         document_row = jsonObject.int("document_row"),
         runs = jsonObject.array("runs").map { parseRun(it) },
         wrapped = jsonObject.boolean("wrapped"),
+        image = if (image == null || image is JsonNull) null else parseImageBand(image),
+    )
+}
+
+private fun parseImageBand(element: JsonElement): ImageBand {
+    val jsonObject = element.requireObject("image")
+    val cellSize = jsonObject.array("cell_size").map { it.requireInt("cell_size") }
+    if (cellSize.size != 2) error("Expected cell_size to contain two integers")
+    return ImageBand(
+        cell_size = cellSize[0] to cellSize[1],
+        column_begin = jsonObject.int("column_begin"),
+        column_end = jsonObject.int("column_end"),
+        pixel_width = jsonObject.int("pixel_width"),
+        pixels = jsonObject.array("pixels").map { it.requirePackedInt("pixels") },
+        revision = jsonObject.field("revision").requireLong("revision"),
     )
 }
 
@@ -269,6 +295,7 @@ private fun parseColor(element: JsonElement): Color {
                         blue = rgb.int("blue"),
                     )
                 }
+
                 else -> error("Unknown color variant '$variant'")
             }
         }
@@ -332,6 +359,18 @@ private fun JsonObject.array(name: String): List<JsonElement> {
 private fun JsonElement.requireInt(name: String): Int {
     val content = (this as? JsonPrimitive)?.content
     return content?.toIntOrNull() ?: error("Expected $name to be an integer")
+}
+
+private fun JsonElement.requireLong(name: String): Long {
+    val content = (this as? JsonPrimitive)?.content
+    return content?.toLongOrNull() ?: error("Expected $name to be an integer")
+}
+
+private fun JsonElement.requirePackedInt(name: String): Int {
+    val content = (this as? JsonPrimitive)?.content
+    val value = content?.toLongOrNull() ?: error("Expected $name to be an unsigned 32-bit integer")
+    if (value !in 0..4294967295L) error("Expected $name to be an unsigned 32-bit integer")
+    return value.toInt()
 }
 
 private fun JsonElement.requireString(name: String): String {

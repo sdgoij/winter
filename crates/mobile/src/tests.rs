@@ -1,9 +1,10 @@
 use std::time::Instant;
 
 use winter::embed::Engine;
-use winter::grid::RunSnapshot;
+use winter::grid::{ImageBandSnapshot, RowSnapshot, RunSnapshot, Screen};
 use winter::term_connection::{Connection, Queue};
 
+use crate::dto::{ImageBand, snapshot_from_winter};
 use crate::{
     Cell, Color, Event, GraphemeSpan, HandleError, InputEvent, Key, KeyEvent, Modifiers, MouseButtons, MouseEvent,
     MouseEventKind, Scroll, Selection, TerminalHandle, WheelAxis,
@@ -248,6 +249,69 @@ fn close_is_idempotent_and_ends_the_queue() {
 
     let mut connection: Box<dyn Connection> = Box::new(queue.clone());
     assert!(connection.exited());
+}
+
+#[test]
+fn snapshot_maps_image_band_and_serializes_cell_size_as_an_array() {
+    let screen = Screen {
+        rows: vec![RowSnapshot {
+            runs: Vec::new(),
+            wrapped: false,
+            image: Some(ImageBandSnapshot {
+                cell_size: (2, 1),
+                column_begin: 1,
+                column_end: 3,
+                pixel_width: 4,
+                pixels: vec![0xFFFFFFFF, 0, 255, 0xFF0000],
+                revision: 9,
+            }),
+        }],
+        ..Screen::default()
+    };
+
+    let snapshot = snapshot_from_winter(screen, None, None, false);
+    assert_eq!(
+        snapshot.rows[0].image,
+        Some(ImageBand {
+            cell_size: (2, 1),
+            column_begin: 1,
+            column_end: 3,
+            pixel_width: 4,
+            pixels: vec![0xFFFFFFFF, 0, 255, 0xFF0000],
+            revision: 9,
+        })
+    );
+
+    let json = serde_json::to_value(&snapshot).expect("serialize");
+    assert_eq!(
+        json["rows"][0]["image"],
+        serde_json::json!({
+            "cell_size": [2, 1],
+            "column_begin": 1,
+            "column_end": 3,
+            "pixel_width": 4,
+            "pixels": [4294967295u32, 0, 255, 16711680],
+            "revision": 9
+        })
+    );
+}
+
+#[test]
+fn snapshot_serializes_an_absent_image_as_null() {
+    let screen = Screen {
+        rows: vec![RowSnapshot {
+            runs: Vec::new(),
+            wrapped: false,
+            image: None,
+        }],
+        ..Screen::default()
+    };
+
+    let snapshot = snapshot_from_winter(screen, None, None, false);
+    assert!(snapshot.rows[0].image.is_none());
+
+    let json = serde_json::to_value(&snapshot).expect("serialize");
+    assert_eq!(json["rows"][0]["image"], serde_json::json!(null));
 }
 
 #[test]

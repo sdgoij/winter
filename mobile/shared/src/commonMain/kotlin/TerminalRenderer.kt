@@ -46,6 +46,15 @@ data class SpanGeometry(
     val width: Float,
 )
 
+internal data class ImageBandGeometry(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+)
+
 internal data class CellRect(
     val left: Int,
     val right: Int,
@@ -78,6 +87,31 @@ fun graphemeGeometry(span: GraphemeSpan, cell: CellMetrics): SpanGeometry {
         left = span.column * cell.width,
         width = span.cells * cell.width,
     )
+}
+
+internal fun imageBandGeometry(
+    band: ImageBand,
+    rowIndex: Int,
+    cell: CellMetrics,
+): ImageBandGeometry {
+    require(band.column_end >= band.column_begin)
+    require(band.pixel_width >= 0)
+    return ImageBandGeometry(
+        left = band.column_begin * cell.width,
+        top = rowIndex * cell.height,
+        width = (band.column_end - band.column_begin) * cell.width,
+        height = cell.height,
+        sourceWidth = band.pixel_width,
+        sourceHeight = band.cell_size.second,
+    )
+}
+
+internal fun imagePixelColor(pixel: Int): ComposeColor {
+    val alpha = (pixel ushr 24) and 0xff
+    val red = (pixel ushr 16) and 0xff
+    val green = (pixel ushr 8) and 0xff
+    val blue = pixel and 0xff
+    return ComposeColor(red, green, blue, alpha)
 }
 
 internal fun selectionRectForRow(
@@ -158,6 +192,39 @@ private fun DrawScope.drawTerminal(
     fillRect(background, 0f, 0f, size.width, size.height)
 
     val snapshot = state.snapshot ?: return
+
+    snapshot.rows.forEachIndexed { rowIndex, row ->
+        row.runs.forEach { run ->
+            val geometry = runGeometry(run, cell)
+            val foreground = resolveColor(
+                run.attribute.foreground,
+                palette,
+                ColorRole.Foreground,
+                ComposeColor.White,
+            )
+            val runBackground = resolveColor(
+                run.attribute.background,
+                palette,
+                ColorRole.Background,
+                ComposeColor.Black,
+            )
+            val backgroundColor = if (run.attribute.reverse_video) foreground else runBackground
+            val top = rowIndex * cell.height
+
+            fillRect(
+                backgroundColor,
+                geometry.left,
+                top,
+                geometry.left + geometry.width,
+                top + cell.height,
+            )
+        }
+    }
+
+    snapshot.rows.forEachIndexed { rowIndex, row ->
+        row.image?.let { drawImageBand(it, rowIndex, cell) }
+    }
+
     snapshot.rows.forEachIndexed { rowIndex, row ->
         val top = rowIndex * cell.height
         row.runs.forEach { run ->
@@ -175,15 +242,6 @@ private fun DrawScope.drawTerminal(
                 ComposeColor.Black,
             )
             val textColor = if (run.attribute.reverse_video) runBackground else foreground
-            val backgroundColor = if (run.attribute.reverse_video) foreground else runBackground
-
-            fillRect(
-                backgroundColor,
-                geometry.left,
-                top,
-                geometry.left + geometry.width,
-                top + cell.height,
-            )
 
             if (!run.attribute.invisible) {
                 run.graphemes.forEach { span ->
@@ -208,6 +266,43 @@ private fun DrawScope.drawTerminal(
     drawSelection(snapshot, palette, cell)
     drawCursor(snapshot, palette, cell)
     drawPromptMarks(snapshot, palette, cell)
+}
+
+private fun DrawScope.drawImageBand(
+    band: ImageBand,
+    rowIndex: Int,
+    cell: CellMetrics,
+) {
+    val geometry = imageBandGeometry(band, rowIndex, cell)
+    val targetWidth = geometry.width.toInt()
+    val targetHeight = geometry.height.toInt()
+    if (
+        targetWidth <= 0 || targetHeight <= 0 ||
+        geometry.sourceWidth <= 0 || geometry.sourceHeight <= 0
+    ) return
+
+    drawIntoCanvas { canvas ->
+        for (y in 0 until targetHeight) {
+            val sourceY = y * geometry.sourceHeight / targetHeight
+            for (x in 0 until targetWidth) {
+                val sourceX = x * geometry.sourceWidth / targetWidth
+                val index = sourceY * geometry.sourceWidth + sourceX
+                val pixel = band.pixels.getOrElse(index) { 0 }
+                val color = imagePixelColor(pixel)
+                if (color.alpha == 0f) continue
+                canvas.drawRect(
+                    geometry.left + x,
+                    geometry.top + y,
+                    geometry.left + x + 1f,
+                    geometry.top + y + 1f,
+                    Paint().apply {
+                        this.color = ComposeColor(color.red, color.green, color.blue)
+                        this.alpha = color.alpha
+                    },
+                )
+            }
+        }
+    }
 }
 
 private fun DrawScope.drawSelection(

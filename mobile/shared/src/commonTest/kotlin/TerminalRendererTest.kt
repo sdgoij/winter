@@ -87,4 +87,44 @@ class TerminalRendererTest {
             resolveColor(Color.Default, updated, ColorRole.Foreground, ComposeColor.White),
         )
     }
+
+    @Test
+    fun imageBandGeometryScalesSourcePixelsIntoMeasuredCells() {
+        val band = ImageBand(
+            cell_size = 2 to 1,
+            column_begin = 1,
+            column_end = 3,
+            pixel_width = 4,
+            pixels = listOf(-1, 0, 255, 16711680),
+            revision = 1L,
+        )
+
+        assertEquals(
+            ImageBandGeometry(
+                left = 10f,
+                top = 40f,
+                width = 20f,
+                height = 20f,
+                sourceWidth = 4,
+                sourceHeight = 1,
+            ),
+            imageBandGeometry(band, rowIndex = 2, cell = CellMetrics(width = 10f, height = 20f)),
+        )
+    }
+
+    @Test
+    fun imagePixelsPreservePackedArgbChannels() {
+        assertEquals(
+            ComposeColor(255, 255, 255, 255),
+            imagePixelColor(0xFFFFFFFF.toInt()),
+        )
+        assertEquals(
+            ComposeColor(255, 255, 255, 128),
+            imagePixelColor(0x80FFFFFF.toInt()),
+        )
+        assertEquals(
+            ComposeColor(0, 255, 0, 255),
+            imagePixelColor(0xFF00FF00.toInt()),
+        )
+    }
 }

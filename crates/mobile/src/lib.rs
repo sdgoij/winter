@@ -19,8 +19,8 @@ mod jni;
 mod tests;
 
 pub use dto::{
-    Attribute, Cell, Color, ColorAliases, ColorTableDto, Cursor, CursorShape, Event, GraphemeSpan, Mark, Row, Run,
-    Scroll, ScrollState, Selection, Snapshot, UnderlineStyle,
+    Attribute, Cell, Color, ColorAliases, ColorTableDto, Cursor, CursorShape, Event, GraphemeSpan, ImageBand, Mark,
+    Row, Run, Scroll, ScrollState, Selection, Snapshot, UnderlineStyle,
 };
 pub use error::HandleError;
 pub use handle::TerminalHandle;
