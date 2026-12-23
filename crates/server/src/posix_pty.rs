@@ -22,6 +22,13 @@ use std::sync::Mutex;
 use crate::device_comm::DeviceComm;
 use crate::pty::{PtyCommand, PtySize};
 
+// Android's libc uses a 32-bit ioctl request; other Unix targets retain the
+// existing c_ulong encoding.
+#[cfg(target_os = "android")]
+type IoctlRequest = libc::c_int;
+#[cfg(not(target_os = "android"))]
+type IoctlRequest = libc::c_ulong;
+
 /// The terminal definition the client is told it is running under.
 ///
 /// A shell asks terminfo what its terminal can do. With no `TERM` it sees a
@@ -211,7 +218,7 @@ impl Pty {
 
                 // The slave descriptor may already have been replaced by fd 0
                 // by the time this runs, so try both.
-                let request = libc::TIOCSCTTY as libc::c_ulong;
+                let request = libc::TIOCSCTTY as IoctlRequest;
                 if libc::ioctl(slave_fd, request, 0) == -1 && libc::ioctl(0, request, 0) == -1 {
                     return Err(io::Error::last_os_error());
                 }
@@ -304,7 +311,7 @@ fn set_window_size(master_fd: i32, size: PtySize) -> io::Result<()> {
 
     // SAFETY: the descriptor is a live pty master and the window is a valid
     // `winsize`.
-    let result = unsafe { libc::ioctl(master_fd, libc::TIOCSWINSZ as libc::c_ulong, &window) };
+    let result = unsafe { libc::ioctl(master_fd, libc::TIOCSWINSZ as IoctlRequest, &window) };
     if result == -1 {
         Err(io::Error::last_os_error())
     } else {

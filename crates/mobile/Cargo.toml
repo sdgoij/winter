@@ -10,6 +10,9 @@ description = "A platform-neutral handle and snapshot boundary for Winter mobile
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+android-pty = ["winter/pty"]
+
 [dependencies]
 # Android JNI uses UTF-16 directly; invocation support is not needed.
 jni = { version = "0.21.1", default-features = false }
