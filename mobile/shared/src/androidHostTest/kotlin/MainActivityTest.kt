@@ -52,6 +52,7 @@ class MainActivityTest {
     fun onlyMappedKeysAreTerminalKeys() {
         // Android KEYCODE_BACK, KEYCODE_SPACE, and KEYCODE_A respectively.
         assertFalse(isTerminalKey(keyCode = 4, unicodeChar = 0))
+        assertFalse(isTerminalKey(keyCode = 4, unicodeChar = 8))
         assertTrue(isTerminalKey(keyCode = 62, unicodeChar = 0))
         assertTrue(isTerminalKey(keyCode = 29, unicodeChar = 'a'.code))
     }

@@ -64,7 +64,8 @@ fun androidKeyEventJson(
 }
 
 internal fun isTerminalKey(keyCode: Int, unicodeChar: Int): Boolean =
-    specialKeyJson(keyCode) != null || unicodeChar > 0
+    keyCode != KeyEvent.KEYCODE_BACK &&
+        (specialKeyJson(keyCode) != null || unicodeChar > 0)
 
 private fun specialKeyJson(keyCode: Int): JsonElement? {
     val name = when (keyCode) {
