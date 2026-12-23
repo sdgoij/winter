@@ -23,30 +23,40 @@ an Android PTY spike, not a host-fed `Queue` disguised as a shell.
   Compose Multiplatform, `cargo-ndk`, NDK and helper requirements. Do not treat
   those settings as verified from this repository.
 
-## Implementation status at `279ad23`
+## Implementation status at `cf60d6d`
 
-The current history contains the following implemented chunks. These notes
-describe source/compile-scope work only; they do not establish Android runtime
-success.
+The current history contains the following implemented chunks. Source/compile
+checks and the emulator observations below are recorded separately.
 
 - Neutral Rust/JNI boundary: `42c4fab`, `e0743ed`, `0242552`.
 - KMP/Compose skeleton and renderer: `0ef7f13`, `4b3787c`, `40ccea5`, `1d433b7`.
 - Input/touch/lifecycle: `825d004`, `ea3f737`, `3a018b6`, `d735d83`, `ef2a5ca`,
   `778235c`.
+- JNI symbol fix and Android input wiring: `7c0fa72`, `039985c`, `cf60d6d`.
 - Image-band snapshots and Compose rendering: `19e197e`, `456c1ea`, `ea47814`.
 - Android packaging/CI: `9c346c3`.
 - Opt-in Android PTY compile entry point: `4d12313`, `d8f86bf`, `49e0589`.
 - Activity/session wiring: `1860a53`, `279ad23`.
 
+### Emulator validation at `cf60d6d`
+
+- `just gate` and the focused Gradle compile/host tests passed.
+- The native debug APK built and installed; `libwinter_mobile.so` loaded and
+  no `AndroidRuntime` crash was observed.
+- Hardware key and adb text sequences reached the shell; `exit` produced a
+  zombie `sh` in the runtime pass. Touch motion events were dispatched, but
+  visible output was not verified.
+- `adb emu rotate` changed the activity configuration while preserving the
+  activity/process; the original orientation was restored.
+
 ### Remaining Android validation
 
-No Android device is attached. The following device/emulator checks remain
-unresolved:
-
-- JNI loading.
-- IME/touch input and touch-to-cell behavior.
-- PTY spawn, output, resize, exit and close.
-- Rotation without respawning the terminal session.
+- Soft keyboard input could not be exercised through adb.
+- `adb emu resize-display 2` failed; dynamic display resize remains unverified.
+- BACK returned to the launcher, but the app process remained; graceful
+  PTY/session close remains unverified.
+- Visible terminal output and touch-to-cell behavior still need device/UI
+  verification.
 
 ## Milestones
 
@@ -154,7 +164,7 @@ unresolved:
    or add the Android `Surface` font/shaper/rasterizer path.
 2. Do not block the first text-first mobile release on kitty/sixel.
 
-## Expected verification commands (not run)
+## Expected verification commands (remaining)
 
 ```sh
 cargo test -p winter-mobile
