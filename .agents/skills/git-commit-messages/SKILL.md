@@ -11,20 +11,22 @@ files or the diff first; do not ask which files changed.
 ## Format
 
 ```
-<type>(<scope>): <subject>
+<type>: <subject, imperative mood, no period>
 
-<body: what changed and why, not hard-wrapped>
+<body — explain what and why, not how. Omit if the subject alone suffices.>
 ```
 
-- **Subject**: imperative mood, no trailing period, 50 characters if it fits and
-  72 at the outside. Capitalise the first word after the scope.
-- **Type**: `feat`, `fix`, `test`, `refactor`, `perf`, `docs`, `build`, `ci`,
-  `chore`. The repository's history uses `feat(adapter)` and `test(buffer, vt)`
-  for scopes, so a scope is the crate or crates touched.
-- **Body**: separate from the subject with a blank line. Explain *what* and
-  *why*; the diff already shows *how*. Omit the body when the subject says it.
-  Write each paragraph as one line; do not hard-wrap the body.
-- Do not restate the subject in the body.
+**Subject line rules:**
+- Imperative mood ("Add feature", not "Added feature" or "Adds feature")
+- No trailing period
+- Type prefix: `feat:`, `fix:`, `test:`, `refactor:`, `docs:`, `chore:` etc.
+- Don't repeat information from the subject in the message body
+
+**Body rules:**
+- Only include when the subject alone isn't enough
+- Explain *what* changed and *why* — not *how*
+- Separate from subject with a blank line
+- **Never hard-wrap.** Write each paragraph as ONE long line and let the reader's client wrap it, exactly like markdown prose. Do not insert line breaks at a column. Do not "keep lines short". Measure length in paragraphs and sentences, not characters.
 
 ## One commit per change
 
