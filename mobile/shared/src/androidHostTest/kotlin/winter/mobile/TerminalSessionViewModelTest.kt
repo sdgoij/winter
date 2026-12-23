@@ -46,6 +46,19 @@ class TerminalSessionViewModelTest {
         assertEquals(listOf(42L), backend.closedHandles)
     }
 
+    @Test
+    fun explicitDisposeClosesTheSessionOnce() {
+        val backend = FakeBackend()
+        val viewModel = TerminalSessionViewModel(backend)
+        val session = viewModel.getOrCreateSession("host-program", 80, 24)
+
+        viewModel.dispose()
+        viewModel.dispose()
+
+        assertTrue(session.lifecycleHolder.isDisposed)
+        assertEquals(listOf(42L), backend.closedHandles)
+    }
+
     private class FakeBackend : TerminalSessionBackend {
         var program: String? = null
         var columns: Int? = null

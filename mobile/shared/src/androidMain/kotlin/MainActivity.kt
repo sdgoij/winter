@@ -3,6 +3,7 @@ package com.github.sdgoij.winter
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
@@ -77,6 +78,16 @@ class MainActivity : ComponentActivity() {
             request.rows,
         )
         terminalSession = session
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    sessionViewModel.dispose()
+                    terminalSession = null
+                    finish()
+                }
+            },
+        )
         setContent {
             Box(modifier = Modifier.fillMaxSize()) {
                 App(
@@ -120,8 +131,14 @@ internal class TerminalSessionViewModel(
     fun getOrCreateSession(program: String, columns: Int, rows: Int): TerminalSession =
         session ?: TerminalSession(program, columns, rows, backend).also { session = it }
 
+    fun dispose() {
+        val current = session ?: return
+        current.dispose()
+        session = null
+    }
+
     override fun onCleared() {
-        session?.dispose()
+        dispose()
         super.onCleared()
     }
 }

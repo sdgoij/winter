@@ -23,7 +23,7 @@ an Android PTY spike, not a host-fed `Queue` disguised as a shell.
   Compose Multiplatform, `cargo-ndk`, NDK and helper requirements. Do not treat
   those settings as verified from this repository.
 
-## Implementation status at `cf60d6d`
+## Implementation status
 
 The current history contains the following implemented chunks. Source/compile
 checks and the emulator observations below are recorded separately.
@@ -33,12 +33,13 @@ checks and the emulator observations below are recorded separately.
 - Input/touch/lifecycle: `825d004`, `ea3f737`, `3a018b6`, `d735d83`, `ef2a5ca`,
   `778235c`.
 - JNI symbol fix and Android input wiring: `7c0fa72`, `039985c`, `cf60d6d`.
+- Android back disposal: explicit ViewModel disposal through `OnBackPressedDispatcher`.
 - Image-band snapshots and Compose rendering: `19e197e`, `456c1ea`, `ea47814`.
 - Android packaging/CI: `9c346c3`.
 - Opt-in Android PTY compile entry point: `4d12313`, `d8f86bf`, `49e0589`.
 - Activity/session wiring: `1860a53`, `279ad23`.
 
-### Emulator validation at `cf60d6d`
+### Emulator validation
 
 - `just gate` and the focused Gradle compile/host tests passed.
 - The native debug APK built and installed; `libwinter_mobile.so` loaded and
@@ -48,13 +49,14 @@ checks and the emulator observations below are recorded separately.
   visible output was not verified.
 - `adb emu rotate` changed the activity configuration while preserving the
   activity/process; the original orientation was restored.
+- After a confirmed shell spawn, BACK closed the PTY child; the app process
+  could remain.
 
 ### Remaining Android validation
 
 - Soft keyboard input could not be exercised through adb.
 - `adb emu resize-display 2` failed; dynamic display resize remains unverified.
-- BACK returned to the launcher, but the app process remained; graceful
-  PTY/session close remains unverified.
+
 - Visible terminal output and touch-to-cell behavior still need device/UI
   verification.
 
