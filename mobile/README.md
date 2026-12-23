@@ -67,9 +67,14 @@ binding output are ignored by `mobile/.gitignore`. The generated `.so` files and
 APK are build outputs, not tracked source; do not edit them as part of this
 packaging change.
 
-## Remaining device validation
+## Emulator validation
 
-No Android device or emulator is attached for this validation. The remaining checks
-are JNI library loading, IME/touch input, and PTY spawn, output, resize, exit and
-close on a real device or emulator. Compilation and packaging do not establish
+The `Pixel_10` x86_64 API 37 emulator was used on 2026-12-23. The native APK
+built and installed, `libwinter_mobile.so` loaded, and hardware/adb text input
+reached the PTY shell. `adb emu rotate` preserved the activity and shell process;
+BACK then closed the PTY child. The original orientation was restored.
+
+Soft keyboard input, visible output, and touch-to-cell behavior still need UI
+validation. `adb emu resize-display 2` failed on this emulator, so dynamic display
+resize remains unverified. Compilation and packaging alone do not establish
 runtime PTY support.
