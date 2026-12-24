@@ -1,6 +1,7 @@
 package com.github.sdgoij.winter
 
 import android.os.Bundle
+
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -8,7 +9,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.ViewModel
 import winter.mobile.TerminalInputView
@@ -19,6 +22,9 @@ import winter.mobile.TerminalSessionBackend
 const val PROGRAM_EXTRA = "program"
 const val COLUMNS_EXTRA = "columns"
 const val ROWS_EXTRA = "rows"
+const val DEFAULT_PROGRAM = "/system/bin/sh"
+const val DEFAULT_COLUMNS = 80
+const val DEFAULT_ROWS = 24
 
 internal data class TerminalSessionRequest(
     val program: String,
@@ -61,9 +67,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val program = intent.getStringExtra(PROGRAM_EXTRA)
-        val columns = intent.getIntExtra(COLUMNS_EXTRA, 0)
-        val rows = intent.getIntExtra(ROWS_EXTRA, 0)
+        val program = intent.getStringExtra(PROGRAM_EXTRA) ?: DEFAULT_PROGRAM
+        val columns = intent.getIntExtra(COLUMNS_EXTRA, DEFAULT_COLUMNS)
+        val rows = intent.getIntExtra(ROWS_EXTRA, DEFAULT_ROWS)
 
         val validation = validateTerminalIntent(program, columns, rows)
         val request = validation.request
@@ -90,10 +96,6 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             Box(modifier = Modifier.fillMaxSize()) {
-                App(
-                    controller = session.controller,
-                    touchInputFactory = { cell, grid -> session.touchInputAdapter(cell, grid) },
-                )
                 AndroidView(
                     factory = { context ->
                         TerminalInputView(context, session).apply {
@@ -103,8 +105,13 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.size(1.dp),
                     onReset = { view -> view.requestFocus() },
+                )
+                App(
+                    controller = session.controller,
+                    touchInputFactory = { cell, grid -> session.touchInputAdapter(cell, grid) },
+                    onRefresh = { session.refresh() },
                 )
             }
         }

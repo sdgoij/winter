@@ -1,8 +1,8 @@
 package com.github.sdgoij.winter
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -13,14 +13,15 @@ fun App(
     controller: TerminalController? = null,
     errorMessage: String? = null,
     touchInputFactory: ((CellMetrics, GridDimensions) -> TerminalTouchInput?)? = null,
+    onRefresh: (() -> Unit)? = null,
 ) {
     MaterialTheme {
-        Surface(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize()) {
             if (errorMessage != null) {
                 Text(errorMessage, modifier = Modifier.fillMaxSize())
             } else {
                 val terminalController = controller ?: remember { fixtureTerminalController() }
-                TerminalRenderer(terminalController, Modifier.fillMaxSize(), touchInputFactory)
+                TerminalRenderer(terminalController, Modifier.fillMaxSize(), touchInputFactory, onRefresh)
             }
         }
     }

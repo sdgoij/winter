@@ -3,11 +3,14 @@ package com.github.sdgoij.winter
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PaintingStyle
@@ -162,8 +165,17 @@ fun TerminalRenderer(
     controller: TerminalController,
     modifier: Modifier = Modifier,
     touchInputFactory: ((CellMetrics, GridDimensions) -> TerminalTouchInput?)? = null,
+    onRefresh: (() -> Unit)? = null,
 ) {
-    val state = controller.state.value
+    val refresh = onRefresh
+    if (refresh != null) {
+        LaunchedEffect(controller, refresh) {
+            while (true) {
+                withFrameNanos { refresh.invoke() }
+            }
+        }
+    }
+
     val textMeasurer = rememberTextMeasurer(cacheSize = 64)
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -185,7 +197,7 @@ fun TerminalRenderer(
             .drawBehind {
                 val grid = deriveGrid(size.width, size.height, cell)
                 controller.resize(grid.columns, grid.rows)
-                drawTerminal(state, cell, textMeasurer)
+                drawTerminal(controller.state.value, cell, textMeasurer)
             },
     )
 }
@@ -286,6 +298,7 @@ private fun DrawScope.drawTerminal(
     snapshot.rows.forEachIndexed { rowIndex, row ->
         row.image?.let { drawImageBand(it, rowIndex, cell) }
     }
+
 
     snapshot.rows.forEachIndexed { rowIndex, row ->
         val top = rowIndex * cell.height
