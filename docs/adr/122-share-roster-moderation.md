@@ -34,9 +34,9 @@ the host.
    needed.
 3. Each shell's share overlay gets a **Users** button beside **Copy ticket**.
    It opens a pane-bound side panel listing the host and viewers. Viewer rows
-   offer **Allow typing**, **Revoke typing**, **Kick** and **Ban**. The panel
-   refreshes from the existing roster events and closes or hides when its pane
-   or session ends.
+   offer a single typing toggle (**Allow typing** / **Revoke typing**), **Kick**
+   and **Ban**. The panel refreshes from the existing roster events and closes
+   or hides when its pane or session ends.
 4. Write permission reuses `Role::Driver`. The host grants or revokes it per
    viewer and retains ADR 094's one-driver-at-a-time rule. Granting a new
    driver demotes the previous driver to `Viewer`; input is still refused at

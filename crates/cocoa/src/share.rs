@@ -413,18 +413,12 @@ pub(crate) fn users_panel(id: PaneId, hosting: &Hosting) -> ui::Panel {
         };
         let mut children = vec![panel_label(format!("{} ({role})", person.name))];
         if person.role != Role::Host && hosting.started && !hosting.stopped {
+            let (operation, label) = typing_action(person.role);
             children.push(panel_stack(
                 ui::Direction::Row,
                 6,
                 vec![
-                    panel_button(id, "grant", "Allow typing", &person.endpoint),
-                    panel_button(id, "revoke", "Revoke typing", &person.endpoint),
-                ],
-            ));
-            children.push(panel_stack(
-                ui::Direction::Row,
-                6,
-                vec![
+                    panel_button(id, operation, label, &person.endpoint),
                     panel_button(id, "kick", "Kick", &person.endpoint),
                     panel_button(id, "ban", "Ban", &person.endpoint),
                 ],
@@ -452,6 +446,19 @@ fn panel_label(text: String) -> ui::Node {
     })
 }
 
+/// The label and share operation for a viewer's typing toggle.
+fn typing_action(role: Role) -> (&'static str, &'static str) {
+    if role == Role::Driver {
+        ("revoke", "Revoke typing")
+    } else {
+        ("grant", "Allow typing")
+    }
+}
+
+fn typing_label(role: Role) -> &'static str {
+    typing_action(role).1
+}
+
 fn panel_button(id: PaneId, operation: &str, label: &str, endpoint: &str) -> ui::Node {
     ui::Node::Button(ui::Button {
         id: Some(share_action_id(id, operation, endpoint)),
@@ -476,8 +483,7 @@ fn panel_stack(direction: ui::Direction, gap: u32, children: Vec<ui::Node>) -> u
 /// The roster window's buttons, each of which acts on the people pop-up.
 #[derive(Clone, Copy)]
 enum RosterAction {
-    Grant,
-    Revoke,
+    ToggleTyping,
     Copy,
     Stop,
 }
@@ -510,14 +516,24 @@ define_class!(
                 return;
             };
             match ivars.action {
-                RosterAction::Grant => {
+                RosterAction::ToggleTyping => {
                     if let Some(name) = name {
-                        shell.share_role(ivars.pane, &name, Role::Driver);
-                    }
-                }
-                RosterAction::Revoke => {
-                    if let Some(name) = name {
-                        shell.share_role(ivars.pane, &name, Role::Viewer);
+                        let role = shell
+                            .hosting(ivars.pane)
+                            .and_then(|hosting| {
+                                hosting
+                                    .roster
+                                    .people
+                                    .iter()
+                                    .find(|person| person.name == name && person.role != Role::Host)
+                            })
+                            .map(|person| match person.role {
+                                Role::Driver => Role::Viewer,
+                                _ => Role::Driver,
+                            });
+                        if let Some(role) = role {
+                            shell.share_role(ivars.pane, &name, role);
+                        }
                     }
                 }
                 RosterAction::Copy => shell.copy_ticket(ivars.pane),
@@ -553,8 +569,7 @@ pub(crate) struct RosterWindow {
     pub(crate) pane: PaneId,
     status: Retained<NSTextField>,
     people: Retained<NSPopUpButton>,
-    grant: Retained<NSButton>,
-    revoke: Retained<NSButton>,
+    typing: Retained<NSButton>,
     copy: Retained<NSButton>,
     stop: Retained<NSButton>,
     #[allow(dead_code)]
@@ -616,13 +631,9 @@ impl RosterWindow {
             );
             view.addSubview(&people);
 
-            let grant = push_button("Allow typing", mtm);
-            grant.setFrame(NSRect::new(NSPoint::new(20.0, 126.0), NSSize::new(130.0, 26.0)));
-            view.addSubview(&grant);
-
-            let revoke = push_button("Revoke typing", mtm);
-            revoke.setFrame(NSRect::new(NSPoint::new(158.0, 126.0), NSSize::new(130.0, 26.0)));
-            view.addSubview(&revoke);
+            let typing = push_button("Allow typing", mtm);
+            typing.setFrame(NSRect::new(NSPoint::new(20.0, 126.0), NSSize::new(130.0, 26.0)));
+            view.addSubview(&typing);
 
             let copy = push_button("Copy ticket", mtm);
             copy.setFrame(NSRect::new(NSPoint::new(20.0, 34.0), NSSize::new(120.0, 26.0)));
@@ -636,12 +647,11 @@ impl RosterWindow {
             view.addSubview(&stop);
 
             let targets = vec![
-                RosterTarget::new(Rc::clone(&shell), pane, RosterAction::Grant, people.clone(), mtm),
-                RosterTarget::new(Rc::clone(&shell), pane, RosterAction::Revoke, people.clone(), mtm),
+                RosterTarget::new(Rc::clone(&shell), pane, RosterAction::ToggleTyping, people.clone(), mtm),
                 RosterTarget::new(Rc::clone(&shell), pane, RosterAction::Copy, people.clone(), mtm),
                 RosterTarget::new(shell, pane, RosterAction::Stop, people.clone(), mtm),
             ];
-            for (button, target) in [&grant, &revoke, &copy, &stop].into_iter().zip(&targets) {
+            for (button, target) in [&typing, &copy, &stop].into_iter().zip(&targets) {
                 button.setTarget(Some(target));
                 button.setAction(Some(sel!(activate:)));
             }
@@ -652,8 +662,7 @@ impl RosterWindow {
                 pane,
                 status,
                 people,
-                grant,
-                revoke,
+                typing,
                 copy,
                 stop,
                 targets,
@@ -674,13 +683,13 @@ impl RosterWindow {
     pub(crate) fn refresh(&self, hosting: Option<&Hosting>) {
         let Some(hosting) = hosting else {
             self.status.setStringValue(&NSString::from_str("Sharing has ended."));
-            self.set_enabled(false, false);
+            self.set_enabled(false, false, None);
             return;
         };
         if hosting.stopped {
             self.status
                 .setStringValue(&NSString::from_str("Sharing has ended. The shell kept running."));
-            self.set_enabled(false, false);
+            self.set_enabled(false, false, None);
             return;
         }
 
@@ -726,14 +735,26 @@ impl RosterWindow {
             .map_or(String::new(), |error| format!(" {error}"));
         self.status
             .setStringValue(&NSString::from_str(&format!("{roster}{starting}{error}")));
-        self.set_enabled(hosting.ticket.is_some(), hosting.started && !hosting.stopped);
+        let selected = self.people.titleOfSelectedItem().and_then(|title| {
+            let name = title.to_string();
+            hosting
+                .roster
+                .people
+                .iter()
+                .find(|person| person.name == name)
+                .map(|person| person.role)
+        });
+        self.set_enabled(hosting.ticket.is_some(), hosting.started && !hosting.stopped, selected);
     }
 
-    fn set_enabled(&self, copy: bool, stop: bool) {
+    fn set_enabled(&self, copy: bool, stop: bool, selected: Option<Role>) {
         self.copy.setEnabled(copy);
         self.stop.setEnabled(stop);
-        self.grant.setEnabled(true);
-        self.revoke.setEnabled(true);
+        self.typing.setEnabled(selected.is_some_and(|role| role != Role::Host));
+        let title = typing_label(selected.unwrap_or(Role::Viewer));
+        if self.typing.title().to_string() != title {
+            self.typing.setTitle(&NSString::from_str(title));
+        }
         self.people.setEnabled(true);
     }
 }
@@ -928,6 +949,43 @@ mod tests {
         assert!(copy_scale(COPY_PULSE) > 1.3);
         assert!((copy_scale(2.0 * COPY_PULSE) - 1.0).abs() < f64::EPSILON);
         assert_eq!(copy_scale(100.0), 1.0);
+    }
+
+    #[test]
+    fn each_viewer_row_has_one_typing_toggle() {
+        let mut hosting = Hosting::starting();
+        hosting.started = true;
+        hosting.ticket = Some("ticket#0123456789abcdef".to_string());
+        hosting.roster.joined_with_endpoint("alice", "endpoint-a");
+        hosting.roster.joined_with_endpoint("bob", "endpoint-b");
+        hosting.roster.set_role_endpoint("endpoint-a", Role::Driver);
+
+        let panel = users_panel(PaneId(7), &hosting);
+        let mut buttons = Vec::new();
+        collect_buttons(&panel.root, &mut buttons);
+        assert_eq!(
+            buttons,
+            vec![
+                ("share:revoke:7:endpoint-a".to_string(), "Revoke typing".to_string()),
+                ("share:kick:7:endpoint-a".to_string(), "Kick".to_string()),
+                ("share:ban:7:endpoint-a".to_string(), "Ban".to_string()),
+                ("share:grant:7:endpoint-b".to_string(), "Allow typing".to_string()),
+                ("share:kick:7:endpoint-b".to_string(), "Kick".to_string()),
+                ("share:ban:7:endpoint-b".to_string(), "Ban".to_string()),
+            ]
+        );
+    }
+
+    fn collect_buttons(node: &ui::Node, out: &mut Vec<(String, String)>) {
+        match node {
+            ui::Node::Stack(stack) => {
+                for child in &stack.children {
+                    collect_buttons(child, out);
+                }
+            }
+            ui::Node::Button(button) => out.push((button.id.clone().unwrap_or_default(), button.label.clone())),
+            _ => {}
+        }
     }
 
     #[test]
