@@ -54,11 +54,11 @@ checks and the emulator observations below are recorded separately.
 
 ### Remaining Android validation
 
-- Soft keyboard input could not be exercised through adb.
+- Soft keyboard input (Gboard key taps over adb) reaches the shell on API 33
+  and API 37: composing text, backspace, space and the IME action Enter all
+  arrive, and the prompt and command output are visible.
 - `adb emu resize-display 2` failed; dynamic display resize remains unverified.
-
-- Visible terminal output and touch-to-cell behavior still need device/UI
-  verification.
+- Touch-to-cell behavior still needs device/UI verification.
 
 ## Milestones
 

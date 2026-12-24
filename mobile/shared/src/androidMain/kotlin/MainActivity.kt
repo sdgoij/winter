@@ -1,8 +1,8 @@
 package com.github.sdgoij.winter
 
 import android.os.Bundle
-
 import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -63,6 +63,7 @@ internal fun validateTerminalIntent(
 class MainActivity : ComponentActivity() {
     private val sessionViewModel: TerminalSessionViewModel by viewModels()
     private var terminalSession: TerminalSession? = null
+    private var terminalInputView: TerminalInputView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -100,21 +101,58 @@ class MainActivity : ComponentActivity() {
                     factory = { context ->
                         TerminalInputView(context, session).apply {
                             setOnTouchListener { view, _ ->
-                                view.requestFocus()
+                                view.performClick()
                                 false
                             }
+                            terminalInputView = this
+                            post { requestFocus() }
                         }
                     },
                     modifier = Modifier.size(1.dp),
-                    onReset = { view -> view.requestFocus() },
+                    onReset = { view ->
+                        terminalInputView = view
+                        view.requestFocus()
+                    },
                 )
                 App(
                     controller = session.controller,
-                    touchInputFactory = { cell, grid -> session.touchInputAdapter(cell, grid) },
+                    touchInputFactory = { cell, grid -> terminalTouchInput(session, cell, grid) },
                     onRefresh = { session.refresh() },
                 )
             }
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            terminalInputView?.post { terminalInputView?.requestFocus() }
+        }
+    }
+
+    private fun terminalTouchInput(
+        session: TerminalSession,
+        cell: CellMetrics,
+        grid: GridDimensions,
+    ): TerminalTouchInput {
+        val adapter = session.touchInputAdapter(cell, grid)
+        return object : TerminalTouchInput {
+            override fun press(x: Float, y: Float): Int {
+                requestInputFocus()
+                return adapter.press(x, y)
+            }
+
+            override fun drag(x: Float, y: Float): Int = adapter.drag(x, y)
+
+            override fun release(x: Float, y: Float): Int = adapter.release(x, y)
+        }
+    }
+
+    private fun requestInputFocus() {
+        val view = terminalInputView ?: return
+        view.requestFocus()
+        val imm = getSystemService(InputMethodManager::class.java)
+        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

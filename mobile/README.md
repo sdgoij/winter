@@ -11,7 +11,7 @@ catalog is at
 
 - JDK 17.
 - Android SDK with `platforms/android-37.0`; the modules use compile SDK 37,
-  min SDK 26 and target SDK 35.
+  min SDK 26 and target SDK 33 (Android 13).
 - Android NDK r30. Set `ANDROID_NDK_HOME` to its root.
 - Set `ANDROID_HOME` to the SDK root, not its parent directory. On this host the
   SDK root is `C:\Users\T\AppData\Local\Android\Sdk`.
@@ -74,7 +74,10 @@ built and installed, `libwinter_mobile.so` loaded, and hardware/adb text input
 reached the PTY shell. `adb emu rotate` preserved the activity and shell process;
 BACK then closed the PTY child. The original orientation was restored.
 
-Soft keyboard input, visible output, and touch-to-cell behavior still need UI
-validation. `adb emu resize-display 2` failed on this emulator, so dynamic display
-resize remains unverified. Compilation and packaging alone do not establish
-runtime PTY support.
+On 2026-12-24 the `Phone_API33` (Android 13, API 33) and `Pixel_10` API 37
+emulators both delivered Gboard key taps over adb to the shell: composing text,
+backspace, space, and the IME action Enter reached the PTY and the prompt and
+command output were visible. Touch-to-cell behavior still needs UI validation.
+`adb emu resize-display 2` failed on this emulator, so dynamic display resize
+remains unverified. Compilation and packaging alone do not establish runtime PTY
+support.

@@ -11,7 +11,7 @@ android {
     defaultConfig {
         applicationId = "com.github.sdgoij.winter"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 33
         versionCode = 1
         versionName = "0.1.0"
     }
@@ -39,6 +39,12 @@ android {
             include("arm64-v8a", "x86_64")
             isUniversalApk = false
         }
+    }
+
+    lint {
+        // Android 13 (API 33) is the required target; targeting newer levels
+        // opts into behavior changes this host has not been validated against.
+        disable += "OldTargetApi"
     }
 }
 
