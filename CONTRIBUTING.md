@@ -52,7 +52,7 @@ just test-long  # release mode, the ignored cases included
 
 - `just fmt` — `cargo fmt --all --check` and `git --no-pager diff --check`. This
   is the whole gate for a docs-only change.
-- `just clippy` — `cargo clippy --workspace --all-targets -- -D warnings`.
+- `just clippy` — `cargo clippy --workspace --all-targets --features share -- -D warnings`.
 - `just deny` — licences, advisories, yanked crates, sources. Needs
   `cargo install cargo-deny --locked`; Cargo does not ship it. If the tool is
   missing the pre-commit hook skips it with a warning and CI still runs it.

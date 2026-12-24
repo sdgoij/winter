@@ -195,7 +195,7 @@ for target in $targets; do
     if [ "$target" = "$host" ]; then
         binary="$target_dir/release/winter"
     else
-        cargo build --release -p app --target "$target"
+        cargo build --release -p app --features share --target "$target"
         binary="$target_dir/$target/release/winter"
     fi
     case "$target" in

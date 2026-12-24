@@ -76,7 +76,7 @@ jobs:
             target=aarch64-apple-darwin
           fi
           rustup target add "$target"
-          cargo check -p app --target "$target"
+          cargo check -p app --features share --target "$target"
 
   # The gate leaves out the `#[ignore]`d cases: they read the host's fonts and
   # are slow, which is the wrong trade for every contributor's `just gate`.

@@ -29,7 +29,7 @@ fmt-fix:
 
 # Lints, with warnings treated as errors.
 clippy:
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets --features share -- -D warnings
     cargo clippy -p term --all-targets --features rehydrate -- -D warnings
     cargo clippy -p winter --all-targets --features rehydrate -- -D warnings
     cargo clippy -p winter-share --all-targets --features transport -- -D warnings
@@ -60,13 +60,13 @@ test-share:
 
 # The workspace suite.
 test:
-    cargo test --workspace
+    cargo test --workspace --features share
     cargo test -p server --features conhost
 
 # Release-mode suite with the ignored cases, which read the host's fonts. Not
 # part of `gate`; CI runs it as its own `Full tests` job.
 test-long:
-    cargo test --workspace --release -- --include-ignored
+    cargo test --workspace --release --features share -- --include-ignored
 
 # One crate: `just test-crate vt`.
 test-crate crate:
@@ -76,7 +76,7 @@ test-crate crate:
 # The addon is a cdylib, which cargo cannot run doc tests from, and says so on
 # every run; it is excluded rather than warned about.
 doc:
-    cargo test --workspace --doc --exclude winter-node
+    cargo test --workspace --doc --exclude winter-node --features share
 
 # Every gate, in the order CI runs them.
 gate: fmt clippy deny test test-rehydrate test-share check-share notices-check doc
@@ -90,7 +90,7 @@ linux *args:
 
 # Build the workspace without optimisation.
 build:
-    cargo build --workspace
+    cargo build --workspace --features share
 
 # Build the release binary's feature set without optimisation, so a tag cannot
 # be the first build of `app --features share` (ADR 094).
