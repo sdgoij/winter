@@ -15,6 +15,7 @@ plugins {
 val repoRoot: File = rootProject.projectDir.parentFile
 
 val cargoNdk: TaskProvider<Exec> = tasks.register<Exec>("cargoNdk") {
+    description = "Build the Android native libraries with cargo-ndk."
     workingDir = repoRoot
     commandLine(
         listOf("cargo", "ndk") + listOf(
@@ -28,6 +29,7 @@ val cargoNdk: TaskProvider<Exec> = tasks.register<Exec>("cargoNdk") {
 }
 
 val stripNdk: TaskProvider<Exec> = tasks.register<Exec>("stripNdk") {
+    description = "Strip the Android native libraries produced by cargoNdk."
     dependsOn(cargoNdk)
     workingDir = repoRoot
     commandLine("sh", "mobile/scripts/strip-android.sh")

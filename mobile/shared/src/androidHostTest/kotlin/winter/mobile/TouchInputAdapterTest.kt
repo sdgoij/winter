@@ -124,7 +124,7 @@ class TouchInputAdapterTest {
             return 0
         }
 
-        override fun dragScroll(handle: Long, outside: Int): String? {
+        override fun dragScroll(handle: Long, outside: Int): String {
             lastOutside = outside
             return """{"scroll":1,"max":4}"""
         }

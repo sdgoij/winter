@@ -1,3 +1,5 @@
+@file:Suppress("FunctionName")
+
 package winter.mobile
 
 import android.view.KeyEvent

@@ -16,12 +16,12 @@ class TerminalLifecycleHolderTest {
         val store = ViewModelStore()
 
         store.put("terminal", holder)
-        val retained = store.get("terminal")
+        val retained = store["terminal"]
 
         assertSame(holder, retained)
         assertSame(controller, holder.controller)
         assertEquals(42L, holder.handle)
-        assertEquals(emptyList<Long>(), backend.closedHandles)
+        assertEquals(emptyList(), backend.closedHandles)
     }
 
     @Test

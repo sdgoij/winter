@@ -167,11 +167,10 @@ fun TerminalRenderer(
     touchInputFactory: ((CellMetrics, GridDimensions) -> TerminalTouchInput?)? = null,
     onRefresh: (() -> Unit)? = null,
 ) {
-    val refresh = onRefresh
-    if (refresh != null) {
-        LaunchedEffect(controller, refresh) {
+    if (onRefresh != null) {
+        LaunchedEffect(controller, onRefresh) {
             while (true) {
-                withFrameNanos { refresh.invoke() }
+                withFrameNanos { onRefresh.invoke() }
             }
         }
     }

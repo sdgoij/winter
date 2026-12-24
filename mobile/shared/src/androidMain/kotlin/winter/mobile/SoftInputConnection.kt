@@ -109,11 +109,10 @@ private fun commonCodePointPrefix(left: String, right: String): Int {
 }
 
 class SoftInputConnection(
-    handle: Long,
+    private val handle: Long,
     targetView: View,
     private val backend: TerminalInputBackend = TerminalNativeInputBackend,
 ) : BaseInputConnection(targetView, true) {
-    private val handle = handle
     private var pendingPrintableText: String? = null
     private val composing = TerminalComposingInput(
         sendText = { text -> backend.input(handle, text) == 0 },
@@ -179,8 +178,7 @@ class SoftInputConnection(
     }
 
     override fun performEditorAction(action: Int): Boolean {
-        if (action == EditorInfo.IME_ACTION_NONE) return false
-        return sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+        return action != EditorInfo.IME_ACTION_NONE && sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
     }
 
     override fun closeConnection() {

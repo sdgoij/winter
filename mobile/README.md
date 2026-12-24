@@ -2,8 +2,8 @@
 
 The layout follows the public `bonk/mobile` reference, whose URL now redirects
 to `sdgoij/kushim/mobile`: `shared` is the Kotlin Multiplatform library and
-`androidApp` is the thin application shell. The verified catalog is AGP 9.5.1,
-Kotlin 2.4.21, Compose Multiplatform 1.12.2 and Gradle 9.9.0. The reference
+`androidApp` is the thin application shell. The verified catalog is AGP 9.5.3,
+Kotlin 2.4.21, Compose Multiplatform 1.12.2 and Gradle 9.9.4. The reference
 catalog is at
 <https://github.com/sdgoij/kushim/blob/main/mobile/gradle/libs.versions.toml>.
 

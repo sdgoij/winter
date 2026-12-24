@@ -18,7 +18,7 @@ class TerminalSessionViewModelTest {
         store.put("terminal", viewModel)
 
         val session = viewModel.getOrCreateSession("host-program", 80, 24)
-        val retained = store.get("terminal") as TerminalSessionViewModel
+        val retained = store["terminal"] as TerminalSessionViewModel
         val retainedSession = retained.getOrCreateSession("other-program", 40, 12)
 
         assertSame(viewModel, retained)
@@ -27,7 +27,7 @@ class TerminalSessionViewModelTest {
         assertEquals("host-program", backend.program)
         assertEquals(80, backend.columns)
         assertEquals(24, backend.rows)
-        assertEquals(emptyList<Long>(), backend.closedHandles)
+        assertEquals(emptyList(), backend.closedHandles)
     }
 
     @Test

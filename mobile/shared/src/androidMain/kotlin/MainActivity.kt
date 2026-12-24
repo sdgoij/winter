@@ -1,5 +1,6 @@
 package com.github.sdgoij.winter
 
+import android.annotation.SuppressLint
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
@@ -42,7 +43,7 @@ internal fun validateTerminalIntent(
     columns: Int,
     rows: Int,
 ): TerminalIntentValidation {
-    if (program == null || program.isBlank()) {
+    if (program.isNullOrBlank()) {
         return TerminalIntentValidation(
             request = null,
             errorMessage = "Missing terminal program intent extra.",
@@ -155,6 +156,7 @@ class MainActivity : ComponentActivity() {
         imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
     }
 
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val session = terminalSession
         if (
