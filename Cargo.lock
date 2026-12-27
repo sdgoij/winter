@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adapter"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bitflags",
  "buffer",
@@ -90,7 +90,7 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
 name = "app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "embed-resource",
  "winter-cocoa",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "autocfg"
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "buffer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bitflags",
  "proptest",
@@ -1050,7 +1050,7 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
 name = "extensions"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "semver",
  "serde",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "extensions",
  "readout",
@@ -1746,7 +1746,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "host"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "adapter",
  "bitflags",
@@ -3670,7 +3670,7 @@ dependencies = [
 
 [[package]]
 name = "readout"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "extensions",
  "types",
@@ -3740,7 +3740,7 @@ dependencies = [
 
 [[package]]
 name = "registry"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "extensions",
  "semver",
@@ -3755,7 +3755,7 @@ dependencies = [
 
 [[package]]
 name = "renderer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "buffer",
  "fontdue",
@@ -4118,7 +4118,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "adapter",
  "buffer",
@@ -4133,7 +4133,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proptest",
  "serde",
@@ -4464,7 +4464,7 @@ dependencies = [
 
 [[package]]
 name = "term"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "adapter",
  "buffer",
@@ -4860,7 +4860,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "types"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bitflags",
  "proptest",
@@ -5027,7 +5027,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "utils"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bitflags",
  "proptest",
@@ -5089,7 +5089,7 @@ dependencies = [
 
 [[package]]
 name = "vt"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "types",
  "utils",
@@ -5842,7 +5842,7 @@ dependencies = [
 
 [[package]]
 name = "winter"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "audio",
  "buffer",
@@ -5861,7 +5861,7 @@ dependencies = [
 
 [[package]]
 name = "winter-cocoa"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arboard",
  "audio",
@@ -5887,7 +5887,7 @@ dependencies = [
 
 [[package]]
 name = "winter-conhost"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "host",
  "windows-sys 0.61.2",
@@ -5895,7 +5895,7 @@ dependencies = [
 
 [[package]]
 name = "winter-demo"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "miniz_oxide 0.9.1",
  "renderer",
@@ -5908,7 +5908,7 @@ dependencies = [
 
 [[package]]
 name = "winter-gtk4"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
  "extensions",
@@ -5931,11 +5931,11 @@ dependencies = [
 
 [[package]]
 name = "winter-icon"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "winter-mobile"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "jni 0.21.1",
  "serde",
@@ -5947,7 +5947,7 @@ dependencies = [
 
 [[package]]
 name = "winter-node"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "napi",
  "napi-build",
@@ -5960,7 +5960,7 @@ dependencies = [
 
 [[package]]
 name = "winter-share"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "iroh",
  "iroh-tickets",
@@ -5973,7 +5973,7 @@ dependencies = [
 
 [[package]]
 name = "winter-winui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arboard",
  "extensions",
@@ -6165,7 +6165,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
