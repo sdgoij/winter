@@ -6141,7 +6141,7 @@ version = "0.3.0"
 
 [[package]]
 name = "winter-mobile"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "jni 0.21.1",
  "serde",
