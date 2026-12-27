@@ -90,7 +90,8 @@ toml = "1"
 fontdue = "0.9"
 libc = "0.2"
 miniz_oxide = "0.9"
-notify-rust = "4"
+# 4.19 switches to zbus 6, which carries the fix for RUSTSEC-2026-0724.
+notify-rust = "4.19"
 # Kitty `f=100` frames arrive as PNG (docs/kitty-frame-headroom.md).
 # The zlib-rs backend matches `zip`'s and keeps deflate pure Rust.
 png = { version = "0.18", features = ["zlib-rs"] }
